@@ -1,0 +1,13 @@
+# Jalur portofolio: v0.1 ramping, lalu M7
+
+Zweihander dibangun sebagai proyek portofolio dengan biaya sekecil mungkin. Karena itu hanya v0.1 dalam bentuk ramping (M1–M6) lalu M7 (Host Scanner) yang dikerjakan. v0.1 sudah bisa didemokan dengan lengkap (TUI, SARIF di GitHub Code Scanning, AI leak, dan Coding Agents). M7 menambahkan sisi root dan jaringan dari tujuan awal. Milestone lain beserta item yang ditunda tetap tertulis di SPEC sebagai rencana, tetapi tidak dikerjakan selama keputusan ini berlaku. Daftar pemangkasannya ada di bagian "Jalur portofolio" di SPEC.
+
+## Considered Options
+
+- **Spec penuh (M1–M17).** Ditolak. Perkiraannya 4–5 bulan full-time, dan nilai portofolio v0.4 (Web aktif) kecil dibanding biaya dan risikonya.
+- **v0.1 saja tanpa M7.** Ditolak. Tanpa Host Scanner, tujuan "serangan dari root dan jaringan" sama sekali tidak tersentuh.
+
+## Consequences
+
+- Tanpa Area Web, Cloud Account, dan jalur serangan, Zweihander hanya menyimpulkan Exposure secara statis. Ia tidak membuktikan apa pun terhadap Target yang berjalan. README harus menyebut batasan ini.
+- Batas v0.1 tetap berlaku: M7 baru dimulai setelah v0.1 dijalankan di 3–5 repo atau mesin developer lain.

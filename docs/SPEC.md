@@ -696,7 +696,8 @@ Tujuannya membuktikan sebuah celah memang terbuka, tanpa membaca atau mengubah d
 zweihander/
 ├─ Cargo.toml                  # workspace, resolver 2, workspace.dependencies
 ├─ README.md                   # English, dengan bagian Bahasa Indonesia
-├─ CLAUDE.md                   # aturan kerja untuk Claude Code
+├─ AGENTS.md                   # aturan kerja untuk setiap Coding Agent
+├─ CLAUDE.md                   # hanya `@AGENTS.md`, supaya Claude Code membaca aturan yang sama
 ├─ GLOSSARY.md                 # istilah
 ├─ LICENSE-MIT, LICENSE-APACHE
 ├─ docs/
@@ -792,6 +793,16 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | v0.4 | Menyerang secara aktif ke Verified Target | M15–M17 |
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
+
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu M7. Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
+
+| Milestone | Dikerjakan | Ditunda |
+| --- | --- | --- |
+| M2 | Sekitar 40 Rule Secrets dari gitleaks untuk provider LLM, cloud (AWS, GCP, Cloudflare), Git host, pembayaran, Supabase/Firebase, private key, URL database, dan pola generik dengan entropi. Daftar dan alasan pemilihannya dicatat di file Rule | Sisa Rule gitleaks; `--history` |
+| M3 | Rule LLM App untuk OpenAI SDK (termasuk Agents SDK), Claude Agent SDK, LangChain, dan Vercel AI SDK | LlamaIndex, AutoGen, CrewAI, smolagents |
+| M4 | Claude Code, Codex CLI, dan Gemini CLI | Cursor, extension VS Code/Cursor, Aider |
+| M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI | Binary rilis macOS |
+| M7 | Semua item. `zwei host` hanya untuk host lokal | `--ssh` (M8) |
 
 ### v0.1
 
@@ -944,7 +955,7 @@ Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sum
 
 ## Tips sesi Claude Code
 
-Aturan kerja ada di `CLAUDE.md`. Mulai sesi dengan prompt seperti: *"Baca docs/SPEC.md, GLOSSARY.md, dan docs/adr/, lalu kerjakan M1."*
+Aturan kerja ada di `AGENTS.md`, dan `CLAUDE.md` mengimpornya. Mulai sesi dengan prompt seperti: *"Baca docs/SPEC.md, GLOSSARY.md, dan docs/adr/, lalu kerjakan M1."*
 
 - Minta Claude Code membuat test parser dulu dari contoh nyata: file config Coding Agent milikmu (dengan secret diganti), lalu untuk v0.2 output `cat /proc/net/tcp`, `sshd -T`, dan `nft list ruleset` dari VPS.
 - Untuk M5, minta ia memverifikasi API `ratatui` 0.30 di docs.rs. Beberapa nama berubah antar versi (misalnya `row_highlight_style` di `Table`).
