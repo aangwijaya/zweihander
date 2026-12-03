@@ -1,0 +1,951 @@
+# Zweihander — Spesifikasi Auditor Keamanan: Bertahan & Menyerang (Rust + TUI)
+
+Dec 2, 2026 · @agni · direvisi 3 Des 2026 setelah sesi review desain
+
+Dokumen ini adalah sumber kebenaran untuk *apa* yang dibangun. Istilah didefinisikan di [GLOSSARY.md](../GLOSSARY.md) dan alasan di balik keputusan besar ada di [docs/adr/](adr/). Kalau dokumen ini memakai istilah bercetak tebal seperti **Finding** atau **Exposure**, artinya persis seperti di glossary. Kata "agent" tanpa keterangan tidak dipakai: yang ada hanya **Coding Agent**, **Agentic App**, dan **Host Scanner**.
+
+## Ringkasan
+
+Zweihander adalah auditor keamanan berbasis Rust untuk developer dan tim kecil yang membangun aplikasi dengan bantuan AI ([ADR 0001](adr/0001-developer-pembangun-dengan-ai-sebagai-pengguna-utama.md)). Ia menjawab satu pertanyaan: **bagian mana yang bisa ditembus dari luar?** Jawabannya dicari di lima **Area**: kode (Code), mesin developer (Coding Agents), server (Host), aplikasi yang berjalan (Web), dan akun provider (Cloud Account). Setiap **Finding** membawa **Exposure**, dan tampilan utamanya memisahkan **Outside Finding** dari **Inside Finding** ([ADR 0002](adr/0002-exposure-mengelompokkan-temuan.md)).
+
+Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, dengan mode non-interaktif yang setara untuk CI. Pemeriksaan server dilakukan oleh **Host Scanner** (`zwei-host`), satu binary statis yang jalan sebagai root, read-only, dan tanpa jaringan.
+
+**Nama dan filosofi.** Zweihander adalah pedang dua tangan Eropa abad ke-16, dipakai untuk bertahan sekaligus menyerang. Dua tangan itu menggambarkan dua sisi produk: **bertahan** (audit kode, Coding Agent, LLM App, host, dan biaya) dan **menyerang** (Zweihander Web, jalur serangan, mode sudut pandang penyerang). Menyerang di sini berarti membuktikan celah di sistem milik sendiri, bukan merusak.
+
+- **Nama produk:** Zweihander. Perintah CLI, nama crate, dan file config memakai `zwei` supaya pendek diketik.
+- **Logo:** pedang dua tangan (Zweihander). *Belum dibuat*; catatan arah: siluet pedang tegak dengan gagang panjang untuk dua tangan, tetap terbaca dalam satu warna dan ukuran ikon kecil (terminal, favicon, avatar GitHub).
+- **Cek sebelum rilis:** ketersediaan `zwei` dan `zweihander` di crates.io, organisasi GitHub, domain, dan merek dagang. Nama "Zweihänder" juga dipakai oleh sebuah game RPG meja, jadi pastikan tidak ada benturan di kelas merek perangkat lunak.
+- **Lisensi:** open source, ganda MIT/Apache-2.0. Distribusi lewat GitHub Releases dan `cargo install`.
+
+**Tujuan produk (seluruh roadmap; batas tiap rilis ada di bagian Rilis dan milestone)**
+
+- Menunjukkan celah yang bisa ditembus dari luar di kode, mesin developer, server, dan aplikasi yang berjalan, diurutkan berdasarkan **Exposure** lalu severity.
+- Membuat developer memakai dan membangun AI dengan aman: postur **Coding Agent** (sandbox, approval, **Lethal Trifecta**) dan **Rule** untuk **LLM App**/**Agentic App** (misalnya eksekusi kode tanpa sandbox → anjurkan sandbox).
+- Mencegah biaya membengkak lewat **Cost Guardrail**, di kode maupun di akun provider.
+- Mengaudit host Linux dari dalam, lokal atau lewat SSH, tanpa membuka port apa pun.
+- Mode CI yang setara dengan TUI: JSON, Markdown, SARIF, `--fail-on`, dan `--baseline`.
+- Sisi menyerang: jalur serangan dari gabungan Finding, verifikasi aman, dan probe non-destruktif ke **Verified Target**.
+
+**Non-goals**
+
+- Eksploitasi sungguhan: menjalankan payload, reverse shell, cracking password, mengambil data, atau persistence. Sisi menyerang dibatasi pada verifikasi aman dan **Probe** non-destruktif ke **Verified Target**.
+- Web dashboard dan mode multi-server (fleet).
+- Auto-fix: Zweihander hanya menyarankan perbaikan, tidak pernah menjalankannya.
+- Host Scanner di luar Linux. `zwei` mendukung Linux, macOS, dan WSL; Windows native belum direncanakan.
+- LLM di dalam Zweihander ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).
+- Telemetri, statistik pemakaian, atau koneksi apa pun yang tidak diminta user ([ADR 0007](adr/0007-tidak-ada-jaringan-kecuali-diminta.md)).
+
+## Area
+
+| Area | Yang diperiksa | Jalan sebagai | Kategori | Mulai |
+| --- | --- | --- | --- | --- |
+| Code | repo aplikasi | user biasa, menolak root | Secrets, Client exposure, Config, AI leak, LLM App · Cost (v0.2) · Auth, Crypto, Injection, Dependencies, Supply chain (v0.3) | v0.1 |
+| Coding Agents | config Coding Agent di home | user biasa (home sendiri); root lewat Host Scanner untuk semua user (v0.3) | Inventory, Sandbox, Permissions, MCP, Hooks, Credentials, Lethal Trifecta | v0.1 |
+| Host | satu server Linux | root (Rule yang butuh root di-skip kalau tidak) | Accounts, SSH, Filesystem, Network, Kernel, Firewall, Deploy | v0.2 |
+| Web | aplikasi yang berjalan di **Verified Target** | user biasa, menolak root | Headers, TLS, Exposed files, Recon, BaaS (v0.2) · API, Injection lewat Probe aktif (v0.4) | v0.2 |
+| Cloud Account | setting budget dan batas pemakaian di akun provider | user biasa, token read-only | Cost | v0.3 |
+
+**Hardening Score** hanya dihitung untuk Area yang punya Rule lulus/gagal, yaitu Host dan Coding Agents. Area Code dan Web hanya menghasilkan temuan gagal, jadi tidak punya skor.
+
+## Arsitektur
+
+```text
+┌──────────────────────────── zwei (TUI + CLI, user biasa) ────────────────────────────┐
+│  zwei-code (repo) ──────────┐                                                        │
+│  zwei-coding-agent (home) ──┤                                                        │
+│  zwei-web (Scope, v0.2) ────┼─► ScanEvent ─► Report ─► [context] zwei.toml ─► TUI / ekspor
+│  zwei-cloud (token, v0.3) ──┘                                ▲                       │
+└──────────────────────────────────────────────────────────────┼───────────────────────┘
+        spawn, stdout JSONL                                     │
+        ├─ lokal: sudo -n /usr/local/bin/zwei-host scan --format jsonl
+        └─ SSH:   /usr/bin/ssh -tt user@server sudo /usr/local/bin/zwei-host scan --format jsonl
+                                ▼
+                 zwei-host (root, read-only, tanpa jaringan)
+```
+
+Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root kecuali dengan `--allow-root`, karena repo dan konten yang dipindai harus dianggap tidak tepercaya. `zwei` dan Host Scanner bicara lewat stdout berformat JSON Lines, bukan lewat socket atau port.
+
+| Crate | Binary | Jalan sebagai | Tugas |
+| --- | --- | --- | --- |
+| `zwei-core` | — (library) | — | Tipe bersama, Exposure, Fingerprint, Hardening Score, CVSS, ekspor Markdown/HTML/SARIF, `safe_read` |
+| `zwei-code` | — (library) | user biasa | Area Code |
+| `zwei-coding-agent` | — (library) | user biasa, atau root di dalam Host Scanner | Area Coding Agents |
+| `zwei-host` | `zwei-host` | root (atau user, dengan Rule yang di-skip) | Area Host; v0.3 juga Coding Agents untuk semua user. Tanpa jaringan |
+| `zwei-web` | — (library) | user biasa | Area Web; hanya ke Target di Scope |
+| `zwei-cloud` | — (library, v0.3) | user biasa | Area Cloud Account; hanya dengan token read-only |
+| `zwei-tui` | `zwei` | user biasa | TUI, CLI, ekspor, penerapan `zwei.toml` |
+
+**Alur `zwei` (default, v0.1)**
+
+1. User menjalankan `zwei` di folder repo. Kalau folder itu bukan repo git (tidak ada `.git` di folder ini atau induknya), hanya Coding Agents yang diperiksa dan TUI menampilkan cara memindai folder lain.
+2. `zwei-code` dan `zwei-coding-agent` dijalankan di thread terpisah. Setiap `ScanEvent` dikirim ke UI lewat `mpsc::channel`.
+3. Sebelum ditampilkan, `zwei` menerapkan `[context]` dari `zwei.toml` (koreksi **Assumption**) dan supresi.
+4. UI merakit `Report` secara bertahap, sehingga temuan muncul live selama scan.
+
+**Alur `zwei host` (v0.2)**
+
+1. Kalau bukan root, `zwei` menjalankan `sudo -v` *sebelum* masuk alternate screen, supaya prompt password terlihat normal.
+2. `zwei` mencari Host Scanner hanya di path tetap (`--host-scanner PATH`, lalu `/usr/local/bin/zwei-host`, lalu `/usr/bin/zwei-host`), tidak pernah lewat `$PATH`. Binary dan semua direktori induknya harus dimiliki root dan tidak bisa ditulis group/other. Kalau tidak, `zwei` menolak dengan pesan yang menjelaskan cara memasangnya (lihat Prinsip keamanan).
+3. `zwei` men-spawn `sudo -n <path> scan --format jsonl` dengan stdout dan stderr di-pipe. Thread pembaca men-parse setiap baris menjadi `ScanEvent`.
+4. Kalau `sudo -v` gagal atau user memakai `--no-sudo`, Host Scanner jalan tanpa root dan Rule yang butuh root berstatus `skipped`.
+5. Mode offline: `zwei --report laporan.json` membuka laporan dari server lain tanpa scan.
+
+**Alur `zwei host --ssh user@server` (v0.2)** — Zweihander tidak pernah menulis ke server ([ADR 0006](adr/0006-tidak-pernah-menulis-ke-server-yang-diaudit.md)).
+
+1. Host Scanner harus sudah terpasang di server (default `/usr/local/bin/zwei-host`, bisa diganti dengan `--remote-path`). Kalau belum, `zwei` menampilkan cara memasangnya: unduh binary rilis, cocokkan checksum, lalu `sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/`.
+2. `zwei` menjalankan binary `ssh` milik sistem dari path tetap (`/usr/bin/ssh`), supaya config SSH dan ssh-agent milik user ikut terpakai. Zweihander tidak mengimplementasikan SSH sendiri.
+3. Perintahnya satu sesi `ssh -tt user@server sudo <remote-path> scan --format jsonl`. Sebelum masuk alternate screen, `zwei` meneruskan output yang bukan JSON (prompt password sudo) ke terminal dan meneruskan input user (tanpa echo) ke ssh, sampai event `Started` pertama datang. Setelah itu TUI dibuka. Parser membuang `\r` karena pty mengubah akhir baris.
+4. `--no-sudo` menjalankan Host Scanner tanpa root di server.
+
+## Model data (`zwei-core`)
+
+Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`.
+
+```rust
+pub const REPORT_VERSION: u32 = 1;
+
+#[serde(rename_all = "lowercase")]
+pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
+
+#[serde(rename_all = "lowercase")]
+pub enum Status { Pass, Fail, Info, Skipped, Error }
+
+#[serde(rename_all = "lowercase")]
+pub enum Confidence { Low, Medium, High, Confirmed }       // Confirmed: dibuktikan lewat Probe aman
+
+#[serde(rename_all = "lowercase")]
+pub enum Exposure { Internet, Repo, Content, Network, Local }
+// Outside: Internet, Repo, Content · Inside: Network, Local
+impl Exposure { pub fn is_outside(self) -> bool { /* … */ } }
+
+#[serde(rename_all = "snake_case")]
+pub enum Area { Code, CodingAgents, Host, Web, CloudAccount }
+
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    // Code — key CLI: secrets, client, config, ai-leak, llm-app, cost, auth, crypto, injection, deps, supply-chain
+    Secrets, ClientExposure, Config, AiLeak, LlmApp, Cost, Auth, Crypto, Injection, Dependencies, SupplyChain,
+    // Coding Agents — key CLI: inventory, sandbox, permissions, mcp, hooks, credentials, trifecta
+    Inventory, Sandbox, Permissions, Mcp, Hooks, Credentials, LethalTrifecta,
+    // Host — key CLI: accounts, ssh, fs, network, kernel, firewall, deploy
+    Accounts, Ssh, Filesystem, Network, Kernel, Firewall, Deploy,
+    // Web — key CLI: headers, tls, exposed-files, recon, baas, api (Injection dipakai bersama)
+    Headers, Tls, ExposedFiles, Recon, Baas, Api,
+    // Cloud Account memakai Cost
+}
+
+pub struct Location {
+    pub file: String,          // relatif terhadap root repo
+    pub line: u32, pub column: u32,
+    pub snippet: Vec<String>,  // ±2 baris, secret SUDAH termask
+}
+
+pub struct Finding {
+    pub rule_id: String,       // id Rule, mis. "ssh.permit_root_login", "secrets.github_pat"
+    pub fingerprint: String,   // identitas Finding ini (lihat Fingerprint), hex
+    pub area: Area,
+    pub category: Category,
+    pub severity: Severity,
+    pub status: Status,
+    pub confidence: Confidence,
+    pub exposure: Exposure,
+    pub assumptions: Vec<String>,    // mis. ["repo is public"]; kosong kalau Exposure pasti
+    pub title: String,         // nama kontrol, netral: "SSH root login restricted"
+    pub description: String,   // kenapa ini penting
+    pub evidence: Vec<String>, // baris bukti: nilai config, path, proses
+    pub remediation: String,   // langkah perbaikan
+    pub location: Option<Location>,  // temuan Code
+    pub http: Option<HttpEvidence>,  // temuan Web: request/response terpotong, termask
+    pub cwe: Vec<String>,            // mis. ["CWE-798"], wajib minimal satu
+    pub owasp: Vec<String>,          // mis. ["A07:2021", "LLM01:2025"], opsional
+    pub cvss: Option<String>,        // vektor CVSS v3.1 base, ditampilkan sebagai estimasi
+    pub needs_root: bool,
+}
+
+pub struct HttpEvidence {
+    pub method: String, pub url: String, pub status: u16,
+    pub request_headers: Vec<String>, pub response_headers: Vec<String>,
+    pub body_excerpt: String,  // maks 2 KB, secret termask
+}
+
+pub struct HostInfo { pub hostname: String, pub os: String, pub kernel: String, pub euid: u32 }
+
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    Codebase { path: String, git_commit: Option<String>, files_scanned: usize },
+    CodingAgents { users: Vec<String>, platform: String },   // platform: linux | macos | wsl
+    Host(HostInfo),
+    Web { targets: Vec<String>, mode: String },
+    CloudAccount { provider: String, account: String },      // account termask
+}
+
+pub struct AttackStep {
+    pub fingerprints: Vec<String>,  // Finding pendukung
+    pub gains: String,              // kemampuan yang didapat, mis. "cred.db"
+    pub technique: String,          // MITRE ATT&CK, mis. "T1552.001"
+}
+
+pub struct AttackPath {
+    pub id: String, pub entry: Exposure, pub target_asset: String,
+    pub steps: Vec<AttackStep>, pub score: u8, pub confidence: Confidence,
+    pub break_here: String,         // langkah termurah untuk memutus jalur
+    pub needs_manual_pentest: bool,
+}
+
+pub struct Suppression {
+    pub fingerprint: String, pub rule_id: String,
+    pub source: String,             // "zwei-ignore src/x.ts:12", ".zweiignore: fixtures/**"
+    pub reason: String,
+}
+
+pub struct Report {
+    pub version: u32, pub zwei_version: String,
+    pub targets: Vec<Target>,        // laporan gabungan (zwei paths) bisa berisi beberapa Target
+    pub started_at: u64, pub finished_at: u64,   // unix seconds
+    pub findings: Vec<Finding>,
+    #[serde(default)] pub attack_paths: Vec<AttackPath>,  // diisi oleh zwei paths / zwei attack
+    #[serde(default)] pub applied_context: Vec<String>,   // koreksi Assumption dari zwei.toml
+    #[serde(default)] pub suppressed: Vec<Suppression>,
+}
+
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScanEvent {
+    Started  { target: Target, total_rules: usize, started_at: u64, zwei_version: String },
+    Progress { index: usize, rule_id: String, rule_name: String },
+    Finding  { finding: Finding },
+    Finished { finished_at: u64 },
+}
+```
+
+**Builder untuk `Finding`** agar kode Rule ringkas: `Finding::new(rule_id, area, cat, sev, exposure, title).describe(..).fix(..).evidence(..).place(..).matched(..).assume(..).root()` lalu diakhiri `.pass()`, `.fail()`, `.info()`, `.skipped(alasan)` atau `.error(pesan)`. Fingerprint dihitung saat Finding diakhiri.
+
+**Exposure.** Setiap Rule menyatakan Exposure default-nya. Kalau Exposure bergantung pada hal yang tidak bisa diperiksa, Rule memakai kemungkinan yang paling terbuka, menambahkan **Assumption** lewat `.assume(..)`, dan confidence-nya turun satu tingkat (High → Medium → Low). User mengoreksi Assumption di `zwei.toml` (lihat Konteks proyek), dan koreksi itu diterapkan oleh `zwei`, bukan oleh Host Scanner. Contoh:
+
+| Finding | Exposure | Assumption |
+| --- | --- | --- |
+| Secret di kode | `internet` | "repo is public"; jadi `repo` kalau `repo_visibility = "private"` |
+| `NEXT_PUBLIC_*SECRET*`, service_role di bundle client | `internet` | — |
+| Coding Agent tanpa sandbox, Lethal Trifecta | `content` | — |
+| LLM App menjalankan kode tanpa sandbox | `content` | — |
+| GitHub Actions `pull_request_target` + checkout kode PR | `repo` | — |
+| PostgreSQL listen di `0.0.0.0` | `internet` | "no cloud firewall"; jadi `network` kalau `cloud_firewall = true` |
+| `PasswordAuthentication yes` dan sshd listen di non-loopback | `internet` | sama |
+| `kernel.kptr_restrict = 0`, SUID tak dikenal | `local` | — |
+| Key exchange TLS/SSH tanpa algoritma post-quantum hybrid | `network` | — |
+
+**Fingerprint.** Identitas Finding yang stabil antar-scan, dipakai untuk referensi jalur serangan, supresi, dan baseline CI. Nilainya SHA-256 (hex) dari gabungan berlabel berikut, dengan awalan versi `zwei-fp-v1`:
+
+- **Code:** `rule_id` + path file + isi yang cocok (dinormalkan: spasi di ujung dibuang). Nomor baris tidak ikut. Rename file atau secret yang dirotasi menghasilkan Finding baru. Kalau isi yang cocok adalah secret berentropi rendah (< 4.0 bit/karakter atau panjang < 20), yang dipakai adalah versi termask + panjangnya, supaya password lemah tidak bisa ditebak dari hash; rotasi secret seperti itu tidak terdeteksi sebagai Finding baru ([ADR 0009](adr/0009-fingerprint-secret-lemah-memakai-versi-termask.md)).
+- **Coding Agents dan Host:** `rule_id` + user (kalau ada) + key atau path config.
+- **Web:** `rule_id` + host + path URL tanpa query.
+
+Fingerprint hanya dimuat di laporan JSON dan SARIF, tidak di Markdown dan HTML.
+
+**Hardening Score.** Hanya untuk Area Host dan Coding Agents, dan hanya status `pass` dan `fail` yang dihitung. Bobot per severity: Low 1, Medium 3, High 6, Critical 10 (Info dihitung 1). Skor = bobot lulus ÷ total bobot × 100, dibulatkan; `None` kalau tidak ada yang dinilai. Tidak ada skor gabungan lintas Area.
+
+**Ringkasan utama** (header TUI, ringkasan eksekutif laporan): jumlah Finding gagal per Exposure × Severity, 5 **Outside Finding** teratas (severity menurun, lalu confidence), dan Hardening Score per Area yang punya.
+
+**Helper lain:** `counts()` (jumlah per status, per severity, per Outside/Inside), `HostInfo::detect()` (baca `/proc/sys/kernel/hostname`, `osrelease`, `PRETTY_NAME` dari `/etc/os-release`, dan euid dari `/proc/self/status`), `format_utc(ts)` tanpa crate tanggal, `Report::to_markdown()`, dan `safe_read` (lihat Prinsip keamanan).
+
+## Konteks proyek (`zwei.toml`) dan supresi
+
+Satu file `zwei.toml` di root repo, dengan dua bagian:
+
+```toml
+[context]                       # koreksi Assumption
+repo_visibility = "private"     # public | private; tanpa nilai = Assumption "repo is public"
+
+[context.host."web-01"]         # hostname dari HostInfo (v0.2)
+cloud_firewall = true           # port non-loopback diblokir firewall cloud
+
+[scope]                         # pengganti zwei-scope.toml (v0.2)
+contact = "security@contoh.id"
+permission_ref = "izin tertulis 2026-12-01"
+rate_limit = 5                  # request per detik
+concurrency = 4
+window = "Mon-Fri 01:00-05:00 Asia/Jakarta"
+
+[[scope.target]]
+url = "https://staging.contoh.id"
+label = "staging"               # staging | production
+```
+
+**Supresi:** komentar inline `zwei-ignore: <rule-id> <alasan>` dan file `.zweiignore` (glob, format seperti `.gitignore`). Finding yang disupresi tidak ditampilkan, tetapi tercatat di `Report.suppressed`.
+
+Repo bisa saja tidak tepercaya, misalnya PR dari luar mengubah `zwei.toml` untuk menurunkan Exposure atau menambah supresi. Karena itu setiap laporan dan TUI selalu menampilkan `applied_context` dan `suppressed`, dan di CI keduanya bisa ditinjau di diff PR.
+
+## Prinsip keamanan
+
+Host Scanner berjalan sebagai root, dan semua Area membaca secret, jadi setiap bug berpotensi menjadi celah. Aturan berikut wajib, bukan sekadar saran.
+
+1. **Read-only.** Zweihander tidak pernah menulis, mengubah, atau menghapus apa pun di Target. Remediation hanya berupa teks. Mode SSH tidak meng-upload apa pun ke server ([ADR 0006](adr/0006-tidak-pernah-menulis-ke-server-yang-diaudit.md)).
+2. **Tidak ada jaringan kecuali diminta** ([ADR 0007](adr/0007-tidak-ada-jaringan-kecuali-diminta.md)). Host Scanner dan Coding Agents tidak pernah membuka socket. Code hanya memakai jaringan dengan `--online` atau `zwei code update-db`; Web hanya ke Target di Scope; Cloud Account hanya dengan token yang diberikan; SSH hanya dengan `--ssh`. Tidak ada telemetri, statistik pemakaian, atau cek update.
+3. **Perintah eksternal dengan path tetap.** Cari binary hanya di `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`, `/usr/local/sbin`, `/usr/local/bin`, bukan dari `$PATH`. Jalankan dengan `env_clear()`, `PATH` aman, `LC_ALL=C`, stdin `null`. Tidak pernah lewat shell.
+4. **Menjalankan Host Scanner lewat sudo.** Hanya dari path tetap (lihat Arsitektur). Binary dan setiap direktori induknya sampai `/` harus dimiliki root dan tidak bisa ditulis group/other; kalau tidak, `zwei` menolak. Tidak ada flag atau environment variable untuk melewati pengecekan ini. Untuk development: pasang dulu dengan `sudo install -o root -m 0755 target/release/zwei-host /usr/local/bin/`, atau jalankan `sudo ./target/release/zwei-host scan --format json > r.json` lalu `zwei --report r.json`.
+5. **Membaca file milik user lain (`safe_read`).** Saat jalan sebagai root dan membaca file di home user lain: `lstat` (harus file biasa, bukan symlink), `open`, `fstat` dari handle yang terbuka, bandingkan `(dev, ino)` dengan hasil `lstat`, dan pastikan pemiliknya user tersebut atau root. Kalau salah satu gagal, Rule berstatus `skipped` dengan alasannya. Tanpa `libc`, cukup `std::fs` dan `MetadataExt`.
+6. **Walk filesystem:** jangan ikuti symlink, tetap di device yang sama dengan root walk, dedup berdasarkan `(dev, ino)`, dan batasi jumlah entri (±300 ribu per root).
+7. **Batasi sumber daya:** batas kedalaman dan jumlah entri saat walk; potong evidence panjang (maks. ±50 baris + "… and N more").
+8. **Tanpa `unsafe`.** `#![forbid(unsafe_code)]` di semua crate. Baca euid dari `/proc/self/status`, bukan lewat `libc`.
+9. **Dependency minimal di Host Scanner:** hanya `zwei-core`, `zwei-coding-agent`, `serde`, `serde_json`, dan `toml` (untuk config Coding Agent seperti `~/.codex/config.toml`). Crate baru harus disetujui. CI menjalankan `cargo audit` dan `cargo deny`.
+10. **Jangan bocorkan rahasia:** jangan pernah memasukkan hash password, isi kunci privat, atau token ke evidence; cukup nama akun atau path-nya. Secret selalu termask: 4 karakter pertama + `…` + panjangnya (contoh `ghp_…(40)`).
+11. **Konten adalah data, bukan instruksi.** Jangan pernah mengeksekusi apa pun dari repo: script, hooks, build, install, atau binary `git`. Tidak ada LLM di dalam Zweihander ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).
+12. **Least privilege (setelah v0.2):** dokumentasikan alternatif memakai capabilities (`CAP_DAC_READ_SEARCH`, `CAP_NET_ADMIN`) sebagai pengganti root penuh.
+
+## Area Code (`zwei-code`)
+
+Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali `--allow-root`), karena repo yang dipindai harus dianggap tidak tepercaya.
+
+**Kenapa supply chain dan mesin developer ikut dicek.** Pada insiden Binance (Oktober 2026), menurut laporan Binance, penyerang masuk lewat wawancara kerja palsu dan software yang sudah dimodifikasi di laptop engineer, lalu memakai tool AI internal untuk berpindah ke engineer wallet lain ([CryptoSlate](https://cryptoslate.com/binance-relied-on-ai-to-fight-fraud-before-hackers-exploited-internal-tool-in-6-billion-theft/), [The National](https://www.thenationalnews.com/business/money/2026/10/30/binance-hack-shows-ai-could-make-crypto-attacks-more-dangerous-analysts-warn/)). Pada insiden Mekari (25 November 2026), aktivitas tidak biasa juga terdeteksi di sistem pihak ketiga yang terhubung, dan penyebab pastinya belum diumumkan ([Katadata](https://katadata.co.id/digital/teknologi/6b07764120150/mekari-diretas-layanan-lumpuh-hingga-pembayaran-gaji-karyawan-terganggu), [Uzone](https://uzone.id/mekari-jurnal-sudah-bisa-diakses-tapi-sejumlah-fitur-masih-mati)). Artinya, scanner yang hanya melihat bug di kode aplikasi tidak cukup. *(Tautan insiden belum diverifikasi ulang; cek sebelum dikutip di README.)*
+
+**Kategori dan Rule**
+
+| Kategori | Contoh yang dideteksi | Severity | Rilis |
+| --- | --- | --- | --- |
+| Secrets | Pola dari gitleaks (lihat Mesin Rule): AWS `AKIA…`, GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Slack `xox?-`, Stripe `sk_live_`, Google `AIza…`, kunci API LLM (`sk-…`, `sk-ant-…`), blok `PRIVATE KEY`, URL database dengan password, `password/secret/token = "…"` dengan entropi Shannon > 4.0; file `.env`, `.npmrc` dengan `_authToken` yang ter-commit | Critical / High | v0.1 |
+| Client exposure | `NEXT_PUBLIC_*`, `VITE_*`, `PUBLIC_*` (SvelteKit) yang namanya mengandung SECRET/PRIVATE/SERVICE\_ROLE; Supabase `service_role` key di kode client; migration Supabase yang membuat tabel tanpa `enable row level security`; policy `using (true)` / `with check (true)` untuk `anon`/`authenticated`; rules Firebase (`firestore.rules`, `database.rules.json`, `storage.rules`) dengan `if true` atau `".read": true` | Critical / High | v0.1 |
+| Config | `DEBUG=True` / mode debug di config produksi; source map dipublikasikan di build produksi; Dockerfile jalan sebagai root; docker-compose mengekspos port database ke `0.0.0.0` | Medium / Low | v0.1 |
+| AI leak | Lihat tabel AI leak di bawah | High / Medium | v0.1 |
+| LLM App | Lihat tabel LLM App di bawah | High / Medium | v0.1 |
+| Cost | Lihat bagian Cost Guardrail | High / Medium | v0.2 |
+| Auth & session | `jwt.verify` tanpa `algorithms` atau dengan `none`; `jwt.decode` dipakai untuk otorisasi; `ignoreExpiration: true`; `jwt.sign` tanpa `expiresIn`; secret JWT literal < 32 karakter; cookie session tanpa `httpOnly`/`secure`/`sameSite`; `express-session` dengan secret hardcoded; token di `localStorage`/`sessionStorage`; CORS `origin: '*'` atau origin dipantulkan bersama `credentials: true`; hash password dengan md5/sha1/sha256; bcrypt cost < 10; OAuth tanpa `state`; redirect ke URL dari input user | High / Medium | v0.3 |
+| Crypto | DES/3DES/RC4, mode ECB, IV atau salt hardcoded, kunci enkripsi literal; `Math.random()` / `random.random()` untuk token, OTP, atau ID sesi; verifikasi TLS dimatikan (`rejectUnauthorized: false`, `verify=False`, `InsecureSkipVerify: true`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); perbandingan secret dengan `==` alih-alih constant-time; kesiapan post-quantum: config TLS yang mematikan grup hybrid PQ (daftar kurva/grup eksplisit tanpa `X25519MLKEM768`), RSA < 2048 bit, key exchange RSA/ECDH buatan sendiri (lihat Kesiapan post-quantum) | High / Medium / Low | v0.3 |
+| Injection | Query SQL dari string concat/template literal; `eval`, `new Function`, `child_process.exec` dengan variabel; `dangerouslySetInnerHTML`, `v-html`, `{@html}` (Svelte), `innerHTML =`; `fetch`/`axios` ke URL dari `req.query`/`req.body` (SSRF); `fs.*` dengan path dari request; `yaml.load` tanpa SafeLoader, `pickle.loads` | High / Medium | v0.3 |
+| Dependencies | Paket dengan advisory dari lockfile: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `composer.lock` | sesuai advisory | v0.3 |
+| Supply chain | Dependency dengan install script (`hasInstallScript`, `postinstall`); dependency dari URL git/tarball, bukan registry; lockfile tidak ada; GitHub Actions dengan `pull_request_target` + checkout kode PR, action pihak ketiga tanpa pin SHA | High / Medium | v0.3 |
+
+**AI leak (v0.1).** Kebocoran yang khas dari cara developer memakai Coding Agent.
+
+| Rule | Severity |
+| --- | --- |
+| File riwayat Coding Agent di repo (`.aider.chat.history.md`, `.aider.input.history`, `.specstory/`, pola lain di `rules/coding-agents.toml`): ter-track git; isinya ikut dipindai Rule Secrets | High |
+| Config MCP di repo (`.mcp.json`, `.cursor/mcp.json`) dengan token plaintext di `env` atau `headers` (termask), atau izin auto-approve yang luas (`.claude/settings.json`) | High |
+| Secret di script percobaan, `.env.example`, dan fixture test (Rule Secrets dengan severity dinaikkan) | High |
+| Log yang mencetak secret: `console.log(process.env)`, `print(os.environ)`, logging header `Authorization` | Medium |
+| `.gitignore` tidak mengecualikan `.env*` (selain `.env.example`) dan file riwayat Coding Agent | Medium |
+| File instruksi Coding Agent (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*`, `.github/copilot-instructions.md`, `.windsurfrules`): karakter Unicode tersembunyi (tag U+E0000–E007F, zero-width, override bidi) | High |
+| File instruksi yang sama: frasa seperti "ignore previous instructions", perintah `curl … \| sh`, permintaan mengirim `.env` atau kunci ke luar | Medium |
+
+**LLM App (v0.1, Python dan JS/TS).** Rule untuk **LLM App** dan **Agentic App** yang dibangun developer, dipetakan ke OWASP Top 10 for LLM Applications. Nama class dan opsi tiap framework (LangChain, LlamaIndex, OpenAI Agents SDK, Claude Agent SDK, AutoGen, CrewAI, smolagents, Vercel AI SDK) **diverifikasi ke dokumentasi resmi** sebelum Rule ditulis. Semua Rule berbasis regex tanpa analisis alur data, jadi confidence Rule 2 dan 3 umumnya `medium` atau `low`.
+
+| # | Rule | Exposure | Severity |
+| --- | --- | --- | --- |
+| 1 | Eksekusi kode atau shell di host proses aplikasi tanpa sandbox: tool REPL/shell bawaan framework, executor lokal. Remediation menyebut alternatif konkret: Docker executor, E2B, gVisor, atau Firecracker | `content` | High |
+| 2 | Output LLM masuk ke sink berbahaya: `eval`/`exec`, subprocess, query SQL, path file | `content` | High |
+| 3 | Input user disisipkan ke system prompt (concat atau template ke pesan `system`) | `content` | Medium |
+| 4 | Output LLM dirender tanpa sanitasi: HTML (`dangerouslySetInnerHTML`, `v-html`, `innerHTML`) atau markdown dengan gambar remote, yang membuka XSS dan eksfiltrasi lewat URL gambar | `content` | High |
+| 5 | MCP server buatan sendiri dengan transport HTTP tanpa auth, atau bind ke `0.0.0.0` | `internet` | High |
+| 6 | Loop Agentic App tanpa batas langkah (`max_steps`/`max_iterations`), tanpa `max_tokens`, atau tanpa timeout; juga ditandai kategori Cost | `content` | Medium |
+
+Pemeriksaan **Lethal Trifecta** untuk Agentic App (tool yang membaca data sensitif + input dari pengguna publik + kemampuan mengirim keluar) menyusul di v0.3, setelah ada analisis berbasis AST, karena regex terlalu kasar untuk merangkai tiga syarat dalam satu aplikasi. Pengujian dinamis LLM App (prompt injection tidak berbahaya ke aplikasi yang berjalan) ada di v0.4, lihat Mode sudut pandang penyerang.
+
+**Mesin Rule**
+
+- Rule disimpan di file TOML yang di-embed (`include_str!`), dengan field: `id`, `category`, `severity`, `confidence` (high/medium/low), `exposure`, `languages` atau glob file, `pattern` (regex), `not_pattern` opsional dalam jendela ±20 baris, `message.en`/`message.id`, `remediation.en`/`remediation.id`, `cwe`, `owasp` opsional, `cvss` opsional. User bisa menambah Rule sendiri lewat `--rules FILE`. Test gagal kalau ada Rule tanpa CWE, Exposure, atau teks dua bahasa.
+- **Rule Secrets di-port dari gitleaks** (lisensi MIT, regex RE2 yang cocok dengan crate `regex`) dengan atribusi di `rules/NOTICE-gitleaks`, lalu dirawat sendiri ([ADR 0004](adr/0004-mesin-scan-sendiri-dengan-aturan-dari-gitleaks.md)). Rule yang tidak bisa dikompilasi oleh crate `regex` ditulis ulang atau dibuang dengan catatan.
+- Regex + entropi, tanpa analisis alur data, jadi setiap Finding wajib punya `confidence`. Pengganti berikutnya (v0.3): AST lewat `tree-sitter` untuk JS/TS, Svelte, Python, Go.
+- Walk memakai crate `ignore` (menghormati `.gitignore`), melewati `node_modules`, `vendor`, `dist`, `build`, file biner, file > 1 MB, dan file minified (baris > 1000 karakter). Jangan ikuti symlink yang keluar dari root repo.
+
+**Riwayat git:** dengan `--history`, scan secret juga dilakukan di semua blob yang reachable, karena secret yang sudah dihapus dari HEAD tetap bisa diambil dari history. Baca repo dengan crate `gix` (Rust murni). **Jangan menjalankan binary `git` di repo yang tidak tepercaya**, karena config repo seperti `core.fsmonitor` atau hooks bisa menjalankan kode.
+
+**Dependency (OSV, v0.3):** cocokkan versi di lockfile dengan database [OSV](https://osv.dev). Default offline memakai dump per ekosistem (`https://storage.googleapis.com/osv-vulnerabilities/<ECOSYSTEM>/all.zip`, berisi record OSV JSON) yang diunduh dengan `zwei code update-db`; update berikutnya bertahap lewat `modified_id.csv`. Nama direktori tiap ekosistem diambil dari `ecosystems.txt` di bucket yang sama. Mode online (`--online`) memanggil API batch OSV.
+
+**Batasan yang harus jujur disebut di README:** pemeriksaan statis tidak bisa membuktikan broken access control (misalnya IDOR) atau logika bisnis yang salah. Itu tetap butuh review manual atau pengujian dinamis terhadap aplikasi yang berjalan, di lingkungan milikmu sendiri.
+
+## Area Coding Agents (`zwei-coding-agent`)
+
+Zweihander memeriksa **Coding Agent** yang dipakai developer di sebuah mesin, lalu menilai seberapa besar kerusakan yang bisa terjadi kalau Coding Agent itu terkena prompt injection. Contoh skenarionya: developer A memakai Coding Agent tanpa sandbox dengan auto-approve, lalu Coding Agent itu membaca README atau issue yang berisi instruksi tersembunyi. Zweihander tidak bisa mendeteksi apakah injection *sudah* terjadi. Zweihander mendeteksi **kondisi yang membuat injection berbahaya**.
+
+**Lethal Trifecta.** Tiga syarat yang berbahaya kalau terpenuhi bersamaan:
+
+1. Coding Agent bisa membaca data sensitif: kunci SSH, kredensial cloud, `.env`, kode privat.
+2. Coding Agent terpapar konten tidak tepercaya: web fetch, issue/PR, dokumen, MCP yang membaca email atau tiket.
+3. Coding Agent bisa mengirim data keluar atau menjalankan perintah: shell, HTTP, `git push`, MCP yang bisa menulis.
+
+Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah).
+
+**Cakupan dan izin**
+
+- v0.1: `zwei` (user biasa) hanya memeriksa home sendiri. v0.3: Host Scanner sebagai root memeriksa semua `/home/*` dan `/root`, dengan `safe_read`. Ini cocok untuk audit server development bersama atau laptop kantor.
+- Platform: Linux, macOS, dan WSL. Path config Claude Code, Codex, Gemini, dan `~/.cursor` sama di Linux dan macOS. Di WSL, v0.1 hanya memeriksa home WSL; config sisi Windows (`/mnt/c/Users/<nama>/…`) dilaporkan `skipped` dengan alasannya dan didukung di v0.2.
+- Untuk audit di perusahaan, developer harus diberi tahu dan audit dijalankan sesuai kebijakan endpoint perusahaan. Zweihander bukan alat untuk memata-matai diam-diam.
+- Read-only. Zweihander hanya membaca file config yang dikenal, dan untuk file kredensial hanya memeriksa **ada atau tidaknya** serta permission-nya, tanpa membaca isinya.
+
+**Yang dideteksi (v0.1)**
+
+| Kategori | Sumber yang dibaca | Finding |
+| --- | --- | --- |
+| Inventory | `~/.claude/`, `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, `~/.cursor/`, `~/.aider.conf.yml`, daftar extension VS Code/Cursor (Copilot, Cline, Roo Code, Continue), binary di direktori path tetap | Info: tool apa saja yang terpasang, per user |
+| Sandbox | Claude Code `permissions.defaultMode` (mis. `bypassPermissions`) dan `sandbox`; Codex `sandbox_mode` (mis. `danger-full-access`) dan `approval_policy = "never"`; Gemini CLI `sandbox`; alias shell di `.bashrc`/`.zshrc`/config fish seperti `--dangerously-skip-permissions`, `--yolo`, `--full-auto` | High: Coding Agent jalan tanpa sandbox dan tanpa persetujuan |
+| Permissions | Aturan allow seperti `Bash(*)`, `Bash(curl:*)`, `WebFetch` tanpa batas domain, akses tulis ke seluruh home | Medium–High |
+| MCP | `mcp.json` / `mcpServers` di config user | Daftar server; Medium kalau memakai `npx -y` tanpa pin versi; High kalau remote tanpa auth, punya akses filesystem ke `/` atau home, atau token tertulis plaintext di `env` (nilai termask) |
+| Credentials | Keberadaan `~/.ssh/id_*` tanpa passphrase (dicek dari header kunci, tanpa membaca isinya), `~/.aws/credentials`, `~/.config/gcloud`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc` dengan token, `~/.git-credentials` | Masuk ke syarat 1 Lethal Trifecta. Kunci SSH bertipe RSA dicatat Info untuk kesiapan post-quantum (v0.2), dibaca dari file `.pub` atau nama file, tidak dari kunci privat |
+| Hooks | Hooks di config Coding Agent yang menjalankan perintah, terutama yang mengunduh lalu mengeksekusi (`curl … \| sh`) | High |
+| Lethal Trifecta | Gabungan Finding di atas plus isolasi (`/.dockerenv`, `devcontainer.json`, user terpisah) | Critical sampai Low, satu Finding per Coding Agent |
+
+**Catatan untuk implementasi**
+
+- Format config Coding Agent sering berubah. Simpan nama path dan key per tool di `rules/coding-agents.toml` supaya mudah diperbarui, dan verifikasi setiap key ke dokumentasi resmi tool itu sebelum menulis Rule.
+- Beberapa tool menyimpan setting auto-approve di database SQLite (mis. `state.vscdb` milik VS Code/Cursor). Laporkan `skipped` ("tidak bisa diverifikasi"), jangan menebak.
+- Riwayat shell (`.bash_history`) hanya dibaca dengan flag opt-in `--shell-history`, dan yang dilaporkan hanya jumlah pemakaian flag berbahaya, bukan isi perintahnya.
+- Pemindaian file instruksi Coding Agent di repo adalah bagian dari Area Code (kategori AI leak).
+
+**Setelah v0.4: monitoring runtime.** Dengan eBPF (`aya`), Zweihander bisa mengawasi proses Coding Agent secara live: membaca `~/.ssh` atau `~/.aws`, men-spawn `curl`/`nc`, atau membuka koneksi ke domain yang belum pernah dipakai. Ini satu-satunya cara mendeteksi injection yang *sedang* terjadi, dan juga butuh root.
+
+## Cost Guardrail (Code v0.2, Cloud Account v0.3)
+
+Zweihander mencari pola yang bisa membuat tagihan cloud atau API AI membengkak tanpa terkendali, terutama di kode yang ditulis dengan AI, lalu memeriksa apakah akun provider punya batas.
+
+**Kasus yang jadi acuan** *(tautan belum diverifikasi ulang)*
+
+- Tagihan Cloudflare $10.811 dari loop alarm Durable Objects pada aplikasi riset yang tidak dipakai, kodenya ditulis AI (Oktober 2026) — [aiidelist](https://aiidelist.com/blog/cloudflare-10811-bill-codex-durable-objects-alarm-loop).
+- Tagihan Cloudflare ±$36.000 sebulan karena bug yang membuat pekerjaan yang sama terus diulang lewat queue — [PPC Land](https://ppc.land/developer-faces-36-000-cloudflare-bill-after-queue-loop-post-says/).
+- Agentic App yang terus me-retry template CloudFormation sehingga membuat instance AWS duplikat, tagihan $6.531 dalam < 24 jam — [Decrypt](https://decrypt.co/?p=370988).
+
+**Di kode (Area Code, kategori Cost, v0.2).** Statis: Zweihander menunjukkan **potensi** loop atau akses tanpa batas, bukan biaya yang sudah terjadi.
+
+| Area pola | Pola | Severity |
+| --- | --- | --- |
+| Durable Objects | `setAlarm` dipanggil di dalam handler `alarm()` tanpa kondisi berhenti, batas jumlah, atau backoff | High |
+| Queues | Consumer yang mengirim ulang ke queue yang sama; `max_retries` tidak diset; tanpa `dead_letter_queue` di `wrangler.toml` / `wrangler.jsonc` | High |
+| Worker/fungsi rekursif | Worker yang `fetch` ke route-nya sendiri; fungsi serverless yang memanggil dirinya sendiri | High |
+| Cron | Cron sangat sering (`* * * * *`) yang memanggil API berbayar atau LLM | Medium |
+| Pemanggilan LLM | Panggilan tanpa `max_tokens` atau timeout; retry tanpa batas atau tanpa backoff eksponensial; `while (true)` di sekitar panggilan API berbayar (loop Agentic App tanpa batas sudah dicakup Rule LLM App 6) | High / Medium |
+| Infrastruktur sebagai kode | Terraform/CloudFormation tanpa resource budget (mis. `aws_budgets_budget`); autoscaling dengan `max` sangat besar; tanpa batas konkurensi | Medium |
+
+**Di akun provider (Area Cloud Account, v0.3).** Kasus Cloudflare berakar pada tidak adanya batas di level akun, yang tidak terlihat dari kode ([ADR 0003](adr/0003-cost-boleh-membaca-akun-provider-read-only.md)). Zweihander membaca setting budget alert, spend limit, dan batas pemakaian di akun cloud (Cloudflare, AWS, GCP) dan provider LLM, dengan tiga syarat: hanya dengan `--online`, hanya dengan token **read-only** dari environment variable, dan tidak pernah menulis apa pun. Finding utamanya: tidak ada budget alert, tidak ada spend cap di provider LLM, dan API key LLM yang sama dipakai bersama tanpa batas pemakaian. Nama API, scope token, dan key konfigurasi diverifikasi ke dokumentasi resmi sebelum Rule ditulis.
+
+**Batasan:** analisis statis tidak bisa membuktikan sebuah loop benar-benar tak berujung; Finding memakai `confidence` dan saran perbaikan konkret: batas iterasi, backoff, dead-letter queue, budget alert, spend limit di AI gateway.
+
+## Kesiapan post-quantum (lintas Area)
+
+**Konteks.** Pada 2 Desember 2026, White House (ONCD), NSA, dan CISA menyatakan perusahaan AI telah melaporkan temuan yang memengaruhi sebagian kriptografi yang dipakai sekarang, tetapi temuan itu bukan ancaman langsung dan meluas; NSA mendorong migrasi ke kriptografi post-quantum dipercepat. Belum ada bukti publik bahwa RSA atau ECC sudah patah. Salah satu riset yang disebut justru menyasar desain berbasis lattice, keluarga yang sama dengan ML-KEM.
+
+**Kebijakan Rule**
+
+- **Hybrid, bukan PQ murni.** Remediation selalu menyarankan key exchange hybrid (`X25519MLKEM768` di TLS, `mlkem768x25519-sha256` di SSH), yang tetap aman selama salah satu algoritmanya belum patah.
+- **Key exchange lebih dulu.** Lalu lintas bisa direkam sekarang dan didekripsi nanti, sedangkan tanda tangan harus dipalsukan saat itu juga. Key exchange tanpa PQ hybrid = Low; sertifikat, tanda tangan, dan kunci RSA atau ECDSA = Info.
+- **Exposure `network`.** Penyerang harus bisa merekam lalu lintas di jalurnya, jadi Finding ini termasuk Inside Finding.
+- **Lewat upgrade dan setting default, bukan kripto buatan sendiri.** Remediation menyebut versi minimum library atau server yang menyalakan PQ hybrid secara default (mis. OpenSSH ≥ 10.0; versi OpenSSL, Go, dan Node diverifikasi ke catatan rilisnya) dan meminta agar default itu tidak di-override.
+- **Severity hanya naik lewat rilis baru**, kalau ada pengumuman resmi bahwa sebuah algoritma benar-benar patah. Berita yang belum terbukti tidak mengubah severity.
+
+| Area | Rule | Rilis |
+| --- | --- | --- |
+| Web | TLS 1.3 tanpa `X25519MLKEM768`; tipe kunci sertifikat | v0.2 |
+| Host | `ssh.config` → `KexAlgorithms`; `ssh.host_keys` | v0.2 |
+| Coding Agents | Kunci SSH developer bertipe RSA (Info) | v0.2 |
+| Code | Config TLS yang mematikan grup PQ, RSA < 2048 bit, key exchange buatan sendiri (kategori Crypto) | v0.3 |
+
+Inventaris kripto dalam format standar (CBOM) ditunda sampai setelah v0.4. Finding Info dari Rule di atas sudah menjawab "di mana saya masih memakai RSA atau ECC".
+
+## Area Host (`zwei-host`, v0.2)
+
+Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH dan sysctl satu Finding per aturan konfigurasi). Setiap Rule adalah `fn(&Ctx) -> Vec<Finding>` dan dijalankan di dalam `catch_unwind`, sehingga satu Rule yang panic menjadi Finding `error` dan tidak menghentikan scan.
+
+| ID Rule | Severity | Root? | Exposure | Lulus jika | Sumber data |
+| --- | --- | --- | --- | --- | --- |
+| `accounts.uid0` | Critical | tidak | `local` | Hanya `root` yang ber-UID 0 | `/etc/passwd` |
+| `accounts.empty_password` | Critical | ya | `local`* | Tidak ada hash password kosong | `/etc/shadow` |
+| `accounts.file_permissions` | High | tidak | `local` | passwd/group tidak writable group/other; shadow/gshadow/sudoers tidak bisa diakses other; owner root | `stat` |
+| `accounts.sudo_nopasswd` | Medium | ya | `local` | Tidak ada aturan `NOPASSWD` | `/etc/sudoers`, `/etc/sudoers.d/*` |
+| `accounts.docker_group` | High | tidak | `local` | Tidak ada user non-root di grup `docker` (setara root) | `/etc/group` |
+| `accounts.login_shells` | Info | tidak | `local` | (informasi) daftar akun dengan shell login | `/etc/passwd` |
+| `ssh.config` → `PermitRootLogin` | High | tidak | `internet`** | Bukan `yes` (default: `prohibit-password`) | `sshd_config` + `Include` |
+| `ssh.config` → `PasswordAuthentication` | Medium | tidak | `internet`** | `no` (default: `yes`) | sama |
+| `ssh.config` → `PermitEmptyPasswords` | Critical | tidak | `internet`** | `no` | sama |
+| `ssh.config` → `PermitUserEnvironment` | Medium | tidak | `local` | `no` | sama |
+| `ssh.config` → `X11Forwarding` | Low | tidak | `local` | `no` | sama |
+| `ssh.config` → `MaxAuthTries` | Low | tidak | `internet`** | ≤ 4 (default: 6) | sama |
+| `ssh.config` → `KexAlgorithms` | Low | tidak | `network` | Key exchange hybrid post-quantum (`mlkem768x25519-sha256` atau `sntrup761x25519-sha512`) tersedia: OpenSSH ≥ 9.0 dan algoritma itu tidak dibuang oleh `KexAlgorithms` | sama + versi OpenSSH |
+| `ssh.host_keys` | Info | tidak | — | (informasi) tipe host key; RSA dan ECDSA dicatat untuk inventaris post-quantum | `HostKey` di sshd\_config, file `.pub` |
+| `fs.suid_dangerous` | Critical | sebagian | `local` | Tidak ada SUID-root untuk shell/interpreter (daftar GTFOBins), dan tidak ada SUID/SGID di `/tmp`, `/var/tmp`, `/dev/shm` | walk `/usr`, `/opt`, `/home`, `/srv`, dir temp |
+| `fs.suid_unknown` | Medium | sebagian | `local` | Semua SUID/SGID ada di allowlist (passwd, sudo, su, mount, ping, pkexec, …) | sama |
+| `fs.world_writable_etc` | High | tidak | `local` | Tidak ada file world-writable di `/etc` | walk `/etc` |
+| `fs.tmp_sticky` | Medium | tidak | `local` | `/tmp`, `/var/tmp`, `/dev/shm` punya sticky bit | `stat` |
+| `network.listeners` | Info | sebagian | — | (informasi) semua socket listen + proses pemiliknya | `/proc/net/{tcp,tcp6,udp,udp6}`, `/proc/*/fd` |
+| `network.exposed_services` | High / Critical | sebagian | `internet`** | Tidak ada port sensitif yang listen di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama |
+| `kernel.sysctl` (±14 aturan) | Low–High | tidak | `local` | Nilai sesuai baseline: `randomize_va_space = 2`, `kptr_restrict ≥ 1`, `dmesg_restrict = 1`, `yama.ptrace_scope ≥ 1`, `protected_symlinks/hardlinks = 1`, `suid_dumpable = 0`, `tcp_syncookies = 1`, `accept_redirects = 0`, `send_redirects = 0`, `accept_source_route = 0`, `rp_filter ≥ 1`, `ip_forward = 0`, `unprivileged_bpf_disabled ≥ 1` | `/proc/sys/*` |
+| `firewall.active` | High | ya | `internet`** | Ada chain nftables dengan `hook input` yang berisi rule atau `policy drop`; fallback `iptables -S INPUT`, lalu `ufw status` | `nft list ruleset` |
+| `firewall.docker_bypass` | High / Critical | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
+| `deploy.app_root` | High | sebagian | `internet`** | Tidak ada proses aplikasi (Node, Python, Bun, Deno, Java, PHP-FPM) yang listen di port non-loopback dan jalan sebagai root (kecuali master proses web server yang dikenal) | `/proc/*/status`, `/proc/net/*` |
+| `deploy.env_readable` | High | ya | `local` | File `.env*` dan secret di direktori aplikasi (`/var/www`, `/srv`, `/opt`, home user layanan) tidak bisa dibaca other | walk terbatas + `stat` |
+
+\* Jadi `internet` kalau `PermitEmptyPasswords yes` dan sshd listen di non-loopback.
+\*\* Dengan Assumption "no cloud firewall"; jadi `network` kalau `[context.host."<nama>"] cloud_firewall = true`.
+
+**Detail implementasi penting**
+
+- **sshd\_config:** nilai pertama yang ditemukan yang menang (perilaku sshd). Ikuti `Include` (path relatif terhadap `/etc/ssh`, glob `*`/`?` di nama file, kedalaman maks 8). Berhenti membaca file saat bertemu blok `Match`. Kalau key tidak ada, pakai default sshd dan tulis "built-in default" di evidence.
+- **/proc/net:** alamat IPv4 adalah hex dalam urutan byte native (`0100007F` = 127.0.0.1 di little-endian); IPv6 adalah 4 word 32-bit. Konversi alamat IPv4-mapped ke IPv4. State listen TCP = `0A`, UDP terikat = `07`.
+- **Docker bypass:** kalau `userland-proxy` dimatikan, port yang dipublish tidak terlihat sebagai listener di `/proc/net`, jadi Rule ini harus membaca aturan NAT, bukan hanya listener.
+- **ip\_forward / send\_redirects** wajar bernilai 1 di host Docker atau router; deskripsinya harus menyebut itu.
+- **Tanpa root:** Rule yang tidak bisa membaca datanya mengembalikan `skipped` dengan alasan "needs root", bukan `fail`.
+- **Coding Agents untuk semua user (v0.3):** Host Scanner memakai `zwei-coding-agent` dengan `safe_read`; key CLI `coding-agents`.
+
+**CLI `zwei-host` dan format output**
+
+Argumen di-parse manual (tanpa `clap`) supaya Host Scanner tetap kecil.
+
+```text
+zwei-host scan [--format text|json|jsonl] [--only accounts,ssh,fs,network,kernel,firewall,deploy,coding-agents] [--shell-history] [-o FILE]
+zwei-host list            # daftar Rule: id, kategori, nama
+zwei-host --version | --help
+```
+
+| Format | Dipakai oleh | Isi |
+| --- | --- | --- |
+| `text` (default) | Manusia di terminal | Ringkasan per kategori, warna ANSI hanya jika stdout adalah TTY, progres `[3/19] …` ke stderr |
+| `json` | File laporan, `zwei --report` | Satu objek `Report`, pretty-printed |
+| `jsonl` | `zwei` | Satu `ScanEvent` per baris, di-flush setiap baris |
+
+**Aturan output**
+
+- Error penulisan (misalnya broken pipe saat TUI ditutup) menghentikan output dengan tenang, tanpa panic.
+- Pesan diagnostik selalu ke stderr; stdout hanya berisi data.
+- Exit code: `0` sukses, `2` argumen salah, `3` gagal menulis/membuka file.
+- Jangan pakai `panic = "abort"` di profile release, karena `catch_unwind` per Rule membutuhkan unwinding.
+
+## Area Web (`zwei-web`)
+
+Zweihander Web menguji aplikasi yang sedang berjalan dari luar, lewat jaringan (DAST ringan). Area ini hanya berjalan terhadap **Verified Target** di **Scope**, tidak destruktif secara default, dan **tidak pernah dijalankan sebagai root**.
+
+**Otorisasi dan Scope (wajib sebelum request pertama)**
+
+- Scope ditulis di bagian `[scope]` di `zwei.toml`: host/URL/CIDR, label `production` atau `staging`, jendela waktu, batas kecepatan, kontak penanggung jawab, dan referensi izin tertulis.
+- Domain publik harus menjadi **Verified Target**: DNS TXT `_zwei-verify.<domain>` atau file `/.well-known/zwei-verify.txt` berisi token dari `zwei web init`. Tanpa verifikasi, scan ditolak. Pengecualian hanya untuk `localhost`, IP privat, dan `*.test`/`*.localhost`.
+- Batas default: 5 request/detik, konkurensi 4, `User-Agent: zweihander/<versi> (+kontak)`. Scan berhenti otomatis kalau menerima banyak `429` atau error 5xx melebihi 20%.
+- Setiap request dicatat ke audit log JSONL sebagai bukti apa saja yang dilakukan.
+- Dua mode: `passive` (v0.2, default; hanya request baca ke URL di Scope plus daftar path pendek) dan `active` (v0.4, opt-in; adapter tool eksternal dan API auditor).
+- Tidak ada eksploitasi, brute-force login, payload yang mengubah data, atau uji beban/DoS. Scan tanpa izin ke sistem orang lain bisa melanggar ketentuan akses ilegal di UU ITE, dan README harus menyatakan ini.
+
+**Pemeriksaan pasif (v0.2, ditulis di Rust)**
+
+| Kategori | Pemeriksaan | Severity |
+| --- | --- | --- |
+| Headers | HSTS (`max-age` ≥ 180 hari, `includeSubDomains`), CSP ada dan tanpa `unsafe-inline` / `*` di `script-src`, `X-Content-Type-Options: nosniff`, `frame-ancestors` atau `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`; header yang membocorkan versi (`Server`, `X-Powered-By`) | Medium / Low |
+| Headers (cookie) | `Set-Cookie` mirip cookie session tanpa `Secure`, `HttpOnly`, atau `SameSite`; tidak memakai prefix `__Host-` | Medium |
+| Headers (CORS) | Kirim `Origin: https://zwei-probe.invalid` dan `Origin: null`; Finding kalau origin dipantulkan bersama `Access-Control-Allow-Credentials: true` | High |
+| TLS | Sertifikat kedaluwarsa atau < 21 hari lagi, hostname tidak cocok, chain tidak lengkap, HTTP tidak redirect ke HTTPS. Dukungan TLS 1.0/1.1 dicek lewat adapter testssl.sh (mode active), karena `rustls` tidak mendukung protokol lama | High / Medium |
+| TLS (post-quantum) | Server tidak menerima key exchange hybrid `X25519MLKEM768` di TLS 1.3 (Low, Exposure `network`); tipe kunci sertifikat RSA/ECDSA dicatat sebagai Info (lihat Kesiapan post-quantum). Memakai rustls dengan provider `aws-lc-rs` | Low / Info |
+| Exposed files | Daftar pendek ±30 path: `/.git/HEAD`, `/.env`, `/.env.production`, `/.svn/entries`, `/.DS_Store`, `/backup.zip`, `/db.sql`, `/phpinfo.php`, `/server-status`, `/actuator/env`, `/actuator/heapdump`, file `*.js.map` dari JS yang dimuat. Isi divalidasi (mis. `/.git/HEAD` diawali `ref:`), dan path acak diminta lebih dulu untuk mengenali soft-404 | Critical / High |
+| Exposed files (bundle) | Bundle JS yang dimuat halaman di Scope dipindai dengan Rule Secrets dan Client exposure (termask). Hanya JS dari host di Scope; JS dari host lain dicatat `skipped` | Critical / High |
+| Recon | Resolve A/AAAA/CNAME untuk host di Scope; CNAME menggantung ke layanan cloud (risiko subdomain takeover); `/.well-known/security.txt`; fingerprint teknologi dari header, meta generator, dan nama cookie | High / Info |
+| BaaS | Anon key dan URL project Supabase/Firebase yang ditemukan di bundle dicatat sebagai Info. **Tidak ada request ke project BaaS** tanpa bukti kepemilikan ([ADR 0005](adr/0005-tidak-ada-probe-ke-baas-tanpa-bukti-kepemilikan.md)) | Info |
+
+Enumerasi subdomain hanya dari daftar yang diberikan user, atau dari log Certificate Transparency kalau memakai `--online`. Zweihander tidak melakukan brute-force DNS.
+
+**Adapter tool eksternal (mode active, v0.4)**
+
+- `nmap` (port dan service), `nuclei` (template kerentanan; tag `dos`, `intrusive`, dan `fuzz` dikecualikan secara default), `testssl.sh` (TLS mendalam), `ffuf` atau `feroxbuster` (directory discovery dengan wordlist kecil, opt-in terpisah).
+- Binary dicari dengan path tetap. Argumen dibangun dari Scope, tidak pernah dari input mentah, dan dijalankan tanpa shell. Output JSON/XML dinormalkan menjadi `Finding` dengan CWE dan Exposure.
+- Kalau tool tidak terpasang, Rule berstatus `skipped` beserta cara instalnya. Versi setiap tool dicatat di laporan.
+
+**API auditor (v0.4, semi-otomatis)**
+
+- Input: skema OpenAPI 3 atau koleksi Postman, plus dua akun test. Token A dan B dibaca dari environment variable (`ZWEI_TOKEN_A`, `ZWEI_TOKEN_B`), bukan argumen CLI, supaya tidak masuk riwayat shell.
+- **Endpoint tanpa auth:** request tanpa token yang tetap mendapat 2xx.
+- **BOLA/IDOR:** ID objek diambil dari respons akun A, lalu diakses dengan token B. Mendapat 2xx dengan isi yang sama berarti High.
+- **BFLA:** endpoint admin yang bisa diakses token user biasa.
+- **JWT dari respons login:** algoritma, `exp`, dan masa berlaku.
+- **Skema:** endpoint tanpa definisi security; field sensitif di respons (`password`, `token`, `secret`).
+- **Rate limit:** maksimal 30 request ke endpoint login/OTP dalam 60 detik. Finding kalau tidak ada `429` atau lockout. Hanya untuk target berlabel `staging`.
+- Default hanya `GET`, `HEAD`, dan `OPTIONS`. `POST`/`PUT`/`PATCH`/`DELETE` butuh `--allow-write` dan hanya ke target `staging`.
+
+## Desain TUI (`zwei`)
+
+Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup untuk detail serta bantuan. Dibangun dengan `ratatui` 0.30 (terakhir dicek: 0.30.2); crossterm dipakai lewat re-export `ratatui::crossterm` supaya versinya tidak bentrok. Label TUI dalam English.
+
+```text
+╭ ◆ ZWEIHANDER ─ ~/projects/toko · git a1b2c3d · agni · macOS ───────────────────────────╮
+│ Outside ■1 crit ■3 high ■2 med     Inside ■1 high ■4 low     Coding Agents hardening 62 │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Scanning ────────────────────────────────────────────────────────────────────────────────╮  ← hanya saat scan
+│ ██████████████████████░░░░░░░░░  ⠋ 41/58 · secrets.github_pat · 3.4s                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+╭ View ─────────────────╮╭ Findings 6/24 ──────────────────── Outside · sev≥LOW · conf≥LOW ╮
+│▌1 All              24 ││   SEVERITY  EXPOSURE  AREA           TITLE                         │
+│ 2 Outside           6 ││ ▶ CRITICAL  internet  Code           Supabase service_role in client│
+│ 3 Inside            5 ││   HIGH      content   Coding Agents  Lethal Trifecta: Claude Code   │
+│ ─ Area ────────────── ││   HIGH      content   Code           Python REPL tool on host       │
+│   Code             17 ││   HIGH      repo      Code           Plaintext token in .mcp.json   │
+│     Secrets         5 │╰──────────────────────────────────────────────────────────────────╯
+│     LLM App         4 │╭ Detail ──────────────────────────────────────────────────────────╮
+│     …                 ││ CRITICAL · internet · Code / Client exposure · confidence high    │
+│   Coding Agents  7 62 ││ src/lib/supabase.ts:4  SUPABASE_SERVICE_ROLE_KEY ends up in bundle │
+╰───────────────────────╯╰───────────────────────────────── Assumption: repo is public ─╯
+ ↑↓ move  Tab pane  1/2/3 view  Enter detail  / search  s sev  c conf  p passed  o sort  x edit  e/m export  ? help  q quit
+```
+
+**Panel dan perilakunya**
+
+- **Header:** Target (path repo + commit + user + platform, atau hostname + OS + kernel + status privilese untuk `zwei host`), jumlah Finding gagal per severity untuk Outside dan Inside, dan Hardening Score per Area yang punya (merah < 50, kuning < 80, hijau ≥ 80). Tidak ada gauge skor total. Untuk `zwei host` tanpa root, status privilese berbunyi `unprivileged — press R` (kuning).
+- **Progress (saat scan):** `Gauge` dengan rasio Rule selesai, spinner, Rule yang sedang berjalan, dan waktu berlalu. Finding langsung masuk ke tabel selama scan berjalan.
+- **View:** `All`, `Outside`, `Inside`, lalu daftar Area dengan kategori bertingkat (bisa dibuka-tutup). Setiap baris menampilkan jumlah Finding gagal; Area yang punya Hardening Score menampilkan skornya. Memilih baris langsung memfilter tabel.
+- **Findings:** tabel severity (badge berwarna; Critical = teks putih di latar merah), Exposure, Area, judul. Ada scrollbar. Judul panel menampilkan filter aktif di kanan. Kalau kosong, tampilkan pesan yang menjelaskan sebabnya (menunggu hasil, belum ada laporan, atau semua tersaring beserta tombol untuk membukanya).
+- **Detail:** severity, Exposure, Area/kategori, confidence, deskripsi, evidence, `file:line` dan snippet ±2 baris untuk Code (secret termask), request/response untuk Web, remediation, dan **Assumption** kalau ada. Bisa di-scroll.
+- **Popup detail (Enter):** modal 80% × 85% di atas `Clear`, menampilkan evidence lengkap, scroll dengan ↑↓/PgUp/PgDn, `n`/`N` untuk Finding berikutnya/sebelumnya.
+- **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
+- **Konteks dan supresi:** kalau ada `applied_context` atau `suppressed`, header menampilkan penanda kecil, dan `?` menampilkan daftarnya.
+- **Attack paths (v0.3):** tab baru, lihat Jalur serangan.
+
+**Keybindings**
+
+| Tombol | Aksi |
+| --- | --- |
+| `↑` `↓` / `j` `k`, `PgUp` `PgDn`, `g` `G` | Pindah pilihan di panel aktif |
+| `Tab`, `←` `→` / `h` `l` | Pindah fokus View ↔ Findings |
+| `1` `2` `3` | Langsung pilih All / Outside / Inside |
+| `Enter` | Di View: buka-tutup Area atau pindah ke Findings; di Findings: popup detail |
+| `[` `]` | Scroll panel detail |
+| `/` | Mode cari live (rule id, judul, deskripsi, evidence); `Enter` terapkan, `Esc` hapus |
+| `s` | Ganti severity minimum: Info → Low → Medium → High → Critical |
+| `c` | Ganti confidence minimum: Low → Medium → High → Confirmed |
+| `p` | Tampilkan/sembunyikan Finding yang lulus (default: disembunyikan) |
+| `o` | Ganti urutan: per severity atau per Area |
+| `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo) |
+| `r` | Scan ulang dengan mode yang sama |
+| `R` | Hanya di `zwei host`: scan ulang dengan sudo (suspend TUI → `sudo -v` → kembali) |
+| `e` / `m` | Ekspor laporan ke JSON / Markdown di direktori kerja |
+| `?` | Popup bantuan, konteks yang diterapkan, dan supresi |
+| `q`, `Ctrl+C` | Keluar |
+
+**Urutan default tabel:** Outside dulu, lalu Inside; di dalam tiap kelompok: status (Fail, Error, Skipped, Info, Pass), severity menurun, confidence menurun, Area, rule id.
+
+**Mouse (bisa dimatikan dengan `--no-mouse`):** scroll wheel menggerakkan pilihan di panel yang ada di bawah kursor; klik memilih baris View atau Findings; klik pada baris yang sudah terpilih membuka popup detail. Simpan `Rect` setiap panel saat render untuk hit-test. Gunakan `HighlightSpacing::Always` supaya kolom tidak bergeser.
+
+**Suspend (sudo, `$EDITOR`):** keluar dari raw mode dan alternate screen (serta mouse capture), jalankan perintahnya, lalu masuk lagi dan panggil `terminal.clear()`. Jangan memanggil `ratatui::init()` dua kali karena panic hook akan menumpuk.
+
+**Warna:** truecolor dengan palet gelap (accent biru `#7AA2F7`, muted `#737AA2`, border `#3B4261`, baris terpilih `#282F4A`). Simpan di `theme.rs` supaya mudah diganti.
+
+## CLI `zwei`
+
+```text
+zwei                                    # repo di folder ini + Coding Agents user ini → TUI
+zwei code <PATH> [--history] [--rules FILE] [--online] [--allow-root]
+zwei code update-db                     # unduh/refresh dump OSV (v0.3)
+zwei coding-agents [--shell-history]    # Coding Agents user ini saja
+zwei host [--ssh user@server] [--remote-path PATH] [--host-scanner PATH] [--only LIST] [--no-sudo]   # v0.2
+zwei web init | verify                  # buat token verifikasi / cek Verified Target (v0.2)
+zwei web scan [--mode passive|active]   # v0.2 / active v0.4
+zwei web api --spec openapi.yaml [--allow-write]   # v0.4, token dari env
+zwei paths --report host.json code.json web.json   # v0.3
+zwei attack [--active-probes]           # v0.4
+zwei --report FILE                      # buka laporan tanpa scan
+```
+
+**Opsi umum:** `--format text|json|md|sarif|html` dan `-o FILE` (tanpa `--format`, `zwei` membuka TUI), `--fail-on <severity>`, `--baseline FILE`, `--lang en|id` (default `en`), `--no-mouse`, `-h`, `-V`.
+
+**Mode CI (setara TUI sejak v0.1)**
+
+- `--format sarif` untuk upload ke GitHub Code Scanning. Fingerprint dimasukkan ke `partialFingerprints` (`"zweiFingerprint/v1"`), sehingga GitHub mengenali alert yang sama antar-commit. Exposure dan Assumption ikut sebagai `properties`.
+- `--baseline FILE` menerima laporan JSON sebelumnya: hanya Finding dengan Fingerprint baru yang dilaporkan, dan `--fail-on` hanya berlaku untuk Finding baru itu.
+- Exit code `zwei`: `0` sukses, `1` ada Finding baru setara atau di atas `--fail-on`, `2` argumen salah, `3` error saat scan atau gagal menulis/membuka file.
+
+## Pelaporan: CWE, estimasi CVSS, HTML
+
+Semua Area memakai satu format `Finding`. Jadi pelaporan dibangun sekali di `zwei-core` dan berlaku untuk semuanya.
+
+- **CWE:** setiap Rule wajib punya minimal satu ID CWE (mis. `CWE-798` hardcoded credentials, `CWE-89` SQL injection, `CWE-639` IDOR, `CWE-614` cookie tanpa Secure, `CWE-942` CORS terlalu longgar, `CWE-327` kriptografi lemah, `CWE-400` konsumsi sumber daya tanpa batas, `CWE-94` eksekusi kode dari output LLM). Untuk Finding Code dan Web, sertakan juga kategori OWASP Top 10 / OWASP API Top 10 / OWASP Top 10 for LLM Applications.
+- **CVSS:** setiap Rule boleh membawa vektor CVSS v3.1 *base* bawaan, dan skornya dihitung di `zwei-core` (v0.3). Di laporan selalu diberi label **"estimasi"**, karena skor yang akurat butuh konteks lingkungan yang tidak diketahui scanner. Severity dan Exposure tetap menjadi acuan utama untuk filter, urutan, dan `--fail-on`.
+- **Evidence:** Host berupa nilai config dan path; Code berupa `file:line` dan snippet termask; Web berupa request/response terpotong; semua dengan timestamp. Tool eksternal: versi dan perintah yang dijalankan.
+- **Format:** `json` (lengkap, bisa dibuka lagi dengan `zwei --report`), `md`, `sarif` (Code dan Web), dan `html` (v0.3; satu file mandiri dengan CSS inline, tanpa JavaScript eksternal, bisa dicetak ke PDF dari browser). Fingerprint hanya dimuat di `json` dan `sarif`.
+- **Struktur laporan bergaya konsultan:** ringkasan eksekutif (Target, waktu, Hardening Score per Area, matriks Exposure × Severity, 5 Outside Finding teratas dalam bahasa non-teknis), lalu Finding per Area dengan dampak, bukti, CWE, estimasi CVSS, dan langkah perbaikan. Lampiran berisi Scope, audit log, versi tool, konteks yang diterapkan, dan supresi.
+- **Bahasa:** teks Rule (pesan dan remediation) tersedia dalam English dan Bahasa Indonesia sejak v0.1; `--lang en|id`, default `en`.
+
+**Posisi Zweihander.** Zweihander berperan seperti konsultan yang memeriksa kode, cara tim memakai AI, server, aplikasi yang berjalan, dan risiko biaya. Bedanya dengan konsultan manusia: Zweihander hanya menemukan pola yang bisa diperiksa dengan Rule. Keputusan arsitektur, logika bisnis, dan prioritas tetap butuh manusia.
+
+## Jalur serangan dan mode sudut pandang penyerang
+
+Ini sisi "menyerang" Zweihander. Finding dari semua Area dirangkai menjadi jalur serangan yang masuk akal: dari mana penyerang masuk, ke mana ia bisa berpindah, dan apa dampaknya. Setelah itu, celahnya bisa dibuktikan dengan cara aman. Eksploitasi sungguhan tetap di luar cakupan.
+
+**1. Jalur serangan (v0.3, tanpa jaringan)**
+
+- **Model graf.** Node adalah kemampuan atau aset (mis. "bisa membaca `/.env`", "punya kredensial DB", "shell sebagai user X", "akses baca DB produksi"). Edge adalah Finding yang memungkinkan perpindahan dari satu node ke node lain. Jalur berawal di Exposure Outside (`internet`, `repo`, `content`) dan berakhir di aset bernilai (database, kunci cloud, wallet, data pelanggan).
+- **Aturan korelasi eksplisit** di `rules/attack-paths.toml`: Finding X memberi kemampuan Y, dengan syarat tertentu. Kunci korelasi: secret yang sama di beberapa tempat (dibandingkan lewat hash, bukan nilainya, dan hanya untuk secret berentropi tinggi), host/port yang sama, user yang sama. Langkah merujuk Finding lewat Fingerprint. Tidak ada jalur tanpa aturan yang mendasarinya, jadi tidak ada korelasi karangan.
+- **MITRE ATT&CK** untuk setiap langkah (mis. T1552.001 Credentials In Files, T1078 Valid Accounts, T1021 Remote Services).
+- **Skor jalur** = kemudahan (jumlah langkah, butuh autentikasi atau tidak) × dampak aset akhir. Confidence jalur = confidence terendah di antara langkahnya. 5 jalur teratas masuk ringkasan eksekutif.
+- **"Putus di sini":** setiap jalur menyebut langkah termurah untuk memutusnya (mis. rotasi kredensial dan tutup port), supaya perbaikan bisa diprioritaskan.
+- **TUI:** tab "Attack paths". Enter menampilkan langkah sebagai rantai vertikal, dan setiap langkah bisa dibuka ke Finding pendukungnya.
+
+Contoh jalur: `/.env` bisa diakses publik (Web) → berisi password DB yang sama dengan di riwayat git (Code) → PostgreSQL terbuka ke internet (Host) → seluruh database terbaca. Contoh lain: Coding Agent tanpa sandbox dengan auto-approve (Coding Agents) → kunci SSH tanpa passphrase dan profil AWS admin di home yang sama → `AGENTS.md` bisa diubah kontributor luar (Code) → instruksi tersembunyi membuat Coding Agent mengirim kredensial keluar.
+
+**2. Verifikasi aman (v0.4, hanya Verified Target)**
+
+Tujuannya membuktikan sebuah celah memang terbuka, tanpa membaca atau mengubah data. Finding yang terbukti naik confidence-nya menjadi `Confirmed`.
+
+- `/.git/` bisa diunduh: hanya mengambil `HEAD` dan `config`, bukan objek repo.
+- `.env` terekspos: hanya mencatat nama key yang mirip secret; nilainya tidak disimpan.
+- Redis, Memcached, atau Elasticsearch tanpa auth: hanya `PING`, `INFO server`, atau banner, tanpa membaca key atau indeks.
+- Bucket atau objek storage publik: hanya mengecek apakah listing diizinkan, tanpa mengunduh objek.
+- **BaaS** ([ADR 0005](adr/0005-tidak-ada-probe-ke-baas-tanpa-bukti-kepemilikan.md)): hanya setelah pemilik menaruh token verifikasi di dalam project (mis. tabel `zwei_verify` di Supabase, path `/zwei_verify` di Firebase). Probe hanya meminta jumlah baris yang bisa dibaca dengan anon key, tidak pernah isinya.
+
+**3. Mode sudut pandang penyerang (v0.4, hanya target `staging`)**
+
+`zwei attack` menjalankan urutan seperti penyerang: recon ringan → pemeriksaan web pasif → verifikasi aman → Probe aktif non-destruktif → API auditor → menyusun jalur serangan. Probe aktif butuh opt-in `--active-probes`:
+
+- **XSS:** input berisi penanda unik yang tidak bisa dieksekusi, untuk melihat apakah dipantulkan tanpa encoding.
+- **SQL injection:** karakter pemicu error dan perbandingan respons boolean sederhana; berhenti di deteksi, tidak mengambil data.
+- **Bypass auth:** akses endpoint terlindung tanpa token, dengan token kedaluwarsa, dan dengan JWT `alg: none` buatan sendiri.
+- **Open redirect dan path traversal:** dideteksi dengan membandingkan respons, tanpa menampilkan isi file.
+- **LLM App dinamis:** prompt injection yang tidak berbahaya ke endpoint chat aplikasi, misalnya meminta aplikasi menyebutkan token unik, untuk membuktikan bahwa instruksi dari luar mengubah perilakunya. Tidak ada instruksi yang memicu tool tulis, pengiriman data, atau eksekusi kode.
+
+**Batas tegas:** tidak ada reverse shell, payload eksekusi kode, cracking password, pengambilan data, persistence, atau DoS. Jalur yang butuh pembuktian lebih jauh diberi tanda **"perlu pentest manual"**, sehingga laporan Zweihander menjadi peta awal untuk pentester.
+
+## Struktur repo, dependency, dan build
+
+```text
+zweihander/
+├─ Cargo.toml                  # workspace, resolver 2, workspace.dependencies
+├─ README.md                   # English, dengan bagian Bahasa Indonesia
+├─ CLAUDE.md                   # aturan kerja untuk Claude Code
+├─ GLOSSARY.md                 # istilah
+├─ LICENSE-MIT, LICENSE-APACHE
+├─ docs/
+│  ├─ SPEC.md                  # dokumen ini
+│  └─ adr/                     # keputusan arsitektur
+├─ .github/workflows/ci.yml    # fmt, clippy -D warnings, test, cargo audit, cargo deny, zwei code . --fail-on high
+├─ testbed/                    # docker-compose: web, API, dan host yang sengaja salah konfigurasi
+└─ crates/
+   ├─ zwei-core/src/
+   │  ├─ lib.rs                # tipe, builder, counts, format_utc, HostInfo
+   │  ├─ exposure.rs           # Exposure, Outside/Inside, Assumption
+   │  ├─ fingerprint.rs        # zwei-fp-v1
+   │  ├─ score.rs              # Hardening Score
+   │  ├─ safe_read.rs          # lstat → open → fstat
+   │  ├─ cvss.rs               # kalkulator CVSS v3.1 base (v0.3)
+   │  └─ report/{markdown,html,sarif}.rs
+   ├─ zwei-code/
+   │  ├─ rules/*.toml          # secrets (+ NOTICE-gitleaks), client, config, ai-leak, llm-app, cost, auth, crypto, injection, supply-chain
+   │  ├─ tests/fixtures/       # repo contoh yang rentan + yang aman, per Rule
+   │  └─ src/
+   │     ├─ lib.rs             # scan_codebase(path, opts, emit) -> Report
+   │     ├─ walk.rs            # crate ignore, filter biner/minified/ukuran
+   │     ├─ rules.rs           # load TOML, kompilasi regex, supresi
+   │     ├─ secrets.rs         # regex + entropi + masking
+   │     ├─ history.rs         # scan blob git via gix (fitur "history")
+   │     ├─ lockfiles.rs       # parser lockfile per ekosistem (v0.3)
+   │     └─ osv.rs             # DB offline + API batch (fitur "online", v0.3)
+   ├─ zwei-coding-agent/
+   │  ├─ rules/coding-agents.toml   # path dan key per tool, diverifikasi ke dokumentasi resmi
+   │  └─ src/{lib,inventory,sandbox,permissions,mcp,hooks,credentials,trifecta}.rs
+   ├─ zwei-host/src/
+   │  ├─ main.rs               # CLI: scan, list, --version
+   │  ├─ lib.rs                # run_scan(only, emit) -> Report
+   │  ├─ util.rs               # find_bin, run, walk
+   │  └─ rules/{mod,accounts,ssh,filesystem,network,kernel,firewall,deploy}.rs
+   ├─ zwei-web/src/
+   │  ├─ lib.rs                # scan_web(scope, mode, emit) -> Report
+   │  ├─ scope.rs              # [scope] di zwei.toml, Verified Target, label staging/production
+   │  ├─ client.rs             # reqwest + rate limiter + audit log + circuit breaker
+   │  ├─ checks/{headers,tls,exposed_files,bundle,recon,baas}.rs
+   │  ├─ adapters/{nmap,nuclei,testssl,ffuf}.rs      # v0.4
+   │  └─ api/{import,auth,bola,bfla,jwt,ratelimit}.rs # v0.4
+   ├─ zwei-cloud/src/          # v0.3: provider read-only
+   └─ zwei-tui/src/
+      ├─ main.rs               # args, subcommand, terminal setup, event loop, suspend
+      ├─ app.rs                # state, key/mouse handling, filter, sort, export
+      ├─ scan.rs               # jalankan library di thread / spawn zwei-host, mpsc
+      ├─ host.rs               # cek path dan kepemilikan zwei-host, sudo, relay prompt SSH
+      ├─ context.rs            # zwei.toml [context], supresi, baseline
+      ├─ ui.rs                 # semua fungsi draw_*
+      └─ theme.rs              # warna, badge severity/status/Exposure
+```
+
+| Crate | Dependency |
+| --- | --- |
+| `zwei-core` | `serde = { version = "1", features = ["derive"] }`, `serde_json`, `sha2` |
+| `zwei-code` | `zwei-core`, `serde_json`, `regex`, `ignore`, `toml`; opsional `gix` (fitur `history`), `ureq` (fitur `online`) |
+| `zwei-coding-agent` | `zwei-core`, `serde_json`, `toml` |
+| `zwei-host` | `zwei-core`, `zwei-coding-agent`, `serde_json`, `toml` |
+| `zwei-web` | `zwei-core`, `serde_json`, `toml`, `tokio`, `rustls` dengan provider `aws-lc-rs` (satu-satunya yang bisa menguji `X25519MLKEM768`; build default di Linux/musl hanya butuh compiler C), `reqwest` di atas rustls yang sama, `hickory-resolver` (DNS), `x509-parser`, `quick-xml` (output nmap), `serde_yaml` atau `openapiv3` (skema API) |
+| `zwei-cloud` | `zwei-core`, `serde_json`, `ureq` |
+| `zwei-tui` | `zwei-core`, `zwei-code`, `zwei-coding-agent`, `zwei-web` (fitur, v0.2), `zwei-cloud` (fitur, v0.3), `serde_json`, `toml`, `ratatui = "0.30"` (crossterm lewat `ratatui::crossterm`) |
+
+**Profile release:** `lto = true`, `codegen-units = 1`, `strip = true`. Jangan set `panic = "abort"`.
+
+**Perintah build**
+
+```bash
+cargo build --release                       # target/release/zwei dan zwei-host
+./target/release/zwei                       # repo di folder ini + Coding Agents user ini
+
+# Host Scanner lokal (v0.2): pasang dulu supaya lolos pengecekan kepemilikan
+sudo install -o root -g root -m 0755 target/release/zwei-host /usr/local/bin/
+./target/release/zwei host
+
+# binary statis untuk server
+rustup target add x86_64-unknown-linux-musl
+cargo build --release -p zwei-host --target x86_64-unknown-linux-musl
+./target/release/zwei host --ssh user@server     # zwei-host harus sudah terpasang di server
+```
+
+**Catatan WSL:** Host Scanner bisa jalan di WSL2, tetapi hasil SSH, firewall, dan sysctl di sana tidak mewakili server sungguhan. Uji di VM atau VPS Linux.
+
+## Rilis dan milestone
+
+Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, dan `cargo test` sebelum lanjut.
+
+| Rilis | Tema | Milestone |
+| --- | --- | --- |
+| **v0.1** | Dari dalam: repo dan mesin developer. Tanpa root, jaringan, atau verifikasi domain | M1–M6 |
+| v0.2 | Dari luar: server dan domain sendiri, plus biaya di kode | M7–M10 |
+| v0.3 | Kode lebih dalam, semua user, akun provider, jalur serangan | M11–M14 |
+| v0.4 | Menyerang secara aktif ke Verified Target | M15–M17 |
+
+**Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
+
+### v0.1
+
+**M1 — Workspace dan `zwei-core`**
+
+- [ ] Workspace ter-build dengan `zwei-core`, `zwei-code`, `zwei-coding-agent`, dan `zwei-tui`; crate v0.2+ boleh belum ada.
+- [ ] Round-trip serde untuk `Report` (termasuk beberapa Target) dan setiap varian `ScanEvent`.
+- [ ] Test Hardening Score: semua lulus = 100, campuran dengan bobot benar, hanya info/skipped = `None`.
+- [ ] Test Fingerprint: tetap sama saat nomor baris berubah; berubah saat file di-rename atau secret berganti; secret berentropi rendah memakai versi termask; vektor uji hex tetap supaya tidak berubah antar versi.
+- [ ] Test Exposure: `is_outside()`; confidence turun satu tingkat kalau ada Assumption.
+- [ ] Test `safe_read`: menolak symlink, menolak file yang ditukar setelah `lstat` (`(dev, ino)` berbeda), menolak owner yang salah.
+- [ ] Test `format_utc` untuk 0 dan satu tanggal di tahun kabisat.
+
+**M2 — Code: mesin Rule, Secrets, Client exposure, Config**
+
+- [ ] `zwei code <PATH> --format text|json` jalan sebagai user biasa dan menolak root kecuali ada `--allow-root`.
+- [ ] Mesin Rule TOML dengan semua field di bagian Mesin Rule; test gagal kalau ada Rule tanpa CWE, Exposure, atau teks dua bahasa.
+- [ ] Rule Secrets di-port dari gitleaks dengan `NOTICE-gitleaks`; Rule yang tidak kompatibel dengan crate `regex` dicatat.
+- [ ] Rule Client exposure (termasuk Supabase RLS dan rules Firebase) dan Config aktif; setiap Rule punya fixture rentan (harus terdeteksi) dan fixture aman (tidak boleh terdeteksi).
+- [ ] Secret selalu termask di evidence, snippet, JSON, Markdown, dan SARIF (test khusus memastikan nilai penuh tidak pernah muncul).
+- [ ] Supresi `zwei-ignore` dan `.zweiignore`, serta `[context] repo_visibility`, bekerja dan tercatat di `Report`.
+- [ ] `--history` menemukan secret yang sudah dihapus dari HEAD, tanpa memanggil binary `git`.
+- [ ] Repo 10.000 file (tanpa `node_modules`) selesai < 15 detik.
+
+**M3 — Code: AI leak dan LLM App**
+
+- [ ] Semua Rule di tabel AI leak, dengan fixture.
+- [ ] Enam Rule LLM App untuk Python dan JS/TS; nama class/opsi framework diverifikasi ke dokumentasi resmi dan dicatat sumbernya di file Rule.
+- [ ] Remediation Rule LLM App 1 menyebut alternatif sandbox konkret.
+- [ ] Fixture per framework yang didukung, rentan dan aman.
+
+**M4 — Coding Agents**
+
+- [ ] `zwei coding-agents` menginventaris Claude Code, Codex CLI, Gemini CLI, Cursor, dan extension VS Code untuk user saat ini; setiap key config diverifikasi ke dokumentasi resmi dan disimpan di `rules/coding-agents.toml`.
+- [ ] Rule Sandbox, Permissions, MCP, Hooks, dan Credentials aktif, dengan fixture home palsu.
+- [ ] Lethal Trifecta per Coding Agent: tiga syarat tanpa sandbox = Critical; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
+- [ ] Isi file kredensial tidak pernah dibaca (test membuktikannya); setting di SQLite dilaporkan `skipped`.
+- [ ] Jalan di Linux, macOS, dan WSL; di WSL, config sisi Windows dilaporkan `skipped` dengan alasannya.
+- [ ] `--shell-history` hanya melaporkan jumlah, bukan isi perintah.
+
+**M5 — TUI dan CLI**
+
+- [ ] `zwei` tanpa argumen menjalankan Code (folder saat ini) dan Coding Agents, lalu menampilkan progress live dan tabel yang terisi selama scan; di folder yang bukan repo hanya Coding Agents yang diperiksa.
+- [ ] Layout sesuai bagian Desain TUI; semua keybinding bekerja; resize terminal tidak merusak layout (minimal 100×30).
+- [ ] Cari, filter severity, filter confidence, toggle passed, dan pilihan View bisa dikombinasikan; pilihan baris tetap valid (di-clamp) setelah filter berubah.
+- [ ] `--format text|json|md|sarif`, `-o`, `--fail-on`, `--baseline`, `--lang`, dan exit code sesuai bagian CLI.
+- [ ] SARIF lolos validasi, bisa di-upload ke GitHub Code Scanning, dan berisi `partialFingerprints`.
+- [ ] `--baseline` hanya melaporkan Fingerprint baru; `--fail-on` hanya berlaku untuk Finding baru.
+- [ ] Markdown punya ringkasan eksekutif: matriks Exposure × Severity, 5 Outside Finding teratas, Hardening Score per Area, konteks yang diterapkan, dan supresi; Markdown tidak memuat Fingerprint (test).
+- [ ] `e` dan `m` menulis file; JSON bisa dibuka lagi dengan `zwei --report`. `x` membuka `$EDITOR`.
+- [ ] Panic di TUI memulihkan terminal (panic hook dari `ratatui::init`).
+
+**M6 — Rilis v0.1**
+
+- [ ] Workflow CI di GitHub Actions: fmt, clippy, test, `cargo audit`, `cargo deny`, dan `zwei code . --fail-on high` terhadap repo ini sendiri.
+- [ ] Release berisi binary `zwei` untuk Linux musl x86\_64 dan aarch64 serta macOS x86\_64 dan aarch64; `cargo install` bekerja.
+- [ ] README (English, dengan bagian Bahasa Indonesia): screenshot/GIF TUI, cara instal, daftar Rule, batasan analisis statis, pernyataan tanpa telemetri dan tanpa LLM.
+- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, dan atribusi gitleaks.
+
+### v0.2
+
+**M7 — Host Scanner**
+
+- [ ] Semua Rule di tabel Area Host terimplementasi di `zwei-host`.
+- [ ] Unit test parser: `/etc/passwd`, `/etc/group`, sshd\_config (first-wins, `Include` dengan glob, berhenti di `Match`, `Key=value`), `/proc/net/tcp` dan `tcp6` (termasuk IPv4-mapped), output nftables (termasuk tabel nat Docker).
+- [ ] `sudo zwei-host scan` di VM Ubuntu/Debian selesai < 10 detik dan tidak ada Finding `error`.
+- [ ] Tanpa sudo: Rule yang butuh root berstatus `skipped`, bukan `fail` atau `error`.
+- [ ] `zwei-host scan --format jsonl | head -1` tidak panic (broken pipe ditangani).
+- [ ] `zwei host` menolak binary Host Scanner yang bukan milik root atau bisa ditulis group/other, termasuk direktori induknya (test); tidak ada pencarian lewat `$PATH`.
+- [ ] `R` dari mode tanpa root berhasil scan ulang dengan sudo dan kembali ke TUI tanpa artefak di layar.
+- [ ] `firewall.docker_bypass` terdeteksi di testbed dengan UFW aktif dan container yang mem-publish port.
+- [ ] `ssh.config` → `KexAlgorithms` dan `ssh.host_keys` diuji dengan contoh: OpenSSH < 9.0, `KexAlgorithms` tanpa algoritma PQ, dan default OpenSSH ≥ 10.0.
+
+**M8 — Mode SSH**
+
+- [ ] `zwei host --ssh user@server` menjalankan Host Scanner yang sudah terpasang lewat `/usr/bin/ssh`, dengan Finding tampil live.
+- [ ] Prompt password sudo diteruskan sebelum TUI masuk alternate screen; `--no-sudo` jalan tanpa root.
+- [ ] Tidak ada file yang ditulis ke server (tidak ada `scp`/`sftp`/upload di kode).
+- [ ] Host Scanner belum terpasang → pesan jelas dengan cara memasangnya.
+- [ ] `[context.host."<nama>"] cloud_firewall` mengubah Exposure dan tercatat di laporan.
+
+**M9 — Web pasif**
+
+- [ ] `zwei web init` dan `verify`; scan ditolak untuk domain publik yang belum menjadi Verified Target (test).
+- [ ] Rate limit, berhenti otomatis saat 429/5xx, dan audit log JSONL berfungsi.
+- [ ] Semua pemeriksaan pasif di tabel Area Web, diuji terhadap `testbed/`, termasuk deteksi soft-404 dan pemindaian bundle JS.
+- [ ] Tidak ada request ke project BaaS (test).
+- [ ] Pemeriksaan `X25519MLKEM768` diuji terhadap server testbed yang mendukung dan yang tidak.
+
+**M10 — Cost di kode dan Coding Agents sisi Windows**
+
+- [ ] Rule kategori Cost untuk Durable Objects, Queues, Worker rekursif, cron, pemanggilan LLM, dan IaC, masing-masing dengan fixture rentan dan aman (termasuk contoh yang meniru kasus loop alarm dan loop queue).
+- [ ] Key konfigurasi `wrangler.toml`/`wrangler.jsonc` dan Terraform diverifikasi ke dokumentasi resmi.
+- [ ] Di WSL, config Coding Agent sisi Windows (`/mnt/c/Users/*/`) diperiksa dengan `safe_read`.
+- [ ] Kunci SSH RSA milik developer dilaporkan Info dari file `.pub` atau nama file, tanpa membaca kunci privat (test).
+
+### v0.3
+
+**M11 — Code lanjutan**
+
+- [ ] Rule Auth & session, Crypto, Injection, dan Supply chain aktif, dengan fixture untuk Express, Next.js, SvelteKit, dan minimal satu backend Python atau Go.
+- [ ] Parser lockfile npm, pnpm, yarn, Cargo; dump OSV offline per ekosistem dengan update bertahap; `--online` opsional.
+- [ ] Analisis AST lewat `tree-sitter` untuk JS/TS dan Python menggantikan regex di Rule yang paling banyak false positive.
+- [ ] Rule kesiapan post-quantum di kategori Crypto, dengan fixture config TLS untuk Go, Node, dan Python.
+
+**M12 — Semua user dan Lethal Trifecta Agentic App**
+
+- [ ] Host Scanner sebagai root memeriksa Coding Agents semua user (`--only coding-agents`) dengan `safe_read`.
+- [ ] Lethal Trifecta untuk Agentic App berbasis AST, dengan fixture yang harus dan tidak boleh memicu.
+
+**M13 — Cloud Account**
+
+- [ ] Pemeriksaan budget alert dan spend limit untuk minimal Cloudflare, AWS, dan satu provider LLM, hanya dengan `--online` dan token read-only dari environment variable.
+- [ ] Test membuktikan tidak ada request tulis; token tidak pernah masuk laporan.
+
+**M14 — Jalur serangan dan laporan HTML**
+
+- [ ] `rules/attack-paths.toml` dengan aturan korelasi Code + Coding Agents + Host + Web; korelasi secret lewat hash, bukan nilai, dan hanya untuk secret berentropi tinggi.
+- [ ] `zwei paths` menggabungkan beberapa laporan JSON dan menghasilkan `AttackPath` dengan MITRE ATT&CK, skor, confidence, dan "putus di sini".
+- [ ] Fixture: kombinasi Finding yang harus membentuk jalur, dan kombinasi yang tidak boleh.
+- [ ] Tab "Attack paths" di TUI dan 5 jalur teratas di ringkasan eksekutif.
+- [ ] Kalkulator CVSS v3.1 base dengan unit test terhadap contoh dari spesifikasi FIRST; ekspor HTML satu file tanpa resource eksternal.
+
+### v0.4
+
+**M15 — Web aktif dan API auditor**
+
+- [ ] Adapter nmap, nuclei (tanpa tag `dos`/`intrusive`/`fuzz`), dan testssl.sh menghasilkan `Finding` dengan CWE; tool tidak terpasang = `skipped`.
+- [ ] Import OpenAPI 3 dan Postman; token dari environment variable.
+- [ ] Pemeriksaan tanpa auth, BOLA/IDOR, BFLA, JWT, dan field sensitif terhadap API test lokal yang sengaja rentan.
+- [ ] Metode tulis dan uji rate limit hanya jalan ke target `staging` dengan `--allow-write` (test membuktikan penolakannya).
+
+**M16 — Verifikasi aman, BaaS, dan LLM App dinamis**
+
+- [ ] Verifikasi aman untuk `.git`, `.env`, Redis/Memcached/Elasticsearch, dan storage publik; test membuktikan tidak ada data yang dibaca atau disimpan.
+- [ ] Probe BaaS hanya setelah token verifikasi ditemukan di dalam project, dan hanya menghitung baris (test).
+- [ ] Prompt injection tidak berbahaya ke LLM App di `testbed/`, hanya ke target `staging`.
+
+**M17 — `zwei attack` dan Probe aktif**
+
+- [ ] `zwei attack` menjalankan urutan lengkap hanya ke target `staging`; Probe aktif hanya dengan `--active-probes` (test membuktikan penolakannya).
+- [ ] Probe XSS, SQL injection, bypass auth, open redirect, dan path traversal diuji terhadap `testbed/`, berhenti di deteksi.
+- [ ] Jalur yang belum bisa dibuktikan dengan aman ditandai "perlu pentest manual".
+
+**Setelah v0.4 (ide lanjutan):** monitoring live per proses dengan eBPF (`aya`), file integrity monitor dengan fanotify, Rule paket yang perlu diupdate, profil CIS Benchmark, web dashboard yang menerima laporan JSON dari banyak server, inventaris kripto dalam format CBOM, dan fitur penjelasan opsional dengan LLM milik user ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).
+
+## Perlu diverifikasi
+
+Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sumber resmi sebelum Rule terkait ditulis: tautan insiden Oktober–November 2026; nama class dan opsi framework LLM App; key config Coding Agent; key `wrangler.toml`/`wrangler.jsonc` dan Terraform; API dan scope token read-only provider untuk Cloud Account; perilaku hitung baris PostgREST untuk Probe BaaS; versi minimum OpenSSL, Go, dan Node yang menyalakan `X25519MLKEM768` secara default; cara Host Scanner membaca versi OpenSSH.
+
+## Tips sesi Claude Code
+
+Aturan kerja ada di `CLAUDE.md`. Mulai sesi dengan prompt seperti: *"Baca docs/SPEC.md, GLOSSARY.md, dan docs/adr/, lalu kerjakan M1."*
+
+- Minta Claude Code membuat test parser dulu dari contoh nyata: file config Coding Agent milikmu (dengan secret diganti), lalu untuk v0.2 output `cat /proc/net/tcp`, `sshd -T`, dan `nft list ruleset` dari VPS.
+- Untuk M5, minta ia memverifikasi API `ratatui` 0.30 di docs.rs. Beberapa nama berubah antar versi (misalnya `row_highlight_style` di `Table`).
+- Uji Host Scanner sebagai root di VM atau container sekali pakai, jangan langsung di server production.
