@@ -55,6 +55,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 ## Cara kerja
 - Pekerjaan dipecah menjadi Node (issue GitHub dengan fence, blocked_by, dan checks) dan dijalankan oleh control plane `aangwijaya/zweihander-ops` (lihat WORKFLOW.md di sana). Worker default-nya OpenCode. Node yang kritis (Tier 3) dikerjakan Claude Code. Coding Agent yang tidak menulis Node itu yang me-review dan memverifikasinya.
 - Gate meletakkan file di crates/*/tests/*.rs dan crates/*/tests/fixtures/ di atas commit base, lalu menjalankan checks Node. Test itu harus gagal di base dan lulus setelah perubahan.
+- CHANGELOG.md: setiap Release (merge ke `main`) mendapat satu bagian di paling atas, berupa baris versi, baris tanggal (YYYY-MM-DD), lalu poin singkat satu baris per fitur atau fix. Perubahan yang belum dirilis dikumpulkan di bagian `## Unreleased`. Saat Release, judul itu diganti dengan versi, dan tanggal ditambahkan di bawahnya.
 - Ubah hanya path di dalam fence. File ini, CLAUDE.md, docs/SPEC.md, docs/adr/, GLOSSARY.md, semua Cargo.toml, dan rules/coding-agents.toml adalah Tier 3: perubahannya menunggu user.
 
 ## Perintah
