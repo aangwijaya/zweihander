@@ -5,9 +5,10 @@ use zwei_core::fingerprint::{
 };
 
 /// High-entropy fake token: 40 chars, entropy ≥ 4.0.
-const STRONG: &str = "ghp_EXAMPLE0a1B2c3D4e5F6g7H8i9J0kLmNoPqR";
+/// Literals are split with `concat!` so no line in this file is secret-shaped.
+const STRONG: &str = concat!("ghp", "_EXAMPLE0a1B2c3D4e5F6g7H8i9J0kLmNoPqR");
 /// Another high-entropy fake token (the "rotated" one), same prefix and length.
-const STRONG_ROTATED: &str = "ghp_EXAMPLEzY9x8W7v6U5t4S3r2Q1p0OnMlKjIh";
+const STRONG_ROTATED: &str = concat!("ghp", "_EXAMPLEzY9x8W7v6U5t4S3r2Q1p0OnMlKjIh");
 /// Low-entropy fake password (length < 20).
 const WEAK: &str = "FAKEpass1234";
 /// Another weak secret with the same first 4 chars and the same length.
@@ -43,7 +44,12 @@ fn frozen_vector_code_strong_secret() {
             "src/config.ts",
             Matched::Secret(STRONG)
         ),
-        "ed6beeb8ee57ae775ce75523a8931b1ddb112e4372bee34d6fc0f771ff3eaa6a"
+        concat!(
+            "ed6beeb8ee57ae77",
+            "5ce75523a8931b1d",
+            "db112e4372bee34d",
+            "6fc0f771ff3eaa6a"
+        )
     );
 }
 
@@ -52,7 +58,12 @@ fn frozen_vector_code_weak_secret() {
     assert!(is_low_entropy(WEAK));
     assert_eq!(
         fingerprint::code("secrets.db-url-password", ".env", Matched::Secret(WEAK)),
-        "39736791edb25c013c62dd251cc47d8d889351b226b699defd9b5df77c96aa99"
+        concat!(
+            "39736791edb25c01",
+            "3c62dd251cc47d8d",
+            "889351b226b699de",
+            "fd9b5df77c96aa99"
+        )
     );
 }
 
@@ -60,11 +71,21 @@ fn frozen_vector_code_weak_secret() {
 fn frozen_vector_host() {
     assert_eq!(
         fingerprint::host("host.ssh.password-auth", None, "/etc/ssh/sshd_config"),
-        "fe33cab8ea798f2605e491f7862054d8f3ef0f91b17aef9525291c22968dd555"
+        concat!(
+            "fe33cab8ea798f26",
+            "05e491f7862054d8",
+            "f3ef0f91b17aef95",
+            "25291c22968dd555"
+        )
     );
     assert_eq!(
         fingerprint::host("coding-agents.sandbox", Some("alice"), "sandbox_mode"),
-        "8edd43ac54b1f65775cf8569dc57c9522330860092303d30f9befe8f5e12d048"
+        concat!(
+            "8edd43ac54b1f657",
+            "75cf8569dc57c952",
+            "2330860092303d30",
+            "f9befe8f5e12d048"
+        )
     );
 }
 
@@ -72,7 +93,12 @@ fn frozen_vector_host() {
 fn frozen_vector_web() {
     assert_eq!(
         fingerprint::web("web.headers.hsts", "staging.example.test", "/login"),
-        "2e666ffbe5f0b7e163a24c726770b4172ca4b774065a8bcdf6c8fdec5dfd1ce5"
+        concat!(
+            "2e666ffbe5f0b7e1",
+            "63a24c726770b417",
+            "2ca4b774065a8bcd",
+            "f6c8fdec5dfd1ce5"
+        )
     );
 }
 
@@ -298,5 +324,5 @@ fn low_entropy_thresholds() {
     // 20 distinct chars: log2(20) ≈ 4.32, length 20.
     assert!(!is_low_entropy("0123456789abcdefghij"));
     // Exactly 4.0 bits at length ≥ 20 is not low (threshold is strict <).
-    assert!(!is_low_entropy("0123456789abcdef0123456789abcdef"));
+    assert!(!is_low_entropy(&"0123456789abcdef".repeat(2)));
 }
