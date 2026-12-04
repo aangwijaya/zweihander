@@ -8,7 +8,7 @@ fn version_flag_prints_version_and_exits_zero() {
         .expect("failed to run zwei");
     assert!(out.status.success(), "expected exit code 0");
     let stdout = String::from_utf8(out.stdout).expect("stdout is not utf-8");
-    assert_eq!(stdout.trim(), "zwei 0.1.0");
+    assert_eq!(stdout.trim(), format!("zwei {}", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

@@ -9,4 +9,7 @@ license.workspace = true
 name = "zwei"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
