@@ -1,7 +1,7 @@
 //! Acceptance tests for the Finding Builder, `counts`, and the fingerprint
 //! computed at finalization (M1.5).
 
-use zwei_core::fingerprint::Matched;
+use zwei_core::fingerprint::{self, Matched};
 use zwei_core::{
     Area, Category, Confidence, Exposure, Finding, Location, Severity, Status, counts,
 };
@@ -177,4 +177,89 @@ fn default_confidence_is_high() {
     )
     .pass();
     assert_eq!(finding.confidence, Confidence::High);
+}
+
+// ---------------------------------------------------------------------------
+// M1.5b: fallback Fingerprint, evidence order, subject, error counts.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn code_finding_without_matched_gets_rule_fingerprint() {
+    let finding = Finding::new(
+        "secrets.github_pat",
+        Area::Code,
+        Category::Secrets,
+        Severity::High,
+        Exposure::Repo,
+        "No secrets in source",
+    )
+    .place(Location {
+        file: "src/config.ts".to_string(),
+        line: 1,
+        column: 1,
+        snippet: vec![],
+    })
+    .fail();
+    assert_eq!(finding.fingerprint, fingerprint::rule("secrets.github_pat"));
+}
+
+#[test]
+fn web_finding_gets_rule_fingerprint() {
+    let finding = Finding::new(
+        "web.headers.hsts",
+        Area::Web,
+        Category::Headers,
+        Severity::Medium,
+        Exposure::Internet,
+        "HSTS enabled",
+    )
+    .fail();
+    assert_eq!(finding.fingerprint, fingerprint::rule("web.headers.hsts"));
+}
+
+fn ssh_builder() -> zwei_core::FindingBuilder {
+    Finding::new(
+        "ssh.permit_root_login",
+        Area::Host,
+        Category::Ssh,
+        Severity::Critical,
+        Exposure::Local,
+        "SSH root login restricted",
+    )
+}
+
+#[test]
+fn skipped_reason_precedes_existing_evidence() {
+    let finding = ssh_builder().evidence("a").skipped("alasan");
+    assert_eq!(finding.evidence, vec!["alasan", "a"]);
+}
+
+#[test]
+fn error_message_precedes_existing_evidence() {
+    let finding = ssh_builder().evidence("a").error("alasan");
+    assert_eq!(finding.evidence, vec!["alasan", "a"]);
+}
+
+#[test]
+fn host_subject_user_feeds_fingerprint() {
+    let path = "/etc/ssh/sshd_config";
+    let with_user = ssh_builder().subject(Some("alice"), path).fail();
+    let without_user = ssh_builder().subject(None, path).fail();
+    assert_eq!(
+        with_user.fingerprint,
+        fingerprint::host("ssh.permit_root_login", Some("alice"), path)
+    );
+    assert_ne!(with_user.fingerprint, without_user.fingerprint);
+}
+
+#[test]
+fn counts_error_status_is_not_skipped_or_failed() {
+    let findings = vec![ssh_builder().error("unreadable")];
+    let c = counts(&findings);
+    assert_eq!(c.status.error, 1);
+    assert_eq!(c.status.skipped, 0);
+    assert_eq!(c.status.fail, 0);
+    assert_eq!(c.failed.critical, 0);
+    assert_eq!(c.failed.outside, 0);
+    assert_eq!(c.failed.inside, 0);
 }

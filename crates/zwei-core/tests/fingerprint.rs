@@ -103,6 +103,48 @@ fn frozen_vector_web() {
 }
 
 // ---------------------------------------------------------------------------
+// M1.5b: frozen test vectors for `rule` (Finding without identity data).
+//
+// These hex values are FROZEN. Changing any of them means the Fingerprint
+// computation changed, which requires bumping FINGERPRINT_VERSION
+// (zwei-fp-v1 → zwei-fp-v2) and new vectors — never just editing these.
+// Encoding: SHA-256 of "zwei-fp-v1\n" then a single field
+// "rule_id:byte_len:value\n", with no `kind` field.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frozen_vector_rule() {
+    assert_eq!(
+        fingerprint::rule("ssh.permit_root_login"),
+        concat!(
+            "fe2607bcf6189c82",
+            "dc736d1830a5d034",
+            "9f137259b67c366b",
+            "14903697fc82182b"
+        )
+    );
+    assert_eq!(
+        fingerprint::rule("secrets.github_pat"),
+        concat!(
+            "06df49ab019c7f33",
+            "64c8d366c24432f2",
+            "14e5aa231411f9cb",
+            "8bfdbf3df467ef4b"
+        )
+    );
+}
+
+#[test]
+fn rule_differs_from_other_kinds_with_empty_fields() {
+    let x = "ssh.permit_root_login";
+    let r = fingerprint::rule(x);
+    assert!(is_hex64(&r));
+    assert_ne!(r, fingerprint::host(x, None, ""));
+    assert_ne!(r, fingerprint::code(x, "", Matched::Plain("")));
+    assert_ne!(r, fingerprint::web(x, "", ""));
+}
+
+// ---------------------------------------------------------------------------
 // AC 2: stability and separation.
 // ---------------------------------------------------------------------------
 

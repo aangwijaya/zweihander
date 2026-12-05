@@ -125,6 +125,17 @@ pub fn web(rule_id: &str, host: &str, url_path: &str) -> String {
     ])
 }
 
+/// Fingerprint from `rule_id` alone: the encoding has a single `rule_id`
+/// field and no `kind`.
+///
+/// The Finding Builder falls back to this for a Finding without identity
+/// data (a Code Finding without location and matched content, a Host or
+/// Coding Agents Finding without a subject, or a Web Finding). As a result,
+/// every such Finding from one Rule shares one Fingerprint.
+pub fn rule(rule_id: &str) -> String {
+    digest(&[("rule_id", rule_id)])
+}
+
 fn digest(fields: &[(&str, &str)]) -> String {
     let mut h = Sha256::new();
     h.update(FINGERPRINT_VERSION.as_bytes());
