@@ -1,0 +1,114 @@
+# Test Rules for the matcher (M2.3). Every secret-shaped value in the inputs
+# next to this file contains FAKE or EXAMPLE.
+
+[[rule]]
+id = "secrets.fake_token"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''zwt_[A-Za-z0-9]{20}'''
+keywords = ["zwt_"]
+entropy = 3.0
+allow = ['''^zwt_FAKEallowed''']
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+cvss = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+message = { en = "Hardcoded fake token", id = "Token palsu tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+description = { en = "The token grants API access.", id = "Token ini memberi akses API." }
+
+[[rule]]
+id = "secrets.fake_keyword"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''\b[A-Z0-9]{6}FAKE[A-Z0-9]{6}\b'''
+keywords = ["acmecloud"]
+cwe = ["CWE-798"]
+message = { en = "AcmeCloud key", id = "Kunci AcmeCloud" }
+remediation = { en = "Rotate the key.", id = "Rotasi kunci." }
+
+[[rule]]
+id = "secrets.fake_group"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''(sg)_(one|two)=([A-Za-z0-9]+)'''
+secret_group = 3
+cwe = ["CWE-798"]
+message = { en = "Secret group", id = "Grup secret" }
+remediation = { en = "Remove it.", id = "Hapus." }
+
+[[rule]]
+id = "secrets.fake_first_group"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''ng(x?)=([A-Za-z0-9]{16})'''
+cwe = ["CWE-798"]
+message = { en = "First non-empty group", id = "Grup pertama yang tidak kosong" }
+remediation = { en = "Remove it.", id = "Hapus." }
+
+[[rule]]
+id = "secrets.fake_whole"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''wm_[A-Za-z0-9]{16}'''
+cwe = ["CWE-798"]
+message = { en = "Whole match", id = "Seluruh match" }
+remediation = { en = "Remove it.", id = "Hapus." }
+
+[[rule]]
+id = "secrets.fake_env"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+files = ["*.env"]
+pattern = '''envkey_[A-Za-z0-9]{16}'''
+cwe = ["CWE-798"]
+message = { en = "Env key", id = "Kunci env" }
+remediation = { en = "Remove it.", id = "Hapus." }
+
+[[rule]]
+id = "secrets.fake_private_key"
+category = "secrets"
+severity = "critical"
+confidence = "high"
+exposure = "repo"
+pattern = '''(?s)-----BEGIN FAKE PRIVATE KEY-----.+?-----END FAKE PRIVATE KEY-----'''
+keywords = ["-----begin"]
+cwe = ["CWE-321"]
+message = { en = "Private key", id = "Kunci privat" }
+remediation = { en = "Remove the key and rotate it.", id = "Hapus kunci lalu rotasi." }
+
+[[rule]]
+id = "secrets.fake_assumed"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+pattern = '''asm_[A-Za-z0-9]{16}'''
+assumption = "repo is public"
+cwe = ["CWE-798"]
+message = { en = "Assumed token", id = "Token dengan asumsi" }
+remediation = { en = "Rotate the token.", id = "Rotasi token." }
+description = { en = "Public repo leaks the token.", id = "Repo publik membocorkan token." }
+
+[[rule]]
+id = "config.fake_debug"
+category = "config"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+pattern = '''FAKE_DEBUG\s*=\s*true'''
+not_pattern = '''FAKE_DEBUG_GUARD'''
+cwe = ["CWE-489"]
+message = { en = "Debug enabled", id = "Debug aktif" }
+remediation = { en = "Disable debug.", id = "Matikan debug." }
