@@ -1,0 +1,10 @@
+[[rule]]
+id = "config.bad_regex"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''(unclosed[a-'''
+cwe = ["CWE-489"]
+message = { en = "m", id = "m" }
+remediation = { en = "r", id = "r" }

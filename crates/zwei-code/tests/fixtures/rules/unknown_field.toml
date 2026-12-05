@@ -1,0 +1,11 @@
+[[rule]]
+id = "config.unknown_field"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''x'''
+cwe = ["CWE-489"]
+sevrity = "high"
+message = { en = "m", id = "m" }
+remediation = { en = "r", id = "r" }

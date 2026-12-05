@@ -1,0 +1,10 @@
+[[rule]]
+id = "config.no_remediation_en"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''x'''
+cwe = ["CWE-489"]
+message = { en = "m", id = "m" }
+remediation = { id = "r" }

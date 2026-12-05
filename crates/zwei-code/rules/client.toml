@@ -1,0 +1,8 @@
+# Rule Client exposure for Area Code (category `client_exposure`).
+#
+# Public env vars named like secrets, Supabase service_role key in client
+# code, Supabase migrations without RLS, Firebase rules open to everyone.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "client_exposure.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures.

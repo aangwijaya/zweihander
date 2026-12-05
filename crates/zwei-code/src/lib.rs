@@ -4,3 +4,5 @@
 //! untrusted. See `docs/SPEC.md`.
 
 #![forbid(unsafe_code)]
+
+pub mod rules;

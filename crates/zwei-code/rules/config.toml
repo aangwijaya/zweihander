@@ -1,0 +1,10 @@
+# Rule Config for Area Code (category `config`).
+#
+# Debug mode in production config, published source maps, Dockerfile running
+# as root, docker-compose exposing database ports on 0.0.0.0.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "config.".
+# Rules that check "X is missing from the file" use `not_pattern` (±20 lines)
+# and have confidence at most `medium`.
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures.
