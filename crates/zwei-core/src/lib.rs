@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Version of the report / scan-event wire format.
 ///
@@ -285,4 +286,355 @@ pub enum ScanEvent {
     Finished {
         finished_at: u64,
     },
+}
+
+impl Finding {
+    /// Start building a [`Finding`] with the fields every Rule knows up front.
+    ///
+    /// Confidence defaults to [`Confidence::High`]. Finish the builder with
+    /// [`FindingBuilder::pass`], [`FindingBuilder::fail`],
+    /// [`FindingBuilder::info`], [`FindingBuilder::skipped`] or
+    /// [`FindingBuilder::error`]. The Fingerprint is computed when the Finding
+    /// is finalized.
+    #[allow(clippy::too_many_arguments, clippy::new_ret_no_self)]
+    pub fn new(
+        rule_id: &str,
+        area: Area,
+        category: Category,
+        severity: Severity,
+        exposure: Exposure,
+        title: &str,
+    ) -> FindingBuilder {
+        FindingBuilder {
+            rule_id: rule_id.to_string(),
+            area,
+            category,
+            severity,
+            exposure,
+            title: title.to_string(),
+            description: String::new(),
+            remediation: String::new(),
+            evidence: Vec::new(),
+            location: None,
+            matched: None,
+            user: None,
+            key_or_path: None,
+            assumptions: Vec::new(),
+            has_assumption: false,
+            confidence: Confidence::High,
+            cwe: Vec::new(),
+            owasp: Vec::new(),
+            cvss: None,
+            needs_root: false,
+        }
+    }
+}
+
+/// Builder for a [`Finding`], so Rule code stays terse.
+///
+/// Use it as `Finding::new(rule_id, area, category, severity, exposure, title)`
+/// followed by any of the `describe`, `fix`, `evidence`, `place`, `matched`,
+/// `subject`, `assume`, `confidence`, `cwe`, `owasp`, `cvss` and `root`
+/// setters in any order, then a finalizing call to `pass`, `fail`, `info`,
+/// `skipped` or `error`.
+pub struct FindingBuilder {
+    rule_id: String,
+    area: Area,
+    category: Category,
+    severity: Severity,
+    exposure: Exposure,
+    title: String,
+    description: String,
+    remediation: String,
+    evidence: Vec<String>,
+    location: Option<Location>,
+    matched: Option<MatchedText>,
+    user: Option<String>,
+    key_or_path: Option<String>,
+    assumptions: Vec<String>,
+    has_assumption: bool,
+    confidence: Confidence,
+    cwe: Vec<String>,
+    owasp: Vec<String>,
+    cvss: Option<String>,
+    needs_root: bool,
+}
+
+/// Owned form of [`fingerprint::Matched`], so the builder needs no lifetime.
+enum MatchedText {
+    Secret(String),
+    Plain(String),
+}
+
+impl MatchedText {
+    fn as_matched(&self) -> fingerprint::Matched<'_> {
+        match self {
+            MatchedText::Secret(s) => fingerprint::Matched::Secret(s),
+            MatchedText::Plain(s) => fingerprint::Matched::Plain(s),
+        }
+    }
+}
+
+impl FindingBuilder {
+    /// Set the description (why this matters).
+    pub fn describe(mut self, text: &str) -> Self {
+        self.description = text.to_string();
+        self
+    }
+
+    /// Set the remediation steps.
+    pub fn fix(mut self, text: &str) -> Self {
+        self.remediation = text.to_string();
+        self
+    }
+
+    /// Append one line of evidence.
+    pub fn evidence(mut self, line: &str) -> Self {
+        self.evidence.push(line.to_string());
+        self
+    }
+
+    /// Attach a Code [`Location`].
+    pub fn place(mut self, location: Location) -> Self {
+        self.location = Some(location);
+        self
+    }
+
+    /// Attach the matched content of a Code Rule.
+    pub fn matched(mut self, matched: fingerprint::Matched<'_>) -> Self {
+        self.matched = Some(match matched {
+            fingerprint::Matched::Secret(s) => MatchedText::Secret(s.to_string()),
+            fingerprint::Matched::Plain(s) => MatchedText::Plain(s.to_string()),
+        });
+        self
+    }
+
+    /// Attach the subject of a Host or Coding Agents Rule: the user (when
+    /// there is one) and the config key or path.
+    pub fn subject(mut self, user: Option<&str>, key_or_path: &str) -> Self {
+        self.user = user.map(str::to_string);
+        self.key_or_path = Some(key_or_path.to_string());
+        self
+    }
+
+    /// Record an Assumption. The first call lowers confidence one level; later
+    /// calls only add text.
+    pub fn assume(mut self, assumption: &str) -> Self {
+        self.assumptions.push(assumption.to_string());
+        if !self.has_assumption {
+            self.confidence = self.confidence.downgrade();
+            self.has_assumption = true;
+        }
+        self
+    }
+
+    /// Override the confidence explicitly.
+    pub fn confidence(mut self, confidence: Confidence) -> Self {
+        self.confidence = confidence;
+        self
+    }
+
+    /// Append a CWE, e.g. `"CWE-798"`.
+    pub fn cwe(mut self, cwe: &str) -> Self {
+        self.cwe.push(cwe.to_string());
+        self
+    }
+
+    /// Append an OWASP entry, e.g. `"A07:2021"`.
+    pub fn owasp(mut self, owasp: &str) -> Self {
+        self.owasp.push(owasp.to_string());
+        self
+    }
+
+    /// Set the CVSS v3.1 base vector.
+    pub fn cvss(mut self, cvss: &str) -> Self {
+        self.cvss = Some(cvss.to_string());
+        self
+    }
+
+    /// Mark the Finding as needing root.
+    pub fn root(mut self) -> Self {
+        self.needs_root = true;
+        self
+    }
+
+    /// Finish with status `pass`.
+    pub fn pass(self) -> Finding {
+        self.finish(Status::Pass)
+    }
+
+    /// Finish with status `fail`.
+    pub fn fail(self) -> Finding {
+        self.finish(Status::Fail)
+    }
+
+    /// Finish with status `info`.
+    pub fn info(self) -> Finding {
+        self.finish(Status::Info)
+    }
+
+    /// Finish with status `skipped`; the reason becomes the first evidence line.
+    pub fn skipped(mut self, reason: &str) -> Finding {
+        self.evidence.insert(0, reason.to_string());
+        self.finish(Status::Skipped)
+    }
+
+    /// Finish with status `error`; the message becomes the first evidence line.
+    pub fn error(mut self, message: &str) -> Finding {
+        self.evidence.insert(0, message.to_string());
+        self.finish(Status::Error)
+    }
+
+    fn fingerprint(&self) -> String {
+        match self.area {
+            Area::Code => match (&self.location, &self.matched) {
+                (Some(location), Some(matched)) => {
+                    fingerprint::code(&self.rule_id, &location.file, matched.as_matched())
+                }
+                _ => rule_only_fingerprint(&self.rule_id),
+            },
+            Area::CodingAgents | Area::Host => match &self.key_or_path {
+                Some(key) => fingerprint::host(&self.rule_id, self.user.as_deref(), key),
+                None => rule_only_fingerprint(&self.rule_id),
+            },
+            _ => rule_only_fingerprint(&self.rule_id),
+        }
+    }
+
+    fn finish(self, status: Status) -> Finding {
+        let fingerprint = self.fingerprint();
+        Finding {
+            rule_id: self.rule_id,
+            fingerprint,
+            area: self.area,
+            category: self.category,
+            severity: self.severity,
+            status,
+            confidence: self.confidence,
+            exposure: self.exposure,
+            assumptions: self.assumptions,
+            title: self.title,
+            description: self.description,
+            evidence: self.evidence,
+            remediation: self.remediation,
+            location: self.location,
+            http: None,
+            cwe: self.cwe,
+            owasp: self.owasp,
+            cvss: self.cvss,
+            needs_root: self.needs_root,
+        }
+    }
+}
+
+/// Fingerprint of a Finding whose identity inputs are absent: only `rule_id`.
+///
+/// Uses the same SHA-256 encoding as [`fingerprint`], but with a single
+/// `rule_id` field and no `kind`, path, user or key.
+fn rule_only_fingerprint(rule_id: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(fingerprint::FINGERPRINT_VERSION.as_bytes());
+    h.update(b"\n");
+    h.update(format!("rule_id:{}:", rule_id.len()).as_bytes());
+    h.update(rule_id.as_bytes());
+    h.update(b"\n");
+    let bytes = h.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes.iter() {
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
+}
+
+/// Counts of Findings for the executive summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// Findings per Status, across all Findings.
+    pub status: StatusCounts,
+    /// Counts among Findings with status `fail` only.
+    pub failed: FailedCounts,
+}
+
+/// Findings per [`Status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusCounts {
+    pub pass: usize,
+    pub fail: usize,
+    pub info: usize,
+    pub skipped: usize,
+    pub error: usize,
+}
+
+/// Counts among failed Findings only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FailedCounts {
+    /// Failed Findings per Severity.
+    pub critical: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub low: usize,
+    pub info: usize,
+    /// Failed Findings whose Exposure is Outside.
+    pub outside: usize,
+    /// Failed Findings whose Exposure is Inside.
+    pub inside: usize,
+}
+
+/// Summarize `findings`: per Status across all of them, and per Severity and
+/// per Outside/Inside among the `fail` ones only.
+pub fn counts(findings: &[Finding]) -> Counts {
+    let mut counts = Counts::default();
+    for finding in findings {
+        match finding.status {
+            Status::Pass => counts.status.pass += 1,
+            Status::Fail => {
+                counts.status.fail += 1;
+                match finding.severity {
+                    Severity::Critical => counts.failed.critical += 1,
+                    Severity::High => counts.failed.high += 1,
+                    Severity::Medium => counts.failed.medium += 1,
+                    Severity::Low => counts.failed.low += 1,
+                    Severity::Info => counts.failed.info += 1,
+                }
+                if finding.exposure.is_outside() {
+                    counts.failed.outside += 1;
+                } else {
+                    counts.failed.inside += 1;
+                }
+            }
+            Status::Info => counts.status.info += 1,
+            Status::Skipped => counts.status.skipped += 1,
+            Status::Error => counts.status.error += 1,
+        }
+    }
+    counts
+}
+
+/// Format a Unix timestamp (seconds) as an RFC 3339 UTC string, without a date
+/// crate: `1970-01-01T00:00:00Z`.
+pub fn format_utc(ts: u64) -> String {
+    let days = (ts / 86_400) as i64;
+    let secs = (ts % 86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs / 3_600;
+    let minute = (secs % 3_600) / 60;
+    let second = secs % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian (year, month, day), via
+/// Howard Hinnant's `civil_from_days`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (y + (m <= 2) as i64, m, d)
 }
