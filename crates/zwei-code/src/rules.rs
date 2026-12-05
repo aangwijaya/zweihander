@@ -3,7 +3,7 @@
 //! A Rule file is TOML with `[[rule]]` tables (see "Mesin Rule" in
 //! `docs/SPEC.md`). [`load_rules`] parses, validates, and compiles one file;
 //! [`embedded_rules`] loads the built-in files under `rules/`. Matching Rules
-//! against files is not done here.
+//! against file content is done in [`crate::secrets`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -27,6 +27,24 @@ const EMBEDDED: [(&str, &str); 3] = [
 pub struct Text {
     pub en: String,
     pub id: String,
+}
+
+/// Report language (`--lang en|id`, default `en`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Lang {
+    #[default]
+    En,
+    Id,
+}
+
+impl Text {
+    /// The text in `lang`.
+    pub fn get(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::En => &self.en,
+            Lang::Id => &self.id,
+        }
+    }
 }
 
 /// One validated, compiled Rule.

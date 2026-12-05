@@ -1,0 +1,4 @@
+# config
+name: demo
+api_key: zwt_FAKE7hQ2xR9mK4vB1nZ3
+other: 1
