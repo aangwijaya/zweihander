@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Version of the report / scan-event wire format.
 ///
@@ -491,13 +490,13 @@ impl FindingBuilder {
                 (Some(location), Some(matched)) => {
                     fingerprint::code(&self.rule_id, &location.file, matched.as_matched())
                 }
-                _ => rule_only_fingerprint(&self.rule_id),
+                _ => fingerprint::rule(&self.rule_id),
             },
             Area::CodingAgents | Area::Host => match &self.key_or_path {
                 Some(key) => fingerprint::host(&self.rule_id, self.user.as_deref(), key),
-                None => rule_only_fingerprint(&self.rule_id),
+                None => fingerprint::rule(&self.rule_id),
             },
-            _ => rule_only_fingerprint(&self.rule_id),
+            _ => fingerprint::rule(&self.rule_id),
         }
     }
 
@@ -525,27 +524,6 @@ impl FindingBuilder {
             needs_root: self.needs_root,
         }
     }
-}
-
-/// Fingerprint of a Finding whose identity inputs are absent: only `rule_id`.
-///
-/// Uses the same SHA-256 encoding as [`fingerprint`], but with a single
-/// `rule_id` field and no `kind`, path, user or key.
-fn rule_only_fingerprint(rule_id: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(fingerprint::FINGERPRINT_VERSION.as_bytes());
-    h.update(b"\n");
-    h.update(format!("rule_id:{}:", rule_id.len()).as_bytes());
-    h.update(rule_id.as_bytes());
-    h.update(b"\n");
-    let bytes = h.finalize();
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes.iter() {
-        out.push(HEX[usize::from(b >> 4)] as char);
-        out.push(HEX[usize::from(b & 0x0f)] as char);
-    }
-    out
 }
 
 /// Counts of Findings for the executive summary.
