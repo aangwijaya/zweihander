@@ -1,0 +1,227 @@
+//! Acceptance tests for M2.2: file walk for Area Code.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zwei_code::walk::{Skipped, WalkOpts, Walked, walk};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// A unique directory under `std::env::temp_dir()` that removes itself on
+/// drop. The walk tree is built at runtime because binary files, large files,
+/// symlinks, and `.env` cannot live in the repository as fixtures.
+struct Tmp {
+    base: PathBuf,
+}
+
+impl Tmp {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let base =
+            std::env::temp_dir().join(format!("zwei-code-walk-{}-{nanos}-{n}", std::process::id()));
+        std::fs::create_dir_all(&base).expect("create temp base");
+        Tmp { base }
+    }
+
+    /// The walk root, guaranteed to exist.
+    fn root(&self) -> PathBuf {
+        let p = self.base.join("root");
+        std::fs::create_dir_all(&p).expect("create root");
+        p
+    }
+
+    /// Absolute path of a path inside the root (does not create it).
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root().join(rel)
+    }
+
+    fn write(&self, rel: &str, content: &[u8]) {
+        let p = self.path(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        std::fs::write(p, content).expect("write file");
+    }
+
+    fn write_str(&self, rel: &str, content: &str) {
+        self.write(rel, content.as_bytes());
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn names(walked: &Walked) -> Vec<String> {
+    walked
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn hidden_files_are_walked() {
+    let tmp = Tmp::new();
+    tmp.write_str(".env", "SECRET=fake\n");
+    tmp.write_str(".npmrc", "//registry.npmjs.org/:_authToken=fake\n");
+    tmp.write_str("visible.txt", "hello\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert!(names.contains(&".env".to_string()), "{names:#?}");
+    assert!(names.contains(&".npmrc".to_string()), "{names:#?}");
+    assert!(names.contains(&"visible.txt".to_string()), "{names:#?}");
+}
+
+#[test]
+fn gitignore_is_respected_without_a_git_repo() {
+    let tmp = Tmp::new();
+    tmp.write_str(".gitignore", "secret.txt\n");
+    tmp.write_str("secret.txt", "do not scan me\n");
+    tmp.write_str("kept.txt", "scan me\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert!(names.contains(&"kept.txt".to_string()), "{names:#?}");
+    assert!(
+        !names.contains(&"secret.txt".to_string()),
+        "gitignored file must not be walked: {names:#?}"
+    );
+}
+
+#[test]
+fn git_directory_is_always_skipped() {
+    let tmp = Tmp::new();
+    tmp.write_str(".git/config", "[core]\n");
+    tmp.write_str(".git/hooks/pre-commit", "#!/bin/sh\n");
+    tmp.write_str("outside.txt", "hello\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert!(names.contains(&"outside.txt".to_string()), "{names:#?}");
+    assert!(
+        names.iter().all(|p| !p.starts_with(".git")),
+        "no path under .git may be walked: {names:#?}"
+    );
+}
+
+#[test]
+fn vendored_directories_are_skipped_at_any_depth() {
+    let tmp = Tmp::new();
+    tmp.write_str("src/main.rs", "fn main() {}\n");
+    tmp.write_str("node_modules/pkg/index.js", "x\n");
+    tmp.write_str("app/vendor/lib.js", "x\n");
+    tmp.write_str("app/dist/bundle.js", "x\n");
+    tmp.write_str("build/out.js", "x\n");
+    tmp.write_str("nested/node_modules/deep/x.js", "x\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert_eq!(names, vec!["src/main.rs".to_string()], "{names:#?}");
+    for pruned in ["node_modules", "vendor", "dist", "build"] {
+        assert!(
+            names.iter().all(|p| !p.contains(pruned)),
+            "{pruned} must not appear in walked paths: {names:#?}"
+        );
+    }
+}
+
+#[test]
+fn binary_oversized_and_minified_files_are_skipped_and_counted() {
+    let tmp = Tmp::new();
+    tmp.write("bin.dat", b"abc\x00def");
+    tmp.write("big.txt", &[b'x'; 4096]);
+    tmp.write_str("min.js", &"a".repeat(1001));
+    tmp.write_str("ok.txt", "hello\nworld\n");
+
+    let opts = WalkOpts {
+        max_file_bytes: 2048,
+        max_entries: WalkOpts::default().max_entries,
+    };
+    let walked = walk(&tmp.root(), &opts).expect("walk");
+
+    assert_eq!(names(&walked), vec!["ok.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        walked.skipped,
+        Skipped {
+            binary: 1,
+            too_large: 1,
+            minified: 1,
+            symlink: 0,
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_are_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Tmp::new();
+    let outside = tmp.base.join("outside");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::write(outside.join("secret.txt"), "secret outside root\n").expect("write");
+    std::fs::write(outside.join("nested.txt"), "nested outside root\n").expect("write");
+    tmp.write_str("real.txt", "real\n");
+    symlink("../outside/secret.txt", tmp.path("link_file")).expect("file symlink");
+    symlink("../outside", tmp.path("link_dir")).expect("dir symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert_eq!(names, vec!["real.txt".to_string()], "{names:#?}");
+    assert_eq!(walked.skipped.symlink, 2, "{walked:#?}");
+}
+
+#[test]
+fn entry_limit_stops_the_walk_and_flags_it() {
+    let tmp = Tmp::new();
+    for i in 0..10 {
+        tmp.write_str(&format!("f{i}.txt"), "x\n");
+    }
+
+    let opts = WalkOpts {
+        max_file_bytes: WalkOpts::default().max_file_bytes,
+        max_entries: 5,
+    };
+    let walked = walk(&tmp.root(), &opts).expect("walk");
+
+    assert!(walked.limit_reached, "limit must be flagged: {walked:#?}");
+    // The root counts as one entry, so four files are walked before the limit.
+    assert_eq!(walked.files.len(), 4, "{walked:#?}");
+}
+
+#[test]
+fn paths_are_relative_to_root_and_sorted() {
+    let tmp = Tmp::new();
+    tmp.write_str("b.txt", "b\n");
+    tmp.write_str("a.txt", "a\n");
+    tmp.write_str("sub/c.txt", "c\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(
+        names(&walked),
+        vec![
+            "a.txt".to_string(),
+            "b.txt".to_string(),
+            "sub/c.txt".to_string()
+        ]
+    );
+    assert!(
+        walked.files.iter().all(|p| p.is_relative()),
+        "paths must be relative to root: {walked:#?}"
+    );
+    assert_eq!(walked.skipped.total(), 0, "{walked:#?}");
+}
