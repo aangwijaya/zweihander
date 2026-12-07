@@ -1,0 +1,3 @@
+# client code
+const s = process.env.NEXT_PUBLIC_FAKE_SECRET;
+other: 1

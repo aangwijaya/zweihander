@@ -1,0 +1,3 @@
+# both
+NEXT_PUBLIC_FAKE_SECRET="pubsec_FAKEnear67890"
+api_key: zwt_FAKE5gH7jK2lM8nP3qR6
