@@ -112,3 +112,18 @@ not_pattern = '''FAKE_DEBUG_GUARD'''
 cwe = ["CWE-489"]
 message = { en = "Debug enabled", id = "Debug aktif" }
 remediation = { en = "Disable debug.", id = "Matikan debug." }
+
+# A non-secrets Rule with `secret_group`: the group, when it matches a
+# non-empty value, is the Finding's secret (M2.3b). Without a value the
+# Finding is still reported as a plain match.
+[[rule]]
+id = "client_exposure.fake_public_secret"
+category = "client_exposure"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+pattern = '''NEXT_PUBLIC_FAKE_SECRET(?:\s*=\s*"([^"]*)")?'''
+secret_group = 1
+cwe = ["CWE-200"]
+message = { en = "Secret in a public client variable", id = "Secret di variabel client publik" }
+remediation = { en = "Keep the secret on the server.", id = "Simpan secret di server." }
