@@ -1,0 +1,3 @@
+token = "zwt_FAKE4kD8sW2qN6mJ1vC9"
+key = wm_FAKEneighbor7788
+FAKE_DEBUG = true
