@@ -705,6 +705,7 @@ zweihander/
 │  └─ adr/                     # keputusan arsitektur
 ├─ .github/workflows/ci.yml    # fmt, clippy -D warnings, test, cargo audit, cargo deny, zwei code . --fail-on high
 ├─ testbed/                    # docker-compose: web, API, dan host yang sengaja salah konfigurasi
+├─ web/                        # M6W: TypeScript polos + Vite, CSP ketat, GitHub Pages
 └─ crates/
    ├─ zwei-core/src/
    │  ├─ lib.rs                # tipe, builder, counts, format_utc, HostInfo
@@ -725,6 +726,7 @@ zweihander/
    │     ├─ history.rs         # scan blob git via gix (fitur "history")
    │     ├─ lockfiles.rs       # parser lockfile per ekosistem (v0.3)
    │     └─ osv.rs             # DB offline + API batch (fitur "online", v0.3)
+   ├─ zwei-wasm/src/lib.rs     # M6W: jembatan wasm-bindgen ke scan_files
    ├─ zwei-coding-agent/
    │  ├─ rules/coding-agents.toml   # path dan key per tool, diverifikasi ke dokumentasi resmi
    │  └─ src/{lib,inventory,sandbox,permissions,mcp,hooks,credentials,trifecta}.rs
@@ -755,6 +757,7 @@ zweihander/
 | --- | --- |
 | `zwei-core` | `serde = { version = "1", features = ["derive"] }`, `serde_json`, `sha2` |
 | `zwei-code` | `zwei-core`, `serde_json`, `regex`, `ignore`, `toml`; opsional `gix` (fitur `history`), `ureq` (fitur `online`) |
+| `zwei-wasm` (M6W) | `zwei-core`, `zwei-code` (tanpa fitur `fs`), `serde_json`, `wasm-bindgen` |
 | `zwei-coding-agent` | `zwei-core`, `serde_json`, `toml` |
 | `zwei-host` | `zwei-core`, `zwei-coding-agent`, `serde_json`, `toml` |
 | `zwei-web` | `zwei-core`, `serde_json`, `toml`, `tokio`, `rustls` dengan provider `aws-lc-rs` (satu-satunya yang bisa menguji `X25519MLKEM768`; build default di Linux/musl hanya butuh compiler C), `reqwest` di atas rustls yang sama, `hickory-resolver` (DNS), `x509-parser`, `quick-xml` (output nmap), `serde_yaml` atau `openapiv3` (skema API) |
@@ -794,7 +797,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu M7. Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7. Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -802,6 +805,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M3 | Rule LLM App untuk OpenAI SDK (termasuk Agents SDK), Claude Agent SDK, LangChain, dan Vercel AI SDK | LlamaIndex, AutoGen, CrewAI, smolagents |
 | M4 | Claude Code, Codex CLI, dan Gemini CLI | Cursor, extension VS Code/Cursor, Aider |
 | M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI | Binary rilis macOS |
+| M6W | Semua item | URL repo GitHub sebagai input |
 | M7 | Semua item. `zwei host` hanya untuk host lokal | `--ssh` (M8) |
 
 ### v0.1
@@ -861,6 +865,19 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 - [ ] Release berisi binary `zwei` untuk Linux musl x86\_64 dan aarch64 serta macOS x86\_64 dan aarch64; `cargo install` bekerja.
 - [ ] README (English, dengan bagian Bahasa Indonesia): screenshot/GIF TUI, cara instal, daftar Rule, batasan analisis statis, pernyataan tanpa telemetri dan tanpa LLM.
 - [ ] `LICENSE-MIT`, `LICENSE-APACHE`, dan atribusi gitleaks.
+
+**M6W — Versi web di browser ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md))**
+
+Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, akun, atau analytics.
+
+- [ ] `zwei-code` punya `scan_files` (murni, tanpa filesystem); walk, baca `.git`, dan cek root berada di belakang fitur Cargo `fs` (default aktif). `zwei-wasm` (`wasm-bindgen`) memanggil `scan_files` dan ter-build untuk `wasm32-unknown-unknown`.
+- [ ] `web/`: TypeScript polos + Vite, tanpa framework UI. Scan berjalan di Web Worker.
+- [ ] Input: pilih folder, drag-and-drop folder, dan file `.zip`. Aturan walk sama dengan CLI (`.gitignore`, `node_modules`, biner, > 1 MiB, minified), ditambah batas total 20.000 file atau 200 MB dengan pesan "gunakan CLI".
+- [ ] Laporan: matriks Exposure × Severity, 5 Outside Finding teratas, tabel Finding yang bisa difilter, serta unduh JSON dan Markdown (generator yang sama dengan CLI). Tanpa SARIF.
+- [ ] Tiga alat kecil: Tempel & cek (Rule Secrets pada teks yang ditempel), JWT inspector (decode lokal; peringatan untuk `role: service_role`, `alg: none`, dan tanpa `exp`), serta Cek Supabase/Firebase (Rule Client exposure pada migration SQL atau rules yang ditempel).
+- [ ] Content-Security-Policy lewat tag meta tanpa domain luar (`default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'`). Test CI gagal kalau hasil build memuat URL ke domain lain atau memuat analytics.
+- [ ] Halaman English dengan toggle Bahasa Indonesia. Area drop langsung tampil; di bawahnya penjelasan "berjalan di perangkatmu, cek sendiri di tab Network", batasan analisis statis, dan tautan ke CLI untuk Coding Agents dan Host.
+- [ ] Deploy statis ke GitHub Pages hanya dari `main` saat Release.
 
 ### v0.2
 

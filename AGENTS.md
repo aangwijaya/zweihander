@@ -7,7 +7,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 
 ## Aturan
 - Kerjakan per milestone sesuai bagian "Rilis dan milestone" di SPEC. Selesaikan acceptance criteria-nya sebelum lanjut. Jangan mulai v0.2 sebelum v0.1 dipakai di lingkungan nyata.
-- Jalur portofolio sedang aktif (ADR 0010): kerjakan hanya M1–M7 dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
+- Jalur portofolio sedang aktif (ADR 0010, ADR 0011): kerjakan hanya M1–M6, M6W (versi web), lalu M7, dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
 - Setiap milestone: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test.
 - #![forbid(unsafe_code)] di semua crate.
 - Tidak ada jaringan kecuali diminta user: tanpa telemetri, tanpa cek update (ADR 0007).
