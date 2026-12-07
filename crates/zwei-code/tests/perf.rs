@@ -2,8 +2,9 @@
 //! detik"). Ignored by default; run in release mode:
 //!
 //! `cargo test --release -p zwei-code --test perf -- --ignored`
-
-#![cfg(feature = "fs")]
+//!
+//! Needs the default feature `fs`; deliberately no `cfg` gate, so a base
+//! without `scan_codebase` fails to compile instead of running zero tests.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

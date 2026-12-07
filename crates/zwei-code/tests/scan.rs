@@ -6,9 +6,9 @@
 //! is created while the test runs.
 //!
 //! Needs the default feature `fs`; `cargo build -p zwei-code
-//! --no-default-features` is checked separately.
-
-#![cfg(feature = "fs")]
+//! --no-default-features` is checked separately. There is deliberately no
+//! `#![cfg(feature = "fs")]`: on a base without the feature this file must
+//! fail to compile, not silently become zero tests.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
