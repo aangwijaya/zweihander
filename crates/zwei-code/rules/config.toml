@@ -8,3 +8,72 @@
 # Rules that check "X is missing from the file" use `not_pattern` (±20 lines)
 # and have confidence at most `medium`.
 # Every Rule needs a vulnerable and a safe fixture under tests/fixtures.
+
+[[rule]]
+id = "config.debug_in_production"
+category = "config"
+severity = "medium"
+confidence = "high"
+exposure = "internet"
+files = ["settings.py", "settings/prod*.py", ".env.production", "*.env.production"]
+pattern = '''(?i)\bDEBUG\s*=\s*(?:true|1)\b'''
+assumption = "this config is used in production"
+cwe = ["CWE-489"]
+message = { en = "Debug mode is enabled", id = "Mode debug aktif" }
+remediation = { en = "Disable debug mode in production.", id = "Matikan mode debug di produksi." }
+description = { en = "Debug pages and tracebacks expose internals to anyone who reaches the app.", id = "Halaman debug dan traceback membocorkan internal aplikasi ke siapa pun yang bisa mengaksesnya." }
+
+[[rule]]
+id = "config.production_source_maps"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "internet"
+files = ["next.config.*", "vite.config.*"]
+pattern = '''productionBrowserSourceMaps\s*:\s*true|build\s*:\s*\{[^{}]*sourcemap\s*:\s*true'''
+cwe = ["CWE-540"]
+message = { en = "Production build publishes source maps", id = "Build produksi memublikasikan source map" }
+remediation = { en = "Disable source maps in production builds.", id = "Matikan source map di build produksi." }
+description = { en = "Source maps reveal the original source of the shipped application.", id = "Source map membocorkan kode sumber aplikasi yang dirilis." }
+
+[[rule]]
+id = "config.dockerfile_no_user"
+category = "config"
+severity = "medium"
+confidence = "medium"
+exposure = "local"
+files = ["Dockerfile", "Dockerfile.*", "*.Dockerfile"]
+pattern = '''(?im)^FROM\s+'''
+not_pattern = '''(?im)^USER\s+'''
+cwe = ["CWE-250"]
+message = { en = "Dockerfile never switches to a non-root user", id = "Dockerfile tidak pernah berpindah ke user non-root" }
+remediation = { en = "Add a USER directive to run the container as a non-root user.", id = "Tambahkan direktif USER agar kontainer jalan sebagai user non-root." }
+description = { en = "A container without a USER directive runs as root.", id = "Kontainer tanpa direktif USER berjalan sebagai root." }
+
+[[rule]]
+id = "config.dockerfile_user_root"
+category = "config"
+severity = "medium"
+confidence = "high"
+exposure = "local"
+files = ["Dockerfile", "Dockerfile.*", "*.Dockerfile"]
+pattern = '''(?im)^USER\s+(?:root|0)\b'''
+cwe = ["CWE-250"]
+message = { en = "Container runs as root", id = "Kontainer berjalan sebagai root" }
+remediation = { en = "Create and run as a non-root user instead.", id = "Buat dan jalankan sebagai user non-root." }
+description = { en = "Root inside the container eases escapes and host compromise.", id = "Root di dalam kontainer mempermudah escape dan kompromi host." }
+
+[[rule]]
+id = "config.compose_db_port_public"
+category = "config"
+severity = "medium"
+confidence = "high"
+exposure = "internet"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+pattern = '''\b(?:5432|3306|27017|6379|9200|5984|11211)\s*:\s*\d{1,5}\b'''
+not_pattern = '''127\.0\.0\.1'''
+assumption = "no cloud firewall"
+cwe = ["CWE-200"]
+message = { en = "Database port is published on all interfaces", id = "Port database dipublikasikan ke semua antarmuka" }
+remediation = { en = "Bind database ports to 127.0.0.1 or expose them only through an internal network.", id = "Ikat port database ke 127.0.0.1 atau hanya ekspos lewat jaringan internal." }
+description = { en = "Anyone on the network can reach the database service directly.", id = "Siapa pun di jaringan bisa menjangkau layanan database langsung." }
