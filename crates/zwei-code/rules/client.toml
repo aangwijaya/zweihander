@@ -11,12 +11,17 @@
 # prove "X is missing" use `not_pattern` and stay at `medium`.
 # Every Rule needs a vulnerable and a safe fixture under tests/fixtures/client/.
 
+# Only client code, not .env* files: a committed .env value is a secret and is
+# caught (and masked) by secrets.dotenv_committed (M2.4c). Scanning .env* here
+# would put the whole `KEY=<value>` line in the snippet, printing the value
+# unmasked, because only Secrets-category hits are masked.
 [[rule]]
 id = "client_exposure.public_env_secret"
 category = "client_exposure"
 severity = "critical"
 confidence = "high"
 exposure = "internet"
+files = ["**", "!**/.env*"]
 pattern = '''\b(NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]*(SECRET|PRIVATE|SERVICE_ROLE)[A-Z0-9_]*\b'''
 cwe = ["CWE-200"]
 owasp = ["A02:2021"]
@@ -31,7 +36,10 @@ severity = "critical"
 confidence = "medium"
 exposure = "internet"
 files = ["*.svelte", "*.vue", "*.jsx", "*.tsx", "components/", "pages/", "!pages/api/", "app/**/page.*"]
-pattern = '''(?i)\b(service_role|supabase_service_role_key|sb_secret_[a-z0-9._-]+)\b'''
+# `sb_secret_` matches only the prefix, not the key: the key value is a secret
+# and is caught (and masked) by secrets.supabase_secret_key (M2.4c). Matching
+# the full key here would print it unmasked in evidence and the snippet.
+pattern = '''(?i)(?:\b(?:service_role|supabase_service_role_key)\b|\bsb_secret_)'''
 cwe = ["CWE-798"]
 owasp = ["A07:2021"]
 message = { en = "Supabase service role key used in client code", id = "Kunci service role Supabase dipakai di kode client" }

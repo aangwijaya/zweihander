@@ -56,8 +56,13 @@ fn assert_safe(rule: &str, rule_id: &str, name: &str, rel_path: &str) {
 #[test]
 fn public_env_secret_detects_secret_named_public_vars() {
     let id = "client_exposure.public_env_secret";
-    assert_vulnerable("public_env_secret", id, "vulnerable.env", ".env.local", 3);
-    assert_safe("public_env_secret", id, "safe.env", ".env.local");
+    assert_vulnerable("public_env_secret", id, "vulnerable.tsx", "src/app.tsx", 3);
+    assert_safe("public_env_secret", id, "safe.tsx", "src/app.tsx");
+    // .env* is excluded: the committed value is a secret and is masked by
+    // secrets.dotenv_committed (M2.4c), not by this Rule.
+    for rel in [".env", ".env.local", ".env.production", ".env.development"] {
+        assert_safe("public_env_secret", id, "ignored.env", rel);
+    }
 }
 
 #[test]
@@ -83,6 +88,29 @@ fn supabase_service_role_client_flags_only_client_files() {
         "safe.ts",
         "pages/api/x.ts",
     );
+}
+
+/// `sb_secret_` is matched only as a prefix marker, never the key that follows
+/// it, so a real Supabase secret key is never written into evidence in full.
+#[test]
+fn supabase_service_role_client_matches_markers_not_the_key() {
+    let id = "client_exposure.supabase_service_role_client";
+    let rule = rules()
+        .into_iter()
+        .find(|r| r.id == id)
+        .expect("rule loaded");
+    let pat = &rule.pattern;
+
+    assert!(pat.is_match("service_role"), "word marker service_role");
+    assert!(
+        pat.is_match("SUPABASE_SERVICE_ROLE_KEY"),
+        "env var name SUPABASE_SERVICE_ROLE_KEY"
+    );
+
+    let m = pat
+        .find("sb_secret_FAKEexamplekey1234567890")
+        .expect("sb_secret_ marker matches");
+    assert_eq!(m.as_str(), "sb_secret_", "only the prefix, not the key");
 }
 
 #[test]
