@@ -8,6 +8,8 @@
 //!
 //! A secret never leaves this module in full: the snippet and evidence carry
 //! [`mask`] instead, and the Fingerprint hashes or masks it in `zwei-core`.
+//! Matching runs in two passes, so every snippet and evidence line masks
+//! every secret found in the file by any Rule, not only its own.
 
 use zwei_core::fingerprint::{Matched, mask, shannon_entropy};
 use zwei_core::{Area, Category, Finding, Location};
@@ -30,7 +32,7 @@ const EVIDENCE_MAX: usize = 120;
 pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let mut lowered: Option<String> = None;
-    let mut findings = Vec::new();
+    let mut hits: Vec<Hit<'_, '_>> = Vec::new();
 
     for rule in rules {
         if !rule.applies_to(rel_path) {
@@ -74,32 +76,55 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
                 }
             }
 
-            findings.push(build(
-                rule, rel_path, text, &lines, line, whole, secret, lang,
-            ));
+            hits.push(Hit {
+                rule,
+                line,
+                whole,
+                secret,
+            });
         }
     }
-    findings
+
+    // Every secret in the file, longest first so a secret that contains
+    // another is masked whole.
+    let mut secrets: Vec<&str> = hits
+        .iter()
+        .filter(|h| h.rule.category == Category::Secrets)
+        .map(|h| h.secret)
+        .collect();
+    secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    secrets.dedup();
+
+    hits.iter()
+        .map(|h| build(h, rel_path, text, &lines, &secrets, lang))
+        .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One match that passed every filter, before it becomes a Finding.
+struct Hit<'r, 't> {
+    rule: &'r Rule,
+    line: usize,
+    whole: regex::Match<'t>,
+    secret: &'t str,
+}
+
 fn build(
-    rule: &Rule,
+    hit: &Hit<'_, '_>,
     rel_path: &str,
     text: &str,
     lines: &LineIndex,
-    line: usize,
-    whole: regex::Match<'_>,
-    secret: &str,
+    secrets: &[&str],
     lang: Lang,
 ) -> Finding {
+    let Hit {
+        rule,
+        line,
+        whole,
+        secret,
+    } = *hit;
     let is_secret = rule.category == Category::Secrets;
     let column = text[lines.start(line)..whole.start()].chars().count() + 1;
-    let snippet = if is_secret {
-        masked_snippet(text, lines, line, secret)
-    } else {
-        plain_snippet(text, lines, line)
-    };
+    let snippet = masked_snippet(text, lines, line, secrets);
     let line_no = to_u32(line + 1);
 
     let mut b = Finding::new(
@@ -135,7 +160,7 @@ fn build(
             .evidence(&format!("{rel_path}:{line_no} {}", mask(secret)))
     } else {
         b.matched(Matched::Plain(whole.as_str()))
-            .evidence(&truncate(whole.as_str(), EVIDENCE_MAX))
+            .evidence(&truncate(&mask_all(whole.as_str(), secrets), EVIDENCE_MAX))
     };
     if let Some(a) = &rule.assumption {
         b = b.assume(a);
@@ -143,20 +168,23 @@ fn build(
     b.fail()
 }
 
-/// ±2 lines around `line`, widened to whole lines of any occurrence of
-/// `secret` that overlaps them (a multi-line key), with every occurrence
-/// replaced by its mask before lines are cut to length.
-fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secret: &str) -> Vec<String> {
+/// ±2 lines around `line`, widened to whole lines of any occurrence of a
+/// secret that overlaps them (a multi-line key), with every occurrence of
+/// every secret in `secrets` replaced by its mask before lines are cut to
+/// length.
+fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) -> Vec<String> {
     let (lo, hi) = lines.context(line);
     let mut start = lines.start(lo);
     let mut end = lines.end(hi);
     loop {
         let (mut s, mut e) = (start, end);
-        for (at, _) in text.match_indices(secret) {
-            let stop = at + secret.len();
-            if at < e && stop > s {
-                s = s.min(lines.start(lines.line_of(at)));
-                e = e.max(lines.end(lines.line_of(stop - 1)));
+        for secret in secrets {
+            for (at, _) in text.match_indices(secret) {
+                let stop = at + secret.len();
+                if at < e && stop > s {
+                    s = s.min(lines.start(lines.line_of(at)));
+                    e = e.max(lines.end(lines.line_of(stop - 1)));
+                }
             }
         }
         if (s, e) == (start, end) {
@@ -164,21 +192,22 @@ fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secret: &str) -> V
         }
         (start, end) = (s, e);
     }
-    let masked = text[start..end].replace(secret, &mask(secret));
-    masked
+    mask_all(&text[start..end], secrets)
         .split('\n')
         .map(|l| truncate(l.strip_suffix('\r').unwrap_or(l), SNIPPET_LINE_MAX))
         .collect()
 }
 
-fn plain_snippet(text: &str, lines: &LineIndex, line: usize) -> Vec<String> {
-    let (lo, hi) = lines.context(line);
-    (lo..=hi)
-        .map(|i| {
-            let l = &text[lines.start(i)..lines.end(i)];
-            truncate(l.strip_suffix('\r').unwrap_or(l), SNIPPET_LINE_MAX)
-        })
-        .collect()
+/// `s` with every occurrence of every secret replaced by its mask. `secrets`
+/// is ordered longest first.
+fn mask_all(s: &str, secrets: &[&str]) -> String {
+    let mut out = s.to_string();
+    for secret in secrets {
+        if out.contains(secret) {
+            out = out.replace(secret, &mask(secret));
+        }
+    }
+    out
 }
 
 fn truncate(s: &str, max: usize) -> String {

@@ -361,3 +361,31 @@ fn long_snippet_lines_are_cut_to_200_characters() {
     );
     assert_eq!((loc.line, loc.column), (2, 152));
 }
+
+#[test]
+fn neighbouring_secrets_are_masked_in_every_finding() {
+    // Two different secrets and a non-secret Finding within one snippet
+    // window: no Finding may carry any of the secrets in full, including the
+    // ones found by other Rules.
+    let token = "zwt_FAKE4kD8sW2qN6mJ1vC9";
+    let whole = "wm_FAKEneighbor7788";
+    let findings = scan("neighbours.txt");
+    expect_secret(&findings, "secrets.fake_token", "neighbours.txt", token);
+    expect_secret(&findings, "secrets.fake_whole", "neighbours.txt", whole);
+    assert_eq!(
+        of_rule(&findings, "config.fake_debug").len(),
+        1,
+        "{findings:#?}"
+    );
+    for f in &findings {
+        let json = serde_json::to_string(f).expect("serialize Finding");
+        for secret in [token, whole] {
+            assert!(
+                !json.contains(secret),
+                "{} leaks `{}` in full: {json}",
+                f.rule_id,
+                mask(secret)
+            );
+        }
+    }
+}
