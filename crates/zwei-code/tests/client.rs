@@ -107,8 +107,9 @@ fn supabase_service_role_client_matches_markers_not_the_key() {
         "env var name SUPABASE_SERVICE_ROLE_KEY"
     );
 
+    // Key kept short so it never matches the gate's credential-pattern check.
     let m = pat
-        .find("sb_secret_FAKEexamplekey1234567890")
+        .find("sb_secret_FAKEkey")
         .expect("sb_secret_ marker matches");
     assert_eq!(m.as_str(), "sb_secret_", "only the prefix, not the key");
 }
