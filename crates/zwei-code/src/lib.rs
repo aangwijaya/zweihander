@@ -2,10 +2,348 @@
 //!
 //! Runs as a regular user and rejects root, because the scanned repo is
 //! untrusted. See `docs/SPEC.md`.
+//!
+//! The scan core, [`scan_files`], is pure: it takes file contents in memory
+//! and never touches the filesystem, so the web build (M6W, ADR 0011) can call
+//! it from WebAssembly. [`scan_codebase`] adds the filesystem side (root
+//! check, walk, reading files, `.git`, and `.zweiignore`) behind the Cargo
+//! feature `fs`, which is on by default.
 
 #![forbid(unsafe_code)]
+
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use zwei_core::{Finding, REPORT_VERSION, Report, ScanEvent, Target};
+
+use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
 pub mod rules;
 pub mod secrets;
 pub mod suppress;
+#[cfg(feature = "fs")]
 pub mod walk;
+
+/// `rule_id` of every [`ScanEvent::Progress`] from Area Code, which reports
+/// progress per file rather than per Rule.
+pub const FILE_PROGRESS_ID: &str = "code.file";
+
+/// Options for [`scan_files`] and [`scan_codebase`].
+#[derive(Debug, Clone, Default)]
+pub struct ScanOpts {
+    /// Run even when the effective uid is 0 (`--allow-root`).
+    pub allow_root: bool,
+    /// Language of Rule text in Findings.
+    pub lang: Lang,
+    /// Rules run in addition to [`embedded_rules`]. A Rule id that is already
+    /// in use is an error.
+    pub extra_rules: Vec<Rule>,
+    /// Limits for the file walk.
+    #[cfg(feature = "fs")]
+    pub walk: walk::WalkOpts,
+}
+
+/// Why a scan failed.
+#[derive(Debug)]
+pub enum ScanError {
+    /// The effective uid is 0 and [`ScanOpts::allow_root`] is false.
+    Root,
+    /// A Rule failed to load, or two Rules share an id.
+    Rules(RuleError),
+    /// The repo root could not be walked.
+    #[cfg(feature = "fs")]
+    Walk(walk::WalkError),
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScanError::Root => write!(
+                f,
+                "refusing to scan as root: the scanned repo is untrusted (use --allow-root to override)"
+            ),
+            ScanError::Rules(e) => write!(f, "rules: {e}"),
+            #[cfg(feature = "fs")]
+            ScanError::Walk(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+/// Scans files held in memory and builds one [`Report`]. Pure: no filesystem
+/// access.
+///
+/// `files` are `(path relative to the repo root, text)` pairs. `zweiignore`
+/// is the content of the root `.zweiignore`, if any. Rules are
+/// [`embedded_rules`] plus [`ScanOpts::extra_rules`]; a duplicate Rule id is
+/// [`ScanError::Rules`]. Each file runs through [`secrets::scan_text`], then
+/// [`suppress::apply`]; suppressed Findings go to [`Report::suppressed`].
+///
+/// When `target` is [`Target::Codebase`], its `files_scanned` is set to the
+/// number of files given. Findings are sorted by severity (highest first),
+/// then path, line, and column.
+///
+/// Events via `emit`: one [`ScanEvent::Started`] first, then per file one
+/// [`ScanEvent::Progress`] followed by one [`ScanEvent::Finding`] per Finding
+/// that is not suppressed, and one [`ScanEvent::Finished`] last.
+///
+/// Area Code scans per file, not per Rule, so the progress fields carry
+/// files: `Started.total_rules` is the **number of files**, and each
+/// `Progress` has `index` = the 1-based position of the file (so
+/// `index / total_rules` is the ratio done once the file finishes),
+/// `rule_id` = [`FILE_PROGRESS_ID`] (`"code.file"`), and `rule_name` = the
+/// file's relative path.
+pub fn scan_files(
+    files: impl IntoIterator<Item = (String, String)>,
+    target: Target,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
+    let started_at = now();
+    let mut rules = embedded_rules().map_err(ScanError::Rules)?;
+    rules.extend(opts.extra_rules.iter().cloned());
+    ensure_unique_ids(&rules).map_err(ScanError::Rules)?;
+
+    let files: Vec<(String, String)> = files.into_iter().collect();
+    let target = match target {
+        Target::Codebase {
+            path, git_commit, ..
+        } => Target::Codebase {
+            path,
+            git_commit,
+            files_scanned: files.len(),
+        },
+        other => other,
+    };
+    let zwei_version = env!("CARGO_PKG_VERSION").to_string();
+
+    emit(ScanEvent::Started {
+        target: target.clone(),
+        total_rules: files.len(),
+        started_at,
+        zwei_version: zwei_version.clone(),
+    });
+
+    let mut findings = Vec::new();
+    let mut suppressed = Vec::new();
+    for (index, (path, text)) in files.iter().enumerate() {
+        emit(ScanEvent::Progress {
+            index: index + 1,
+            rule_id: FILE_PROGRESS_ID.to_string(),
+            rule_name: path.clone(),
+        });
+        let found = secrets::scan_text(&rules, path, text, opts.lang);
+        if found.is_empty() {
+            continue;
+        }
+        let (kept, dropped) = suppress::apply(
+            found,
+            |p: &str| (p == path).then(|| text.clone()),
+            zweiignore,
+        );
+        for finding in &kept {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(kept);
+        suppressed.extend(dropped);
+    }
+
+    sort_findings(&mut findings);
+    let finished_at = now().max(started_at);
+    emit(ScanEvent::Finished { finished_at });
+
+    Ok(Report {
+        version: REPORT_VERSION,
+        zwei_version,
+        targets: vec![target],
+        started_at,
+        finished_at,
+        findings,
+        attack_paths: Vec::new(),
+        applied_context: Vec::new(),
+        suppressed,
+    })
+}
+
+/// Severity descending, then path, line, and column.
+fn sort_findings(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| {
+        let place = |f: &Finding| {
+            f.location
+                .as_ref()
+                .map(|l| (l.file.clone(), l.line, l.column))
+        };
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| place(a).cmp(&place(b)))
+    });
+}
+
+/// Unix seconds now; 0 if the clock is before 1970.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The effective uid from the text of `/proc/self/status`: the second field
+/// of the `Uid:` line (real, effective, saved, filesystem). `None` when the
+/// line is missing or malformed.
+pub fn euid_from_status(text: &str) -> Option<u32> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// Rejects euid 0 with [`ScanError::Root`] unless `allow_root`. An unknown
+/// euid (`None`, e.g. no `/proc`) counts as not root.
+pub fn check_root(euid: Option<u32>, allow_root: bool) -> Result<(), ScanError> {
+    if euid == Some(0) && !allow_root {
+        return Err(ScanError::Root);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "fs")]
+pub use fs::{git_commit, scan_codebase};
+
+#[cfg(feature = "fs")]
+mod fs {
+    use std::path::Path;
+
+    use zwei_core::{Report, ScanEvent, Target};
+
+    use crate::walk::{self, read_capped};
+    use crate::{ScanError, ScanOpts, check_root, euid_from_status, scan_files};
+
+    /// Maximum size of `.git/HEAD` and a loose ref file.
+    const MAX_REF_BYTES: u64 = 4 * 1024;
+    /// Maximum size of `.git/packed-refs`.
+    const MAX_PACKED_REFS_BYTES: u64 = 32 * 1024 * 1024;
+    /// Maximum size of `.zweiignore`.
+    const MAX_ZWEIIGNORE_BYTES: u64 = 1024 * 1024;
+
+    /// Scans the repo at `root` and builds one [`Report`].
+    ///
+    /// Rejects euid 0 (read from `/proc/self/status`) unless
+    /// [`ScanOpts::allow_root`]; without `/proc` the process counts as not
+    /// root. Then [`walk::walk`] lists the files, each is read with
+    /// `std::fs` (files that are not UTF-8, or that changed or vanished since
+    /// the walk, are skipped and not counted in `files_scanned`), `.git` and
+    /// `.zweiignore` are read as data, and everything goes to
+    /// [`scan_files`]. Nothing in the repo is executed.
+    pub fn scan_codebase(
+        root: &Path,
+        opts: &ScanOpts,
+        emit: &mut dyn FnMut(ScanEvent),
+    ) -> Result<Report, ScanError> {
+        check_root(current_euid(), opts.allow_root)?;
+
+        let walked = walk::walk(root, &opts.walk).map_err(ScanError::Walk)?;
+        let mut files = Vec::with_capacity(walked.files.len());
+        for rel in &walked.files {
+            let Some(rel_str) = rel.to_str() else {
+                continue;
+            };
+            let Some(bytes) = read_file(&root.join(rel), opts.walk.max_file_bytes) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            files.push((rel_str.to_string(), text));
+        }
+
+        let zweiignore = read_file(&root.join(".zweiignore"), MAX_ZWEIIGNORE_BYTES)
+            .and_then(|b| String::from_utf8(b).ok());
+        let target = Target::Codebase {
+            path: root.display().to_string(),
+            git_commit: git_commit(root),
+            files_scanned: 0,
+        };
+        scan_files(files, target, zweiignore.as_deref(), opts, emit)
+    }
+
+    /// The commit at `HEAD` of the repo at `root`, read from `.git` as data:
+    /// no git binary, no `gix`, no repo config, nothing executed.
+    ///
+    /// `ref: refs/…` resolves through the loose ref file, then
+    /// `.git/packed-refs`; a detached `HEAD` is used as is. The result must be
+    /// 40 or 64 hex characters. `None` otherwise, including when `.git` is
+    /// missing, a symlink, or a file (a worktree).
+    pub fn git_commit(root: &Path) -> Option<String> {
+        let git = root.join(".git");
+        if !std::fs::symlink_metadata(&git).ok()?.is_dir() {
+            return None;
+        }
+        let head = read_text(&git.join("HEAD"), MAX_REF_BYTES)?;
+        let head = head.trim();
+        let Some(name) = head.strip_prefix("ref:") else {
+            return object_id(head);
+        };
+        let name = name.trim();
+        if !is_safe_ref(name) {
+            return None;
+        }
+        if let Some(loose) = read_text(&git.join(name), MAX_REF_BYTES) {
+            return object_id(loose.trim());
+        }
+        let packed = read_text(&git.join("packed-refs"), MAX_PACKED_REFS_BYTES)?;
+        packed
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
+            .find_map(|line| {
+                let (oid, refname) = line.split_once(' ')?;
+                (refname.trim() == name).then(|| object_id(oid.trim()))?
+            })
+    }
+
+    /// `refs/…` with plain components: no empty, `.`-leading, or `..`
+    /// component, and only characters git allows in branch names that
+    /// cannot escape `.git`.
+    fn is_safe_ref(name: &str) -> bool {
+        name.starts_with("refs/")
+            && name.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('.')
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.+@".contains(&b))
+            })
+    }
+
+    /// A SHA-1 (40) or SHA-256 (64) object id in hex.
+    fn object_id(s: &str) -> Option<String> {
+        ((s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| s.to_ascii_lowercase())
+    }
+
+    fn read_text(path: &Path, max: u64) -> Option<String> {
+        String::from_utf8(read_file(path, max)?).ok()
+    }
+
+    /// Reads a regular file (never a symlink) of at most `max` bytes, checking
+    /// that the opened file is the one `lstat` saw.
+    fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > max {
+            return None;
+        }
+        // Too large, unreadable, or swapped since the `lstat`: skip.
+        read_capped(path, &meta, max).ok().flatten()
+    }
+
+    /// Effective uid from `/proc/self/status`; `None` without `/proc`.
+    fn current_euid() -> Option<u32> {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        euid_from_status(&text)
+    }
+}

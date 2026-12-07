@@ -258,7 +258,7 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
     Ok(walked)
 }
 
-enum ReadError {
+pub(crate) enum ReadError {
     TooLarge,
     Io,
 }
@@ -266,7 +266,7 @@ enum ReadError {
 /// Opens `path` once, checks that the open file is the one the walk saw
 /// (same `(dev, ino)`; `Ok(None)` otherwise, e.g. swapped for a symlink), and
 /// reads at most `max + 1` bytes so a file that grew is still rejected.
-fn read_capped(
+pub(crate) fn read_capped(
     path: &Path,
     seen: &std::fs::Metadata,
     max: u64,
