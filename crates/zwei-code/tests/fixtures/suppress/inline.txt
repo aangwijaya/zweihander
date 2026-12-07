@@ -1,0 +1,4 @@
+const a = "token"; // zwei-ignore: secrets.alpha legacy token, rotation blocked
+// zwei-ignore: secrets.beta accepted after security review
+const b = "token";
+const c = "token"; // zwei-ignore: secrets.gamma unrelated id
