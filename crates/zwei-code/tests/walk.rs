@@ -1,7 +1,5 @@
 //! Acceptance tests for M2.2: file walk for Area Code.
 
-#![cfg(feature = "fs")]
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
