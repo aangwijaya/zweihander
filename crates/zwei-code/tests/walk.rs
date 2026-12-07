@@ -148,6 +148,7 @@ fn binary_oversized_and_minified_files_are_skipped_and_counted() {
     let opts = WalkOpts {
         max_file_bytes: 2048,
         max_entries: WalkOpts::default().max_entries,
+        ..WalkOpts::default()
     };
     let walked = walk(&tmp.root(), &opts).expect("walk");
 
@@ -159,6 +160,8 @@ fn binary_oversized_and_minified_files_are_skipped_and_counted() {
             too_large: 1,
             minified: 1,
             symlink: 0,
+            duplicate: 0,
+            unreadable: 0,
         }
     );
 }
@@ -194,6 +197,7 @@ fn entry_limit_stops_the_walk_and_flags_it() {
     let opts = WalkOpts {
         max_file_bytes: WalkOpts::default().max_file_bytes,
         max_entries: 5,
+        ..WalkOpts::default()
     };
     let walked = walk(&tmp.root(), &opts).expect("walk");
 
@@ -224,4 +228,69 @@ fn paths_are_relative_to_root_and_sorted() {
         "paths must be relative to root: {walked:#?}"
     );
     assert_eq!(walked.skipped.total(), 0, "{walked:#?}");
+}
+
+#[test]
+fn hard_links_are_walked_once() {
+    // SPEC, Prinsip keamanan nomor 6: dedup by (dev, ino).
+    let tmp = Tmp::new();
+    tmp.write_str("a.txt", "same file\n");
+    std::fs::hard_link(tmp.path("a.txt"), tmp.path("b.txt")).expect("hard link");
+    tmp.write_str("c.txt", "other file\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let names = names(&walked);
+    assert_eq!(
+        names,
+        vec!["a.txt".to_string(), "c.txt".to_string()],
+        "{names:#?}"
+    );
+    assert_eq!(walked.skipped.duplicate, 1);
+}
+
+#[test]
+fn depth_limit_stops_descending_and_flags_it() {
+    // SPEC, Prinsip keamanan nomor 7: bounded depth.
+    let tmp = Tmp::new();
+    tmp.write_str("top.txt", "top\n");
+    tmp.write_str("a/b/ok.txt", "depth 3\n");
+    tmp.write_str("a/b/c/d/deep.txt", "depth 5\n");
+
+    let opts = WalkOpts {
+        max_depth: 3,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&tmp.root(), &opts).expect("walk");
+
+    let names = names(&walked);
+    assert!(names.contains(&"top.txt".to_string()), "{names:#?}");
+    assert!(names.contains(&"a/b/ok.txt".to_string()), "{names:#?}");
+    assert!(!names.iter().any(|n| n.ends_with("deep.txt")), "{names:#?}");
+    assert!(walked.depth_limit_reached);
+
+    let shallow = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+    assert!(!shallow.depth_limit_reached);
+    assert_eq!(WalkOpts::default().max_depth, 64);
+}
+
+#[test]
+fn unreadable_files_are_counted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Tmp::new();
+    tmp.write_str("open.txt", "readable\n");
+    tmp.write_str("locked.txt", "not readable\n");
+    let locked = tmp.path("locked.txt");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&locked).is_ok() {
+        // Running as root: permissions do not stop the read, nothing to test.
+        return;
+    }
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["open.txt".to_string()]);
+    assert_eq!(walked.skipped.unreadable, 1);
+    assert_eq!(walked.skipped.total(), 1);
 }
