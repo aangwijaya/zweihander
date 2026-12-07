@@ -18,6 +18,9 @@ use zwei_core::fingerprint::shannon_entropy;
 /// literal, so its entropy is constant and no low-entropy value can exist.
 const FIXED_LITERAL: &[&str] = &["secrets.aws_amazon_bedrock_api_key_short_lived"];
 
+/// Paths tried in order when scanning `low_entropy.txt`.
+const SCAN_PATHS: &[&str] = &["src/config.ts", ".env"];
+
 fn fixture_path(rule_id: &str, file: &str) -> PathBuf {
     let dir = rule_id.trim_start_matches("secrets.").replace('_', "-");
     [
@@ -79,7 +82,13 @@ fn low_entropy_value_matches_the_pattern_but_is_dropped() {
             "{id}: low_entropy.txt secret has entropy {entropy:.2}, above the threshold {threshold}"
         );
 
-        let findings = scan_text(&all, "src/config.ts", &text, Lang::En);
+        // Scan at a path the Rule applies to, so the drop is the entropy
+        // check and not the `files` filter.
+        let rel = SCAN_PATHS
+            .iter()
+            .find(|p| rule.applies_to(p))
+            .unwrap_or_else(|| panic!("{id}: applies to none of {SCAN_PATHS:?}"));
+        let findings = scan_text(&all, rel, &text, Lang::En);
         assert!(
             findings.iter().all(|f| f.rule_id != *id),
             "{id}: a value at or below the entropy threshold must be dropped, got {findings:#?}"
