@@ -70,8 +70,10 @@ severity = "medium"
 confidence = "high"
 exposure = "internet"
 files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
-pattern = '''\b(?:5432|3306|27017|6379|9200|5984|11211)\s*:\s*\d{1,5}\b'''
-not_pattern = '''127\.0\.0\.1'''
+# One `ports:` list item whose container port is a database port, published on
+# all interfaces: no host IP, or 0.0.0.0. Judged per line, so a loopback-bound
+# service nearby never hides an open one.
+pattern = '''(?m)^[ \t]*-[ \t]*["']?(?:0\.0\.0\.0:)?(?:[0-9]{1,5}:)?(?:5432|3306|27017|6379|9200|5984|11211)(?:/tcp)?["']?[ \t]*(?:#.*)?$'''
 assumption = "no cloud firewall"
 cwe = ["CWE-200"]
 message = { en = "Database port is published on all interfaces", id = "Port database dipublikasikan ke semua antarmuka" }

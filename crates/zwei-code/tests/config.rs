@@ -143,3 +143,30 @@ fn compose_db_port_public_flags_open_port_and_ignores_loopback() {
         "{safe:#?}"
     );
 }
+
+#[test]
+fn compose_db_port_public_is_judged_per_port_line() {
+    // A loopback-bound service nearby must not hide a database published on all
+    // interfaces, and every Finding points at the open line.
+    let mixed = scan_fixture("compose_db_port_public", "mixed.yml", "docker-compose.yml");
+    let hits = of_rule(&mixed, "config.compose_db_port_public");
+    assert_eq!(hits.len(), 1, "{mixed:#?}");
+    assert_eq!(
+        hits[0].location.as_ref().map(|l| l.line),
+        Some(9),
+        "{mixed:#?}"
+    );
+
+    // A container-only port ("6379" gets a random host port on 0.0.0.0) and a
+    // different host port in front of a database port are both published.
+    let other = scan_fixture(
+        "compose_db_port_public",
+        "other_forms.yml",
+        "docker-compose.yml",
+    );
+    assert_eq!(
+        of_rule(&other, "config.compose_db_port_public").len(),
+        2,
+        "{other:#?}"
+    );
+}
