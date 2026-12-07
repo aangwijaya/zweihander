@@ -53,65 +53,145 @@ fn assert_safe(rule: &str, rule_id: &str, name: &str, rel_path: &str) {
     );
 }
 
+/// No snippet line or evidence line of `findings` contains any of `values`.
+#[track_caller]
+fn assert_masked(findings: &[Finding], values: &[&str]) {
+    for f in findings {
+        let snippet = f.location.iter().flat_map(|l| l.snippet.iter());
+        for line in snippet.chain(f.evidence.iter()) {
+            for v in values {
+                assert!(
+                    !line.contains(v),
+                    "{} printed {v:?} unmasked in {line:?}",
+                    f.rule_id
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn public_env_secret_detects_secret_named_public_vars() {
     let id = "client_exposure.public_env_secret";
     assert_vulnerable("public_env_secret", id, "vulnerable.tsx", "src/app.tsx", 3);
     assert_safe("public_env_secret", id, "safe.tsx", "src/app.tsx");
-    // .env* is excluded: the committed value is a secret and is masked by
-    // secrets.dotenv_committed (M2.4c), not by this Rule.
-    for rel in [".env", ".env.local", ".env.production", ".env.development"] {
-        assert_safe("public_env_secret", id, "ignored.env", rel);
+}
+
+/// A public secret var committed in a .env* file ships to the browser too,
+/// so .env* is scanned, and the value is masked through `secret_group`.
+#[test]
+fn public_env_secret_scans_dotenv_and_masks_the_value() {
+    let id = "client_exposure.public_env_secret";
+    let values = ["FAKEsecretvalue123", "FAKEprivate", "FAKErole"];
+    for rel in [".env", ".env.local", ".env.production", "apps/web/.env"] {
+        assert_vulnerable("public_env_secret", id, "vulnerable.env", rel, 3);
+        assert_masked(
+            &scan_as("public_env_secret", "vulnerable.env", rel),
+            &values,
+        );
+        assert_safe("public_env_secret", id, "safe.env", rel);
     }
+}
+
+#[test]
+fn public_env_secret_masks_values_assigned_in_code() {
+    let id = "client_exposure.public_env_secret";
+    assert_vulnerable("public_env_secret", id, "assigned.ts", "src/config.ts", 3);
+    let findings = scan_as("public_env_secret", "assigned.ts", "src/config.ts");
+    assert_masked(
+        &findings,
+        &["FAKEassignedSecretValue", "FAKEyamlStyleToken"],
+    );
+    // `=== undefined` is a comparison, not a value: nothing to mask there.
+    let compare = of_rule(&findings, id)
+        .into_iter()
+        .find(|f| f.location.as_ref().is_some_and(|l| l.line == 3))
+        .expect("finding on line 3");
+    assert!(
+        compare
+            .evidence
+            .iter()
+            .any(|l| l.contains("NEXT_PUBLIC_SECRET_KEY")),
+        "{compare:#?}"
+    );
 }
 
 #[test]
 fn supabase_service_role_client_flags_only_client_files() {
     let id = "client_exposure.supabase_service_role_client";
+    for rel in [
+        "components/keys.tsx",
+        "src/components/keys.ts",
+        "src/App.svelte",
+        "src/App.vue",
+        "src/App.jsx",
+        "pages/index.ts",
+        "src/pages/index.ts",
+        "app/page.ts",
+        "src/app/dashboard/page.ts",
+        "apps/web/app/page.js",
+    ] {
+        assert_vulnerable("supabase_service_role_client", id, "vulnerable.tsx", rel, 1);
+    }
+    // The same service role key is expected in server-only files, including
+    // pages/api below a src/ or monorepo folder.
+    for rel in [
+        "src/routes/api/+server.ts",
+        "pages/api/x.ts",
+        "src/pages/api/x.ts",
+        "src/pages/api/x.tsx",
+        "apps/web/pages/api/admin/x.ts",
+        "src/app/api/route.ts",
+        "lib/supabase-admin.ts",
+    ] {
+        assert_safe("supabase_service_role_client", id, "safe.ts", rel);
+        assert_safe("supabase_service_role_client", id, "vulnerable.tsx", rel);
+    }
+}
+
+/// A Supabase secret key or a service role value assigned in client code is
+/// the Finding's secret: it is masked in every snippet and evidence line.
+#[test]
+fn supabase_service_role_client_masks_the_key() {
+    let id = "client_exposure.supabase_service_role_client";
     assert_vulnerable(
         "supabase_service_role_client",
         id,
-        "vulnerable.tsx",
-        "components/keys.tsx",
-        1,
+        "key.tsx",
+        "src/App.tsx",
+        2,
     );
-    // The same service role key is expected in server-only files.
-    assert_safe(
-        "supabase_service_role_client",
-        id,
-        "safe.ts",
-        "src/routes/api/+server.ts",
-    );
-    assert_safe(
-        "supabase_service_role_client",
-        id,
-        "safe.ts",
-        "pages/api/x.ts",
+    assert_masked(
+        &scan_as("supabase_service_role_client", "key.tsx", "src/App.tsx"),
+        &[
+            "FAKEsupabaseSecretKey123",
+            "eyJFAKEheader.eyJFAKEpayload.FAKEsignature",
+        ],
     );
 }
 
-/// `sb_secret_` is matched only as a prefix marker, never the key that follows
-/// it, so a real Supabase secret key is never written into evidence in full.
+/// A bare marker (the role name or the env var name) has no value to mask.
 #[test]
-fn supabase_service_role_client_matches_markers_not_the_key() {
+fn supabase_service_role_client_marker_has_no_secret() {
     let id = "client_exposure.supabase_service_role_client";
     let rule = rules()
         .into_iter()
         .find(|r| r.id == id)
         .expect("rule loaded");
-    let pat = &rule.pattern;
-
-    assert!(pat.is_match("service_role"), "word marker service_role");
-    assert!(
-        pat.is_match("SUPABASE_SERVICE_ROLE_KEY"),
-        "env var name SUPABASE_SERVICE_ROLE_KEY"
-    );
-
-    // Key kept short so it never matches the gate's credential-pattern check.
-    let m = pat
-        .find("sb_secret_FAKEkey")
-        .expect("sb_secret_ marker matches");
-    assert_eq!(m.as_str(), "sb_secret_", "only the prefix, not the key");
+    let group = rule.secret_group.expect("secret_group set");
+    for marker in [
+        "service_role)",
+        "process.env.SUPABASE_SERVICE_ROLE_KEY;",
+        "service_role: string",
+        "service_role-key",
+    ] {
+        let caps = rule.pattern.captures(marker).expect("marker matches");
+        assert!(
+            caps.get(group).is_none_or(|m| m.as_str().is_empty()),
+            "{marker:?} must carry no secret, got {:?}",
+            caps.get(group)
+        );
+    }
 }
 
 #[test]

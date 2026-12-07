@@ -11,18 +11,19 @@
 # prove "X is missing" use `not_pattern` and stay at `medium`.
 # Every Rule needs a vulnerable and a safe fixture under tests/fixtures/client/.
 
-# Only client code, not .env* files: a committed .env value is a secret and is
-# caught (and masked) by secrets.dotenv_committed (M2.4c). Scanning .env* here
-# would put the whole `KEY=<value>` line in the snippet, printing the value
-# unmasked, because only Secrets-category hits are masked.
+# Code and .env* files alike: a public var named like a secret ships to the
+# browser wherever it is set. When a value is assigned (`=`, or `:` followed
+# by a quote) it is captured as `secret_group` and masked in the snippet and
+# evidence; a bare reference or a comparison such as `=== undefined` carries
+# no value and is reported as a plain match.
 [[rule]]
 id = "client_exposure.public_env_secret"
 category = "client_exposure"
 severity = "critical"
 confidence = "high"
 exposure = "internet"
-files = ["**", "!**/.env*"]
-pattern = '''\b(NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]*(SECRET|PRIVATE|SERVICE_ROLE)[A-Z0-9_]*\b'''
+pattern = '''\b(?:NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]*(?:SECRET|PRIVATE|SERVICE_ROLE)[A-Z0-9_]*\b(?:[ \t]*(?:=[ \t]*["']?|:[ \t]*["']))?([A-Za-z0-9][^\s"'`;,)#]*)?'''
+secret_group = 1
 cwe = ["CWE-200"]
 owasp = ["A02:2021"]
 message = { en = "Public environment variable exposes a secret", id = "Variabel environment publik memaparkan secret" }
@@ -35,11 +36,14 @@ category = "client_exposure"
 severity = "critical"
 confidence = "medium"
 exposure = "internet"
-files = ["*.svelte", "*.vue", "*.jsx", "*.tsx", "components/", "pages/", "!pages/api/", "app/**/page.*"]
-# `sb_secret_` matches only the prefix, not the key: the key value is a secret
-# and is caught (and masked) by secrets.supabase_secret_key (M2.4c). Matching
-# the full key here would print it unmasked in evidence and the snippet.
-pattern = '''(?i)(?:\b(?:service_role|supabase_service_role_key)\b|\bsb_secret_)'''
+# Client files: components, Svelte/Vue/JSX/TSX, pages/ and App Router
+# page.* at any depth (src/, apps/*/), except pages/api/ server routes.
+files = ["*.svelte", "*.vue", "*.jsx", "*.tsx", "components/", "pages/", "**/app/**/page.*", "!**/pages/api/", "!**/pages/api/**"]
+# The key after `sb_secret_`, or a value assigned to `service_role` /
+# SUPABASE_SERVICE_ROLE_KEY, is captured as `secret_group` and masked in the
+# snippet and evidence. A bare marker carries no value and is a plain match.
+pattern = '''(?i)(?:\bsb_secret_|\b(?:service_role|supabase_service_role_key)\b(?:[ \t]*(?:=[ \t]*["']?|:[ \t]*["']))?)([A-Za-z0-9][^\s"'`;,)#]*)?'''
+secret_group = 1
 cwe = ["CWE-798"]
 owasp = ["A07:2021"]
 message = { en = "Supabase service role key used in client code", id = "Kunci service role Supabase dipakai di kode client" }
