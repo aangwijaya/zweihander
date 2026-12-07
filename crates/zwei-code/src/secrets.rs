@@ -10,6 +10,11 @@
 //! [`mask`] instead, and the Fingerprint hashes or masks it in `zwei-core`.
 //! Matching runs in two passes, so every snippet and evidence line masks
 //! every secret found in the file by any Rule, not only its own.
+//!
+//! A Rule of any category that sets `secret_group` owns a secret when that
+//! group matches non-empty text; a non-`secrets` Rule whose group is empty
+//! is still reported as a plain match. `entropy` and `allow` test the
+//! secret, so for such a Rule they apply only when the secret is present.
 
 use zwei_core::fingerprint::{Matched, mask, shannon_entropy};
 use zwei_core::{Area, Category, Finding, Location};
@@ -45,26 +50,42 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
             }
         }
 
+        let is_secrets = rule.category == Category::Secrets;
         for caps in rule.pattern.captures_iter(text) {
             let Some(whole) = caps.get(0) else { continue };
-            let secret = match rule.secret_group {
-                Some(g) => caps.get(g).map_or("", |m| m.as_str()),
-                None => caps
-                    .iter()
-                    .skip(1)
-                    .flatten()
-                    .map(|m| m.as_str())
-                    .find(|s| !s.is_empty())
-                    .unwrap_or(whole.as_str()),
+            // `checked` is what `entropy` and `allow` test; `secret` is the
+            // value masked and fingerprinted as the Finding's secret.
+            let (checked, secret) = match rule.secret_group {
+                // Any category: a non-empty `secret_group` is a secret.
+                Some(g) => {
+                    let s = caps.get(g).map(|m| m.as_str()).filter(|s| !s.is_empty());
+                    (s, s)
+                }
+                None => {
+                    let s = caps
+                        .iter()
+                        .skip(1)
+                        .flatten()
+                        .map(|m| m.as_str())
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(whole.as_str());
+                    let s = Some(s).filter(|s| !s.is_empty());
+                    (s, s.filter(|_| is_secrets))
+                }
             };
-            if secret.is_empty() {
-                continue;
-            }
-            if rule.entropy.is_some_and(|e| shannon_entropy(secret) <= e) {
-                continue;
-            }
-            if rule.allow.iter().any(|a| a.is_match(secret)) {
-                continue;
+            match checked {
+                // A non-secrets Rule whose `secret_group` did not match is
+                // still reported, as a plain match.
+                None if !is_secrets && rule.secret_group.is_some() => {}
+                None => continue,
+                Some(c) => {
+                    if rule.entropy.is_some_and(|e| shannon_entropy(c) <= e) {
+                        continue;
+                    }
+                    if rule.allow.iter().any(|a| a.is_match(c)) {
+                        continue;
+                    }
+                }
             }
 
             let line = lines.line_of(whole.start());
@@ -87,11 +108,7 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
 
     // Every secret in the file, longest first so a secret that contains
     // another is masked whole.
-    let mut secrets: Vec<&str> = hits
-        .iter()
-        .filter(|h| h.rule.category == Category::Secrets)
-        .map(|h| h.secret)
-        .collect();
+    let mut secrets: Vec<&str> = hits.iter().filter_map(|h| h.secret).collect();
     secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
     secrets.dedup();
 
@@ -105,7 +122,9 @@ struct Hit<'r, 't> {
     rule: &'r Rule,
     line: usize,
     whole: regex::Match<'t>,
-    secret: &'t str,
+    /// The Finding's secret: that of a `secrets` Rule, or the non-empty
+    /// `secret_group` of a Rule of any category.
+    secret: Option<&'t str>,
 }
 
 fn build(
@@ -122,7 +141,6 @@ fn build(
         whole,
         secret,
     } = *hit;
-    let is_secret = rule.category == Category::Secrets;
     let column = text[lines.start(line)..whole.start()].chars().count() + 1;
     let snippet = masked_snippet(text, lines, line, secrets);
     let line_no = to_u32(line + 1);
@@ -155,7 +173,7 @@ fn build(
     if let Some(cvss) = &rule.cvss {
         b = b.cvss(cvss);
     }
-    b = if is_secret {
+    b = if let Some(secret) = secret {
         b.matched(Matched::Secret(secret))
             .evidence(&format!("{rel_path}:{line_no} {}", mask(secret)))
     } else {

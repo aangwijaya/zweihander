@@ -389,3 +389,82 @@ fn neighbouring_secrets_are_masked_in_every_finding() {
         }
     }
 }
+
+#[test]
+fn secret_group_of_a_non_secrets_rule_is_a_secret() {
+    let secret = "pubsec_FAKEclient12345";
+    let findings = scan("client_secret.txt");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = expect_secret(
+        &findings,
+        "client_exposure.fake_public_secret",
+        "client_secret.txt",
+        secret,
+    );
+    assert_eq!(f.category, Category::ClientExposure);
+    assert_eq!(
+        f.evidence,
+        vec![format!("client_secret.txt:2 {}", mask(secret))]
+    );
+    let loc = f.location.as_ref().expect("location");
+    assert_eq!((loc.line, loc.column), (2, 1));
+    assert_eq!(
+        loc.snippet,
+        vec![
+            "# client config".to_string(),
+            format!("NEXT_PUBLIC_FAKE_SECRET=\"{}\"", mask(secret)),
+            "other: 1".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn non_secrets_rule_without_a_value_is_still_reported_as_plain() {
+    let findings = scan("client_no_value.txt");
+    let hits = of_rule(&findings, "client_exposure.fake_public_secret");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    let f = hits[0];
+    assert_eq!(
+        f.fingerprint,
+        fingerprint::code(
+            "client_exposure.fake_public_secret",
+            "client_no_value.txt",
+            Matched::Plain("NEXT_PUBLIC_FAKE_SECRET")
+        )
+    );
+    assert_eq!(f.evidence, vec!["NEXT_PUBLIC_FAKE_SECRET".to_string()]);
+    let loc = f.location.as_ref().expect("location");
+    assert_eq!((loc.line, loc.column), (2, 23));
+}
+
+#[test]
+fn non_secrets_secret_is_masked_in_neighbouring_findings() {
+    let client = "pubsec_FAKEnear67890";
+    let token = "zwt_FAKE5gH7jK2lM8nP3qR6";
+    let findings = scan("client_neighbours.txt");
+    expect_secret(
+        &findings,
+        "client_exposure.fake_public_secret",
+        "client_neighbours.txt",
+        client,
+    );
+    let f = expect_secret(
+        &findings,
+        "secrets.fake_token",
+        "client_neighbours.txt",
+        token,
+    );
+    // The secrets Rule's snippet masks the client_exposure secret too.
+    assert_masked(f, client);
+    for f in &findings {
+        let json = serde_json::to_string(f).expect("serialize Finding");
+        for secret in [client, token] {
+            assert!(
+                !json.contains(secret),
+                "{} leaks `{}` in full: {json}",
+                f.rule_id,
+                mask(secret)
+            );
+        }
+    }
+}
