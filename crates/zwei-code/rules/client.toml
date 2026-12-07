@@ -1,8 +1,105 @@
 # Rule Client exposure for Area Code (category `client_exposure`).
 #
-# Public env vars named like secrets, Supabase service_role key in client
-# code, Supabase migrations without RLS, Firebase rules open to everyone.
+# Secrets that leak into client code and open BaaS rules: public env vars
+# named like secrets, Supabase service role keys and permissive policies, and
+# Firebase rules open to everyone. This is the "Client exposure" row of the
+# Kategori table in docs/SPEC.md.
 #
 # Same schema as rules/secrets.toml (see the comment block there and
 # "Mesin Rule" in docs/SPEC.md). Ids start with "client_exposure.".
-# Every Rule needs a vulnerable and a safe fixture under tests/fixtures.
+# These Rules are regex-only, so `confidence` is written honestly: Rules that
+# prove "X is missing" use `not_pattern` and stay at `medium`.
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/client/.
+
+# Code and .env* files alike: a public var named like a secret ships to the
+# browser wherever it is set. When a value is assigned (`=`, or `:` followed
+# by a quote) it is captured as `secret_group` and masked in the snippet and
+# evidence; a bare reference or a comparison such as `=== undefined` carries
+# no value and is reported as a plain match.
+[[rule]]
+id = "client_exposure.public_env_secret"
+category = "client_exposure"
+severity = "critical"
+confidence = "high"
+exposure = "internet"
+pattern = '''\b(?:NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]*(?:SECRET|PRIVATE|SERVICE_ROLE)[A-Z0-9_]*\b(?:[ \t]*(?:=[ \t]*["']?|:[ \t]*["']))?([A-Za-z0-9][^\s"'`;,)#]*)?'''
+secret_group = 1
+cwe = ["CWE-200"]
+owasp = ["A02:2021"]
+message = { en = "Public environment variable exposes a secret", id = "Variabel environment publik memaparkan secret" }
+remediation = { en = "Move the secret to a server-only variable or a secret manager; NEXT_PUBLIC_, VITE_ and PUBLIC_ values ship to the browser.", id = "Pindahkan secret ke variabel server-only atau secret manager; nilai NEXT_PUBLIC_, VITE_, dan PUBLIC_ ikut terkirim ke browser." }
+description = { en = "A public env var whose name contains SECRET, PRIVATE or SERVICE_ROLE is bundled into client code and visible to anyone.", id = "Variabel env publik yang namanya memuat SECRET, PRIVATE, atau SERVICE_ROLE ikut dibundel ke kode client dan terlihat siapa saja." }
+
+[[rule]]
+id = "client_exposure.supabase_service_role_client"
+category = "client_exposure"
+severity = "critical"
+confidence = "medium"
+exposure = "internet"
+# Client files: components, Svelte/Vue/JSX/TSX, pages/ and App Router
+# page.* at any depth (src/, apps/*/), except pages/api/ server routes.
+files = ["*.svelte", "*.vue", "*.jsx", "*.tsx", "components/", "pages/", "**/app/**/page.*", "!**/pages/api/", "!**/pages/api/**"]
+# The key after `sb_secret_`, or a value assigned to `service_role` /
+# SUPABASE_SERVICE_ROLE_KEY, is captured as `secret_group` and masked in the
+# snippet and evidence. A bare marker carries no value and is a plain match.
+pattern = '''(?i)(?:\bsb_secret_|\b(?:service_role|supabase_service_role_key)\b(?:[ \t]*(?:=[ \t]*["']?|:[ \t]*["']))?)([A-Za-z0-9][^\s"'`;,)#]*)?'''
+secret_group = 1
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+message = { en = "Supabase service role key used in client code", id = "Kunci service role Supabase dipakai di kode client" }
+remediation = { en = "Keep the service role key server-side only; client code must use the anon key with row level security enforced.", id = "Simpan kunci service role hanya di sisi server; kode client harus memakai anon key dengan row level security aktif." }
+description = { en = "The service role key bypasses row level security and must never reach the browser bundle.", id = "Kunci service role melewati row level security dan tidak boleh sampai ke bundle browser." }
+
+[[rule]]
+id = "client_exposure.supabase_table_without_rls"
+category = "client_exposure"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+files = ["supabase/migrations/*.sql"]
+pattern = '''(?i)\bcreate\s+table\b'''
+not_pattern = '''(?i)\benable\s+row\s+level\s+security\b'''
+cwe = ["CWE-862"]
+owasp = ["A01:2021"]
+message = { en = "Supabase table created without row level security", id = "Tabel Supabase dibuat tanpa row level security" }
+remediation = { en = "Enable row level security on the table and add policies that restrict access per role.", id = "Aktifkan row level security pada tabel dan tambahkan policy yang membatasi akses per role." }
+description = { en = "Without enable row level security the table is reachable by any client that can query the project.", id = "Tanpa enable row level security, tabel bisa dijangkau client mana pun yang bisa query proyek." }
+
+[[rule]]
+id = "client_exposure.supabase_policy_true"
+category = "client_exposure"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["*.sql"]
+pattern = '''(?i)create\s+policy\b[^;]{0,800}?\bto\s+(anon|authenticated|public)\b[^;]{0,400}?(using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))'''
+cwe = ["CWE-284"]
+owasp = ["A01:2021"]
+message = { en = "Supabase policy allows all rows", id = "Policy Supabase mengizinkan semua baris" }
+remediation = { en = "Replace using (true) or with check (true) with a condition tied to the authenticated user, e.g. auth.uid() = user_id.", id = "Ganti using (true) atau with check (true) dengan kondisi yang terikat ke user terautentikasi, mis. auth.uid() = user_id." }
+
+[[rule]]
+id = "client_exposure.firebase_rules_if_true"
+category = "client_exposure"
+severity = "critical"
+confidence = "high"
+exposure = "internet"
+files = ["firestore.rules", "storage.rules"]
+pattern = '''(?i)\ballow\b[^:;]{0,200}:\s*if\s+true\s*;'''
+cwe = ["CWE-284"]
+owasp = ["A01:2021"]
+message = { en = "Firebase rules allow access with if true", id = "Rules Firebase mengizinkan akses dengan if true" }
+remediation = { en = "Restrict the rule to the owner or a small role, e.g. request.auth != null && request.auth.uid == resource.data.userId.", id = "Batasi rule ke pemilik atau role kecil, mis. request.auth != null && request.auth.uid == resource.data.userId." }
+
+[[rule]]
+id = "client_exposure.firebase_rtdb_public"
+category = "client_exposure"
+severity = "critical"
+confidence = "high"
+exposure = "internet"
+files = ["database.rules.json"]
+pattern = '''"\.(read|write)"\s*:\s*true\b'''
+cwe = ["CWE-284"]
+owasp = ["A01:2021"]
+message = { en = "Firebase Realtime Database is publicly readable or writable", id = "Firebase Realtime Database bisa dibaca atau ditulis publik" }
+remediation = { en = "Set \".read\" and \".write\" to auth-based expressions instead of true.", id = "Ganti \".read\" dan \".write\" dengan ekspresi berbasis auth, bukan true." }
