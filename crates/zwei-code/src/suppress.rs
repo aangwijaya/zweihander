@@ -14,6 +14,12 @@ use zwei_core::{Finding, Location, Suppression};
 /// The inline suppression marker: `zwei-ignore: <rule-id> <reason>`.
 const INLINE_MARKER: &str = "zwei-ignore:";
 
+/// Comment closers and openers that may trail a reason at the end of a line.
+/// Listed longest-first so, e.g., `<!--` is stripped before `--`.
+const REASON_SUFFIXES: &[&str] = &[
+    "--%>", "<!--", "-->", "#}", "%>", "*/", "/*", "//", "--", "#",
+];
+
 /// Applies inline `zwei-ignore` comments and a root `.zweiignore` to
 /// `findings`.
 ///
@@ -82,8 +88,9 @@ fn inline_suppression(
         let Some(&line) = lines.get(line_no - 1) else {
             continue;
         };
-        if let Some((rule_id, reason)) = parse_inline(line)
-            && rule_id == finding.rule_id
+        if let Some((_, reason)) = parse_inline(line)
+            .into_iter()
+            .find(|(rule_id, _)| *rule_id == finding.rule_id)
         {
             return Some(Suppression {
                 fingerprint: finding.fingerprint.clone(),
@@ -124,16 +131,48 @@ fn file_suppression(
     }
 }
 
-/// Parses `zwei-ignore: <rule-id> <reason>` out of a line, using any comment
-/// syntax. Returns `(rule_id, reason)` only when a reason is present.
-fn parse_inline(line: &str) -> Option<(String, String)> {
-    let rest = line.split_once(INLINE_MARKER)?.1.trim_start();
-    let (rule_id, reason) = rest.split_once(char::is_whitespace)?;
-    let reason = reason.trim();
-    if reason.is_empty() {
-        return None;
+/// Parses every `zwei-ignore: <rule-id> <reason>` marker out of a line, using
+/// any comment syntax. A marker's reason ends right before the next marker, or
+/// at a trailing comment closer, opener, or whitespace at the end of the line.
+/// Returns a `(rule_id, reason)` pair only when a reason is present.
+fn parse_inline(line: &str) -> Vec<(String, String)> {
+    let markers: Vec<usize> = line.match_indices(INLINE_MARKER).map(|(i, _)| i).collect();
+    let mut parsed = Vec::with_capacity(markers.len());
+    for (index, &marker) in markers.iter().enumerate() {
+        let segment_start = marker + INLINE_MARKER.len();
+        let segment_end = markers.get(index + 1).copied().unwrap_or(line.len());
+        let segment = &line[segment_start..segment_end];
+        let rest = segment.trim_start();
+        let Some((rule_id, reason)) = rest.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let reason = trim_reason(reason);
+        if reason.is_empty() {
+            continue;
+        }
+        parsed.push((rule_id.to_string(), reason));
     }
-    Some((rule_id.to_string(), reason.to_string()))
+    parsed
+}
+
+/// Strips trailing whitespace and any trailing comment closer or opener from a
+/// raw reason, so `reason */`, `reason -->` or `reason //` all yield `reason`.
+fn trim_reason(raw: &str) -> String {
+    let mut reason = raw.trim().to_string();
+    loop {
+        let trimmed = reason.trim_end();
+        let mut next: Option<String> = None;
+        for suffix in REASON_SUFFIXES {
+            if let Some(stripped) = trimmed.strip_suffix(suffix) {
+                next = Some(stripped.trim_end().to_string());
+                break;
+            }
+        }
+        match next {
+            Some(stripped) if stripped.len() < reason.len() => reason = stripped,
+            _ => return reason,
+        }
+    }
 }
 
 /// Compiles `.zweiignore` content into a matcher plus a map from each pattern
@@ -144,13 +183,14 @@ fn parse_zweiignore(content: &str) -> (Gitignore, HashMap<String, String>) {
     let mut pending: Option<String> = None;
 
     for line in content.lines() {
-        let trimmed_start = line.trim_start();
-        if trimmed_start.is_empty() {
-            pending = None;
+        // Only a `#` in the first column starts a comment, exactly like
+        // `.gitignore`. A leading-whitespace `#` is a pattern, not a comment.
+        if let Some(comment) = line.strip_prefix('#') {
+            pending = Some(comment.trim().to_string());
             continue;
         }
-        if let Some(comment) = trimmed_start.strip_prefix('#') {
-            pending = Some(comment.trim().to_string());
+        if line.trim().is_empty() {
+            pending = None;
             continue;
         }
         let pattern = line.trim_end();

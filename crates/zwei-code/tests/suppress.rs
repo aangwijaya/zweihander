@@ -153,6 +153,89 @@ fn zweiignore_globs_and_negation_carry_comment_reason() {
 }
 
 #[test]
+fn comment_closers_and_trailing_spaces_are_not_reasons() {
+    let mut files = HashMap::new();
+    files.insert("closers.txt", fixture("closers.txt"));
+
+    let findings = vec![
+        finding("secrets.a", "closers.txt", 1),
+        finding("secrets.b", "closers.txt", 2),
+        finding("secrets.c", "closers.txt", 3),
+        finding("secrets.d", "closers.txt", 4),
+    ];
+
+    let (remaining, suppressed) = apply(findings, text_of(files), None);
+
+    // `secrets.a`, `secrets.b` and `secrets.c` are followed only by a comment
+    // closer or trailing spaces, so their markers carry no reason.
+    assert_eq!(remaining.len(), 3, "remaining: {remaining:#?}");
+    let mut ids: Vec<&str> = remaining.iter().map(|f| f.rule_id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec!["secrets.a", "secrets.b", "secrets.c"]);
+
+    assert_eq!(suppressed.len(), 1, "suppressed: {suppressed:#?}");
+    let d = &suppressed[0];
+    assert_eq!(d.rule_id, "secrets.d");
+    assert_eq!(d.source, "zwei-ignore closers.txt:4");
+    assert_eq!(d.reason, "alasan");
+
+    assert_eq!(remaining.len() + suppressed.len(), 4);
+}
+
+#[test]
+fn multiple_markers_on_one_line_suppress_each_with_own_reason() {
+    let mut files = HashMap::new();
+    files.insert("multi.txt", fixture("multi.txt"));
+
+    let findings = vec![
+        finding("secrets.one", "multi.txt", 1),
+        finding("secrets.two", "multi.txt", 1),
+    ];
+
+    let (remaining, suppressed) = apply(findings, text_of(files), None);
+
+    assert_eq!(remaining.len(), 0, "remaining: {remaining:#?}");
+    assert_eq!(suppressed.len(), 2, "suppressed: {suppressed:#?}");
+    let by_id = by_rule_id(&suppressed);
+
+    assert_eq!(by_id["secrets.one"].reason, "r1");
+    assert_eq!(by_id["secrets.two"].reason, "r2");
+
+    assert_eq!(remaining.len() + suppressed.len(), 2);
+}
+
+#[test]
+fn zweiignore_indented_hash_is_a_pattern_not_a_reason() {
+    let findings = vec![
+        finding("secrets.one", "  #foo", 1),
+        finding("secrets.two", "bar.txt", 1),
+    ];
+
+    let (remaining, suppressed) = apply(
+        findings,
+        text_of(HashMap::new()),
+        Some(&fixture("zweiignore_leading.txt")),
+    );
+
+    // `  #foo` is a pattern (not a comment) and suppresses the file literally
+    // named `  #foo`, carrying the comment above it as its reason.
+    assert_eq!(remaining.len(), 0, "remaining: {remaining:#?}");
+    assert_eq!(suppressed.len(), 2, "suppressed: {suppressed:#?}");
+    let by_id = by_rule_id(&suppressed);
+
+    let one = by_id["secrets.one"];
+    assert_eq!(one.source, ".zweiignore:   #foo");
+    assert_eq!(one.reason, "reason for the indented pattern");
+
+    // `  #foo` was not consumed as a reason for the next pattern.
+    let two = by_id["secrets.two"];
+    assert_eq!(two.source, ".zweiignore: bar.txt");
+    assert_eq!(two.reason, "");
+
+    assert_eq!(remaining.len() + suppressed.len(), 2);
+}
+
+#[test]
 fn finding_without_location_is_never_suppressed() {
     let mut files = HashMap::new();
     files.insert("inline.txt", fixture("inline.txt"));
