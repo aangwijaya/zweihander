@@ -7,4 +7,5 @@
 
 pub mod rules;
 pub mod secrets;
+pub mod suppress;
 pub mod walk;
