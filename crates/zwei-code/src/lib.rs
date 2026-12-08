@@ -18,6 +18,7 @@ use zwei_core::{Finding, REPORT_VERSION, Report, ScanEvent, Target};
 
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
+pub mod repo_checks;
 pub mod rules;
 pub mod secrets;
 pub mod suppress;
@@ -141,6 +142,32 @@ pub fn scan_files(
         let (kept, dropped) = suppress::apply(
             found,
             |p: &str| (p == path).then(|| text.clone()),
+            zweiignore,
+        );
+        for finding in &kept {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(kept);
+        suppressed.extend(dropped);
+    }
+
+    let repo_found = repo_checks::check_gitignore(&files, opts.lang);
+    if !repo_found.is_empty() {
+        let gitignore = files
+            .iter()
+            .find(|(p, _)| p == ".gitignore")
+            .map(|(_, t)| t.clone());
+        let (kept, dropped) = suppress::apply(
+            repo_found,
+            |p: &str| {
+                if p == ".gitignore" {
+                    gitignore.clone()
+                } else {
+                    None
+                }
+            },
             zweiignore,
         );
         for finding in &kept {

@@ -1,0 +1,6 @@
+target/
+.env*
+!.env.example
+!.env.local
+.aider*
+.specstory/
