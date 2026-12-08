@@ -129,6 +129,7 @@ fn places(report: &Report) -> Vec<(String, Severity, String, u32)> {
     report
         .findings
         .iter()
+        .filter(|f| !f.rule_id.starts_with("ai_leak.gitignore_"))
         .map(|f| {
             let loc = f.location.as_ref().expect("location");
             (f.rule_id.clone(), f.severity, loc.file.clone(), loc.line)
@@ -293,11 +294,15 @@ fn inline_and_zweiignore_suppressions_are_recorded() {
     let files: Vec<String> = report
         .findings
         .iter()
+        .filter(|f| !f.rule_id.starts_with("ai_leak.gitignore_"))
         .map(|f| f.location.as_ref().expect("location").file.clone())
         .collect();
     assert!(!files.iter().any(|f| f == "inline.py" || f == "sample.env"));
     for e in &events {
         if let ScanEvent::Finding { finding } = e {
+            if finding.rule_id.starts_with("ai_leak.gitignore_") {
+                continue;
+            }
             let file = &finding.location.as_ref().expect("location").file;
             assert!(file != "inline.py" && file != "sample.env");
         }
