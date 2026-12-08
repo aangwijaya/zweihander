@@ -1,0 +1,84 @@
+# Rule AI leak for Area Code (category `ai_leak`).
+#
+# Coding Agent history files committed to the repo, plaintext tokens in the
+# project MCP config, and broad permissions in .claude/settings.json.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "ai_leak.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/ai_leak.
+#
+# The walk skips files ignored by .gitignore, so a history Finding only
+# appears when the file really is committed.
+#
+# Deliberately NO Rule for `"defaultMode": "bypassPermissions"`: per
+# https://code.claude.com/docs/en/settings-reference that value does not take
+# effect from project or local settings.
+#
+# .cursor/mcp.json is not covered yet: the Cursor documentation could not be
+# verified (its URL redirects to another host).
+
+[[rule]]
+id = "ai_leak.agent_history_file"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+assumption = "repo is public"
+files = [".aider.chat.history.md", ".aider.input.history", ".aider.llm.history", ".specstory/history/**"]
+# One Finding per file; evidence is the start of the first line (masked if it holds a secret).
+pattern = '''\A[^\n]{0,60}'''
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://aider.chat/docs/config/options.html (--chat-history-file default .aider.chat.history.md, --input-history-file default .aider.input.history, --llm-history-file e.g. .aider.llm.history); https://docs.specstory.com/integrations/terminal-coding-agents (sessions in .specstory/history/)"
+message = { en = "Coding Agent history file is committed", id = "File riwayat Coding Agent ikut ter-commit" }
+remediation = { en = "Remove the file from the repo and its history, add .aider* and .specstory/ to .gitignore, and rotate any secret that appeared in the conversation.", id = "Hapus file dari repo dan history, tambahkan .aider* dan .specstory/ ke .gitignore, lalu rotasi secret yang pernah muncul di percakapan." }
+description = { en = "Coding Agent history files record whole conversations, including pasted code, paths, and secrets.", id = "File riwayat Coding Agent merekam seluruh percakapan, termasuk kode, path, dan secret yang ditempelkan." }
+
+[[rule]]
+id = "ai_leak.mcp_plaintext_token"
+category = "ai_leak"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+assumption = "repo is public"
+files = [".mcp.json"]
+pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
+secret_group = 2
+# Values starting with `${` never match: the first character must be alphanumeric.
+allow = ['''^(?:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*)$''']
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+source = "https://code.claude.com/docs/en/mcp (mcpServers, env, headers, ${VAR} and ${VAR:-default} expansion)"
+message = { en = "Plaintext token in the project MCP config", id = "Token plaintext di config MCP proyek" }
+remediation = { en = "Use ${VAR} in env or headers and keep the value in the environment; rotate the exposed token.", id = "Pakai ${VAR} di env atau headers dan simpan nilainya di environment; rotasi token yang terbuka." }
+description = { en = ".mcp.json is committed with the project, so a literal token in it is visible to everyone with repo access.", id = ".mcp.json ikut ter-commit bersama proyek, jadi token literal di dalamnya terlihat oleh semua yang punya akses repo." }
+
+[[rule]]
+id = "ai_leak.claude_allow_all_bash"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "content"
+files = [".claude/settings.json"]
+pattern = '''"allow"\s*:\s*\[[^\]]*"Bash(?:\(\*\))?"'''
+cwe = ["CWE-250"]
+owasp = ["LLM06:2025"]
+source = "https://code.claude.com/docs/en/permissions (`Bash(*)` is equivalent to `Bash` and matches all Bash commands); https://code.claude.com/docs/en/settings (.claude/settings.json is committed, .claude/settings.local.json is not)"
+message = { en = "Claude settings allow every Bash command", id = "Settings Claude mengizinkan semua perintah Bash" }
+remediation = { en = "Replace it with a narrow rule such as \"Bash(npm run test *)\" and put personal permissions in .claude/settings.local.json, which is not committed.", id = "Ganti dengan rule sempit, mis. \"Bash(npm run test *)\", dan taruh izin pribadi di .claude/settings.local.json, yang tidak di-commit." }
+description = { en = "A committed allow-all Bash rule lets the Coding Agent run any command for everyone who opens the project.", id = "Rule Bash serba-boleh yang ter-commit membuat Coding Agent bisa menjalankan perintah apa pun bagi semua yang membuka proyek." }
+
+[[rule]]
+id = "ai_leak.claude_auto_approve_mcp"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "content"
+files = [".claude/settings.json"]
+pattern = '''"enableAllProjectMcpServers"\s*:\s*true'''
+cwe = ["CWE-250"]
+owasp = ["LLM06:2025"]
+source = "https://code.claude.com/docs/en/settings-reference (enableAllProjectMcpServers: approve every server in project .mcp.json files without a prompt)"
+message = { en = "Claude settings auto-approve all project MCP servers", id = "Settings Claude menyetujui otomatis semua server MCP proyek" }
+remediation = { en = "Remove this setting and approve MCP servers one by one.", id = "Hapus setting ini dan setujui server MCP satu per satu." }
+description = { en = "Any MCP server added to .mcp.json, for example by a pull request, would start without a prompt.", id = "Server MCP apa pun yang ditambahkan ke .mcp.json, mis. lewat pull request, akan jalan tanpa konfirmasi." }
