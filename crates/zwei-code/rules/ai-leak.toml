@@ -26,7 +26,9 @@ exposure = "internet"
 assumption = "repo is public"
 files = [".aider.chat.history.md", ".aider.input.history", ".aider.llm.history", ".specstory/history/**"]
 # One Finding per file; evidence is the start of the first line (masked if it holds a secret).
-pattern = '''\A[^\n]{0,60}'''
+# One character, so the Finding fires even when the file starts with a blank line (aider
+# history does) and the evidence never carries file content.
+pattern = '''(?s)\A[\s\S]'''
 cwe = ["CWE-538"]
 owasp = ["A01:2021"]
 source = "https://aider.chat/docs/config/options.html (--chat-history-file default .aider.chat.history.md, --input-history-file default .aider.input.history, --llm-history-file e.g. .aider.llm.history); https://docs.specstory.com/integrations/terminal-coding-agents (sessions in .specstory/history/)"
@@ -42,10 +44,11 @@ confidence = "medium"
 exposure = "internet"
 assumption = "repo is public"
 files = [".mcp.json"]
-pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
+pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
 secret_group = 2
 # Values starting with `${` never match: the first character must be alphanumeric.
-allow = ['''^(?:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*)$''']
+# URLs (e.g. a token endpoint) are not secrets.
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*)$''']
 cwe = ["CWE-798"]
 owasp = ["A07:2021"]
 source = "https://code.claude.com/docs/en/mcp (mcpServers, env, headers, ${VAR} and ${VAR:-default} expansion)"

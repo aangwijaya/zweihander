@@ -169,3 +169,46 @@ fn rules_do_not_fire_on_other_paths() {
         assert!(ai.is_empty(), "{path}: {ai:#?}");
     }
 }
+
+/// Real aider history files start with a blank line (`\n# aider chat started …`).
+#[test]
+fn history_file_starting_with_a_blank_line_is_flagged() {
+    for path in [".aider.chat.history.md", ".aider.input.history"] {
+        let found = scan_fixture("agent_history_file", "vulnerable_aider.md", path);
+        assert_eq!(of_rule(&found, HISTORY).len(), 1, "{path}: {found:#?}");
+    }
+}
+
+/// The history Finding never prints file content: a secret on line 1 is not
+/// cut into an unmasked prefix in the evidence.
+#[test]
+fn history_evidence_carries_no_file_content() {
+    let found = scan_fixture(
+        "agent_history_file",
+        "vulnerable_secret_first_line.md",
+        ".aider.chat.history.md",
+    );
+    let hits = of_rule(&found, HISTORY);
+    assert_eq!(hits.len(), 1, "{found:#?}");
+    let evidence = hits[0].evidence.join("\n");
+    assert!(!evidence.contains("ghp_"), "{evidence}");
+    assert!(!evidence.contains("GITHUB_TOKEN"), "{evidence}");
+    let json = serde_json::to_string(&found).unwrap();
+    assert!(!json.contains("abcdefghijklmnopqrstuvwxyz0123"), "{json}");
+}
+
+#[test]
+fn mcp_token_lowercase_bearer_flagged_and_url_values_ignored() {
+    let found = scan_fixture(
+        "mcp_plaintext_token",
+        "vulnerable_lowercase.json",
+        ".mcp.json",
+    );
+    let hits = of_rule(&found, MCP);
+    assert_eq!(hits.len(), 1, "{found:#?}");
+    let json = serde_json::to_string(&hits).unwrap();
+    assert!(!json.contains("lowercase1234567890"), "{json}");
+
+    let safe = scan_fixture("mcp_plaintext_token", "safe_url.json", ".mcp.json");
+    assert!(of_rule(&safe, MCP).is_empty(), "{safe:#?}");
+}
