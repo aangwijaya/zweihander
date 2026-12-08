@@ -9,8 +9,8 @@ use zwei_core::{Category, Exposure, Finding};
 
 /// `(rule id, fixture directory, scan rel_path)` for every Rule owned by this
 /// node. The `.env` and `.npmrc` Rules carry a `files` filter, so their
-/// fixtures are scanned at those paths; the fixture files are named
-/// `dotenv.txt` / `npmrc.txt` because the gate rejects files named `.env`.
+/// fixtures (`vulnerable.txt` / `safe.txt`, since the gate rejects files named
+/// `.env`) are scanned at those paths.
 const RULES: &[(&str, &str, &str)] = &[
     ("secrets.private_key", "private-key", "src/key.pem"),
     ("secrets.jwt", "jwt", "src/auth.ts"),
@@ -150,5 +150,52 @@ fn no_finding_leaks_the_full_secret() {
                 "{rule_id}: full secret leaked in {json}"
             );
         }
+    }
+}
+
+/// SPEC: generic-api-key reports only secrets with Shannon entropy > 4.0.
+/// `low_entropy.txt` sits exactly at 4.0 (16 distinct characters) and is
+/// dropped; this pins the threshold from above.
+#[test]
+fn generic_api_key_entropy_threshold_is_spec_value() {
+    let rules = all_rules();
+    let rule = rules
+        .iter()
+        .find(|r| r.id == "secrets.generic_api_key")
+        .expect("rule loaded");
+    assert_eq!(rule.entropy, Some(4.0));
+}
+
+/// `.env.example` and similar templates are meant to be committed, so
+/// `dotenv_committed` scans only real .env files.
+#[test]
+fn dotenv_committed_skips_env_templates() {
+    let id = "secrets.dotenv_committed";
+    for rel in [
+        ".env",
+        ".env.local",
+        ".env.development",
+        ".env.production",
+        ".env.staging.local",
+        "apps/web/.env",
+    ] {
+        let findings = scan("dotenv-committed", "vulnerable.txt", rel);
+        assert!(
+            findings.iter().any(|f| f.rule_id == id),
+            "{id} must scan {rel}"
+        );
+    }
+    for rel in [
+        ".env.example",
+        ".env.sample",
+        ".env.template",
+        "apps/web/.env.example",
+        "src/config.ts",
+    ] {
+        let findings = scan("dotenv-committed", "vulnerable.txt", rel);
+        assert!(
+            findings.iter().all(|f| f.rule_id != id),
+            "{id} must not scan {rel}: {findings:#?}"
+        );
     }
 }
