@@ -156,3 +156,36 @@ fn fingerprint_comes_from_the_original_text() {
         fingerprint::code("config.marker", "a.txt", Matched::Plain(&original))
     );
 }
+
+/// A secret that itself contains a hidden character is masked whole in every
+/// Finding: masking runs on the raw text, escaping after it.
+#[test]
+fn secret_containing_a_hidden_character_stays_masked() {
+    let secret = format!("zwz_FAKEabcdefg{}hijklmno", ch(0x200B));
+    let findings = scan(&format!("MARK {secret}\n"));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule_id == "secrets.fake_zw_token")
+    );
+    assert!(findings.iter().any(|f| f.rule_id == "config.marker"));
+    for f in &findings {
+        for t in texts(f) {
+            assert!(!t.contains("hijklmno"), "{} leaked: {t}", f.rule_id);
+            assert!(!t.contains("FAKEabcdefg"), "{} leaked: {t}", f.rule_id);
+        }
+    }
+}
+
+#[test]
+fn word_joiner_range_is_escaped() {
+    for cp in 0x2060..=0x2064 {
+        let text = format!("MARK a{}b\n", ch(cp));
+        let f = marker(&text);
+        let expected = format!(r"\u{{{cp:X}}}");
+        for t in texts(&f) {
+            assert!(!t.chars().any(|c| c as u32 == cp), "U+{cp:X} raw in {t}");
+        }
+        assert!(f.evidence.iter().any(|t| t.contains(&expected)), "{f:#?}");
+    }
+}
