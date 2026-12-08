@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_TOKEN": "ghp_FAKEabcdefghijklmnopqrstuvwxyz0123" }
+    },
+    "api": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer FAKEtoken1234567890abcdef" }
+    }
+  }
+}
