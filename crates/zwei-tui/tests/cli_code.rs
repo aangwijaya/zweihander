@@ -13,8 +13,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zwei_core::{Confidence, Exposure, Finding, Report};
 
-/// The full fake AWS access key the fixture must never leak.
-const AWS_SECRET: &str = "AKIAFAKE234567ABCDEF";
+/// The full fake AWS access key the fixture must never leak, read from the
+/// fixture so the test file itself carries no secret-shaped value.
+fn aws_secret() -> String {
+    std::fs::read_to_string(code_repo().join("app.js"))
+        .expect("read app.js")
+        .trim()
+        .to_string()
+}
 
 fn fixtures() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures"]
@@ -123,7 +129,7 @@ fn stdout_text_and_json_never_leak_the_secret() {
         assert_eq!(out.status.code(), Some(0), "{format}: {out:?}");
         let stdout = stdout(&out);
         assert!(
-            !stdout.contains(AWS_SECRET),
+            !stdout.contains(&aws_secret()),
             "{format} output leaks the full secret: {stdout}"
         );
     }
@@ -139,7 +145,7 @@ fn text_format_shows_masked_evidence_and_summary() {
     assert!(stdout.contains("AKIA…(20)"), "evidence is masked: {stdout}");
     assert!(stdout.contains("fail: 1"), "one failed finding: {stdout}");
     assert!(stdout.contains("suppressed: 0"), "{stdout}");
-    assert!(!stdout.contains(AWS_SECRET), "{stdout}");
+    assert!(!stdout.contains(&aws_secret()), "{stdout}");
 }
 
 #[test]
@@ -256,7 +262,7 @@ fn default_format_is_text() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let stdout = stdout(&out);
     assert!(stdout.contains("secrets.aws_access_token"), "{stdout}");
-    assert!(!stdout.contains(AWS_SECRET), "{stdout}");
+    assert!(!stdout.contains(&aws_secret()), "{stdout}");
 }
 
 #[test]
