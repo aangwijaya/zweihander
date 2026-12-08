@@ -1,0 +1,56 @@
+# Allowed dependencies per crate, copied from the "Struktur repo, dependency,
+# dan build" table in docs/SPEC.md. Checked by crates/zwei-tui/tests/workspace_policy.rs.
+#
+# - Every directory under crates/ must have a [crates.<name>] entry here.
+# - [dependencies], [build-dependencies], [dev-dependencies] (and their
+#   [target.*] variants) may only name crates in `dependencies` or `optional`.
+# - Every crate in `optional` must be declared with `optional = true`.
+# - New crates (zwei-host, zwei-web, zwei-wasm, zwei-cloud) are added here by
+#   the node that creates them, with the Human's approval (Tier 3).
+
+# Crates in `offline` must not reach any `network_crates` through their
+# transitive dependency closure in Cargo.lock, skipping their own `optional`
+# dependencies (SPEC, Prinsip keamanan no. 9; ADR 0007).
+offline = ["zwei-core", "zwei-coding-agent", "zwei-code"]
+
+network_crates = [
+    "reqwest",
+    "ureq",
+    "hyper",
+    "h2",
+    "tokio",
+    "rustls",
+    "native-tls",
+    "openssl",
+    "curl",
+]
+network_crate_prefixes = ["hickory-"]
+
+[crates.zwei-core]
+dependencies = ["serde", "serde_json", "sha2"]
+optional = []
+
+# `serde` (derive) is not in the SPEC row for zwei-code but is already used by
+# the crate; it is the same serde the SPEC allows for zwei-core.
+[crates.zwei-code]
+dependencies = ["zwei-core", "serde", "serde_json", "regex", "ignore", "toml"]
+optional = ["gix", "ureq"]
+
+[crates.zwei-coding-agent]
+dependencies = ["zwei-core", "serde_json", "toml"]
+optional = []
+
+# `serde` (derive) is not in the SPEC row for zwei-tui but is already used by
+# the crate for zwei.toml [context]. zwei-web (v0.2) and zwei-cloud (v0.3) are
+# added when those crates exist.
+[crates.zwei-tui]
+dependencies = [
+    "zwei-core",
+    "zwei-code",
+    "zwei-coding-agent",
+    "serde",
+    "serde_json",
+    "toml",
+    "ratatui",
+]
+optional = []

@@ -9,7 +9,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 - Kerjakan per milestone sesuai bagian "Rilis dan milestone" di SPEC. Selesaikan acceptance criteria-nya sebelum lanjut. Jangan mulai v0.2 sebelum v0.1 dipakai di lingkungan nyata.
 - Jalur portofolio sedang aktif (ADR 0010, ADR 0011): kerjakan hanya M1–M6, M6W (versi web), lalu M7, dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
 - Setiap milestone: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test.
-- #![forbid(unsafe_code)] di semua crate.
+- #![forbid(unsafe_code)] di semua crate (dicek oleh `workspace_policy.rs`).
 - Tidak ada jaringan kecuali diminta user: tanpa telemetri, tanpa cek update (ADR 0007).
 - Tidak ada LLM di dalam Zweihander (ADR 0008).
 - Read-only terhadap semua Target; tidak pernah menulis ke server yang diaudit (ADR 0006).
@@ -26,7 +26,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 
 ## Host Scanner (zwei-host)
 - Read-only dan tanpa jaringan.
-- Dependency hanya zwei-core, zwei-coding-agent, serde, serde_json, toml. Crate baru harus disetujui.
+- Dependency hanya zwei-core, zwei-coding-agent, serde, serde_json, toml. Crate baru harus disetujui (dicek oleh `workspace_policy.rs` terhadap `policy/dependencies.toml`).
 - zwei menjalankan zwei-host lewat sudo hanya dari path tetap yang dimiliki root dan tidak writable group/other, termasuk semua direktori induknya. Tidak ada $PATH lookup dan tidak ada flag/env untuk melewatinya. Untuk development: sudo install -o root -m 0755 target/release/zwei-host /usr/local/bin/.
 - Baca file milik user lain sebagai root hanya lewat safe_read (lstat → open → fstat, bandingkan (dev, ino), cek owner).
 - Jangan ikuti symlink saat walk; tetap di device yang sama; batasi jumlah entri.
@@ -56,7 +56,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 - Pekerjaan dipecah menjadi Node (issue GitHub dengan fence, blocked_by, dan checks) dan dijalankan oleh control plane `aangwijaya/zweihander-ops` (lihat WORKFLOW.md di sana). Worker default-nya OpenCode. Node yang kritis (Tier 3) dikerjakan Claude Code. Coding Agent yang tidak menulis Node itu yang me-review dan memverifikasinya.
 - Gate meletakkan file di crates/*/tests/*.rs dan crates/*/tests/fixtures/ di atas commit base, lalu menjalankan checks Node. Test itu harus gagal di base dan lulus setelah perubahan.
 - Pesan commit dalam bahasa Inggris dan singkat:
-  - Baris judul maksimal sekitar 60 karakter, berisi apa yang berubah, dengan awalan milestone (mis. `M2.9: refuse symlinked or FIFO zwei.toml`).
+  - Baris judul maksimal sekitar 60 karakter (dicek CI: judul kosong atau lebih dari 72 karakter gagal), berisi apa yang berubah, dengan awalan milestone (mis. `M2.9: refuse symlinked or FIFO zwei.toml`).
   - Isi opsional, 0–2 baris yang menjelaskan alasannya.
   - Jangan tulis daftar test, file, atau hasil sabotase di commit; semuanya sudah terlihat di diff. Hasil verifikasi ditulis di komentar PR.
 - CHANGELOG.md: setiap Release (merge ke `main`) mendapat satu bagian di paling atas, berupa baris versi, baris tanggal (YYYY-MM-DD), lalu poin singkat satu baris per fitur atau fix. Perubahan yang belum dirilis dikumpulkan di bagian `## Unreleased`. Saat Release, judul itu diganti dengan versi, dan tanggal ditambahkan di bawahnya.

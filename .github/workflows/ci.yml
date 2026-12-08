@@ -24,3 +24,34 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+  # AGENTS.md: commit titles stay around 60 characters. 72 is the hard limit here.
+  commit-titles:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Same pinned checkout as above. Full history so <base>..<head> resolves.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check commit titles (non-empty, at most 72 characters)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          LC_ALL: C.UTF-8
+        run: |
+          set -euo pipefail
+          fail=0
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            subject=$(git log -1 --no-merges --format=%s "$sha")
+            if [ -z "${subject//[[:space:]]/}" ]; then
+              echo "::error::commit $sha has an empty title"
+              fail=1
+            elif [ "${#subject}" -gt 72 ]; then
+              echo "::error::commit $sha title is ${#subject} characters (max 72): $subject"
+              fail=1
+            fi
+          done
+          exit "$fail"
