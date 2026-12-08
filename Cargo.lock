@@ -435,3 +435,10 @@ dependencies = [
 [[package]]
 name = "zwei-tui"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+ "zwei-code",
+ "zwei-core",
+]

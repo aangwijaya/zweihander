@@ -1,0 +1,13 @@
+# Extra Rule for `--rules FILE` (M2.9). Secret-shaped values contain FAKE.
+
+[[rule]]
+id = "secrets.custom_token"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''\bztk_[A-Za-z0-9]{16}\b'''
+keywords = ["ztk_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded custom token", id = "Token khusus tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
