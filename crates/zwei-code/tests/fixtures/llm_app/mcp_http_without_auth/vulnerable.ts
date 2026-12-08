@@ -1,3 +1,3 @@
-import { createMcpHandler } from 'mcp-handler';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 
 export const handler = createMcpHandler((server) => {});

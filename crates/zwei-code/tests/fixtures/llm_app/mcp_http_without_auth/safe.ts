@@ -1,4 +1,4 @@
-import { createMcpHandler } from 'mcp-handler';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import { requireBearerAuth } from '@modelcontextprotocol/express';
 
 const guard = requireBearerAuth({ verifier });

@@ -139,7 +139,7 @@ fn mcp_http_without_auth_skips_auth_and_stdio() {
         let f = scan("mcp_http_without_auth", name);
         assert_eq!(count(&f, NOAUTH), 1, "{name}");
     }
-    for name in ["safe.py", "safe.ts", "stdio.py"] {
+    for name in ["safe.py", "safe_verifier_only.py", "safe.ts", "stdio.py"] {
         let f = scan("mcp_http_without_auth", name);
         assert_eq!(count(&f, NOAUTH), 0, "{name}");
     }
@@ -147,6 +147,8 @@ fn mcp_http_without_auth_skips_auth_and_stdio() {
 
 #[test]
 fn files_without_framework_keywords_trigger_nothing() {
-    let f = scan("no_framework", "plain.py");
-    assert!(f.is_empty(), "{f:?}");
+    for name in ["plain.py", "http_server.py"] {
+        let f = scan("no_framework", name);
+        assert!(f.is_empty(), "{name}: {f:?}");
+    }
 }
