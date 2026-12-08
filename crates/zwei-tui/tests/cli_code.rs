@@ -319,3 +319,109 @@ fn extra_rules_file_adds_a_rule() {
         "the custom Rule must come from --rules"
     );
 }
+
+#[test]
+fn context_public_changes_nothing() {
+    let dir = temp_dir("public");
+    copy_code_repo(&dir);
+    std::fs::write(
+        dir.join("zwei.toml"),
+        "[context]\nrepo_visibility = \"public\"\n",
+    )
+    .expect("write zwei.toml");
+
+    let report = scan_json(&["code", to_str(&dir), "--format", "json"]);
+    let aws = finding(&report, "secrets.aws_access_token");
+    assert_eq!(aws.exposure, Exposure::Internet);
+    assert!(aws.assumptions.iter().any(|a| a == "repo is public"));
+    assert_eq!(aws.confidence, Confidence::Medium);
+    assert!(report.applied_context.is_empty());
+}
+
+/// A Finding that is already `high` stays `high` under `private`:
+/// `confirmed` only comes from a Probe.
+#[test]
+fn context_private_never_raises_confidence_above_high() {
+    let dir = temp_dir("cap");
+    for entry in std::fs::read_dir(fixtures().join("extra_repo")).expect("read extra_repo") {
+        let entry = entry.expect("entry");
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).expect("copy");
+    }
+    std::fs::write(
+        dir.join("zwei.toml"),
+        "[context]\nrepo_visibility = \"private\"\n",
+    )
+    .expect("write zwei.toml");
+    let rules = fixtures().join("extra_rules.toml");
+
+    let report = scan_json(&[
+        "code",
+        to_str(&dir),
+        "--format",
+        "json",
+        "--rules",
+        to_str(&rules),
+    ]);
+    let custom = finding(&report, "secrets.custom_token");
+    assert!(!custom.assumptions.iter().any(|a| a == "repo is public"));
+    assert_eq!(custom.confidence, Confidence::High);
+    assert_eq!(
+        report.applied_context,
+        vec!["repo_visibility = private (zwei.toml)".to_string()]
+    );
+}
+
+/// `zwei.toml` comes from the untrusted repo: a symlink to a file outside the
+/// repo is refused (exit 3), never followed and applied.
+#[test]
+fn context_symlinked_zwei_toml_is_refused() {
+    let dir = temp_dir("symlink");
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).expect("mkdir repo");
+    copy_code_repo(&repo);
+    let outside = dir.join("outside.toml");
+    std::fs::write(&outside, "[context]\nrepo_visibility = \"private\"\n").expect("write");
+    std::os::unix::fs::symlink(&outside, repo.join("zwei.toml")).expect("symlink");
+
+    let out = run(&["code", to_str(&repo), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty(), "no report on a refused zwei.toml");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("symlink"),
+        "stderr says why: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A FIFO named `zwei.toml` is refused at once instead of blocking the scan.
+#[test]
+fn context_fifo_zwei_toml_does_not_hang() {
+    let dir = temp_dir("fifo");
+    copy_code_repo(&dir);
+    let fifo = dir.join("zwei.toml");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo failed");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zwei"))
+        .args(["code", to_str(&dir), "--format", "json"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn zwei");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("zwei hung on a FIFO zwei.toml");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(3));
+}

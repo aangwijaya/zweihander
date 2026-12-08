@@ -5,11 +5,21 @@
 //! confidence rises one level (never above `high`; `confirmed` only comes from
 //! a Probe). The correction is always recorded in `Report.applied_context`,
 //! because `zwei.toml` comes from the scanned repo, which is untrusted.
+//!
+//! For the same reason the file is read only through
+//! [`zwei_core::safe_read`]: a symlink, a FIFO or any other non-regular file,
+//! a file owned by someone else, or one over [`MAX_BYTES`] is refused.
 
 use std::fmt;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use zwei_core::safe_read::{ReadOpts, SafeReadError, safe_read};
 use zwei_core::{Confidence, Exposure, Report};
+
+/// Largest `zwei.toml` read; a `[context]` section needs a few lines.
+pub const MAX_BYTES: u64 = 64 * 1024;
 
 /// The Assumption every `secrets` Rule adds by default.
 pub const REPO_IS_PUBLIC: &str = "repo is public";
@@ -28,8 +38,10 @@ pub enum Context {
 /// Why `zwei.toml` could not be read or applied.
 #[derive(Debug)]
 pub enum ContextError {
-    /// The file exists but could not be read.
-    Read(std::io::Error),
+    /// The file exists but was refused or could not be read.
+    Read(SafeReadError),
+    /// The file is not UTF-8.
+    NotUtf8,
     /// The file is not valid TOML.
     Parse(toml::de::Error),
     /// `repo_visibility` has a value other than `public` or `private`.
@@ -39,7 +51,8 @@ pub enum ContextError {
 impl fmt::Display for ContextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ContextError::Read(e) => write!(f, "zwei.toml: {e}"),
+            ContextError::Read(e) => write!(f, "zwei.toml refused: {e}"),
+            ContextError::NotUtf8 => f.write_str("zwei.toml: not UTF-8"),
             ContextError::Parse(e) => write!(f, "zwei.toml: invalid TOML: {}", e.message()),
             ContextError::InvalidVisibility(v) => {
                 write!(f, "zwei.toml: invalid repo_visibility `{v}`")
@@ -54,11 +67,16 @@ impl std::error::Error for ContextError {}
 /// decision. A missing file is [`Context::None`]; any other section or key is
 /// ignored.
 pub fn load(root: &Path) -> Result<Context, ContextError> {
-    let text = match std::fs::read_to_string(root.join("zwei.toml")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Context::None),
+    let opts = ReadOpts {
+        owner: owner(root),
+        max_bytes: MAX_BYTES,
+    };
+    let bytes = match safe_read(&root.join("zwei.toml"), &opts) {
+        Ok(bytes) => bytes,
+        Err(SafeReadError::Io(ErrorKind::NotFound)) => return Ok(Context::None),
         Err(e) => return Err(ContextError::Read(e)),
     };
+    let text = String::from_utf8(bytes).map_err(|_| ContextError::NotUtf8)?;
 
     let table: toml::Table = text.parse().map_err(ContextError::Parse)?;
     let visibility = table
@@ -76,6 +94,16 @@ pub fn load(root: &Path) -> Result<Context, ContextError> {
             "(not a string)".to_string(),
         )),
     }
+}
+
+/// The uid `zwei.toml` must belong to (root always passes): the effective
+/// uid from `/proc/self/status`, else the owner of the repo root.
+fn owner(root: &Path) -> u32 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| zwei_code::euid_from_status(&status))
+        .or_else(|| std::fs::metadata(root).ok().map(|m| m.uid()))
+        .unwrap_or(0)
 }
 
 /// Applies `context` to every Finding and records the correction.
