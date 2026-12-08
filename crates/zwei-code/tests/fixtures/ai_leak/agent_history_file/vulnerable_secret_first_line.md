@@ -1,0 +1,1 @@
+export GITHUB_TOKEN=ghp_FAKEabcdefghijklmnopqrstuvwxyz0123 and more text after it
