@@ -60,6 +60,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
   - Isi opsional, 0–2 baris yang menjelaskan alasannya.
   - Jangan tulis daftar test, file, atau hasil sabotase di commit; semuanya sudah terlihat di diff. Hasil verifikasi ditulis di komentar PR.
 - CHANGELOG.md: setiap Release (merge ke `main`) mendapat satu bagian di paling atas, berupa baris versi, baris tanggal (YYYY-MM-DD), lalu poin singkat satu baris per fitur atau fix. Perubahan yang belum dirilis dikumpulkan di bagian `## Unreleased`. Saat Release, judul itu diganti dengan versi, dan tanggal ditambahkan di bawahnya.
+- Aturan untuk penulis issue: pattern yang ditulis di issue diuji dulu terhadap contoh berformat asli (termasuk baris kosong di awal, variasi huruf, dan nilai seperti URL) sebelum issue dibuat. Setiap filter Rule baru (`entropy`, `allow`, `not_pattern`, `keywords`) butuh fixture yang hanya dibuang oleh filter itu (dicek oleh `secrets_entropy.rs` dan `rule_filters.rs`). Setiap test di `checks` yang mungkin perlu diubah Node harus ada di fence; perubahan yang hanya bermakna setelah Node lain merge masuk ke Node itu, bukan gap terpisah.
 - Ubah hanya path di dalam fence. File ini, CLAUDE.md, docs/SPEC.md, docs/adr/, GLOSSARY.md, semua Cargo.toml, dan rules/coding-agents.toml adalah Tier 3: perubahannya menunggu user.
 
 ## Perintah

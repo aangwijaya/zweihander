@@ -1,0 +1,128 @@
+# One entry per filter (allow, not_pattern, keywords) per Rule.
+# See crates/zwei-code/tests/rule_filters.rs.
+
+[[case]]
+rule = "secrets.aws_access_token"
+filter = "allow"
+file = "aws_access_token_allow.ts"
+path = "src/config.ts"
+
+[[case]]
+rule = "secrets.generic_api_key"
+filter = "allow"
+file = "generic_api_key_allow.ts"
+path = "src/config.ts"
+
+[[case]]
+rule = "secrets.database_url_password"
+filter = "allow"
+file = "database_url_password_allow.env"
+path = ".env"
+
+[[case]]
+rule = "secrets.npmrc_auth_token"
+filter = "allow"
+file = "npmrc_auth_token_allow.npmrc"
+path = ".npmrc"
+
+[[case]]
+rule = "secrets.env_example_value"
+filter = "allow"
+file = "env_example_value_allow.env"
+path = ".env.example"
+
+[[case]]
+rule = "ai_leak.mcp_plaintext_token"
+filter = "allow"
+file = "mcp_plaintext_token_allow.json"
+path = ".mcp.json"
+
+[[case]]
+rule = "client_exposure.supabase_table_without_rls"
+filter = "not_pattern"
+file = "supabase_table_without_rls_not_pattern.sql"
+path = "supabase/migrations/001_init.sql"
+
+[[case]]
+rule = "config.dockerfile_no_user"
+filter = "not_pattern"
+file = "dockerfile_no_user_not_pattern.Dockerfile"
+path = "Dockerfile"
+
+[[case]]
+rule = "llm_app.claude_agent_bypass_permissions"
+filter = "not_pattern"
+file = "claude_agent_bypass_permissions_not_pattern.ts"
+path = "src/agent.ts"
+
+[[case]]
+rule = "llm_app.mcp_bind_all_interfaces"
+filter = "not_pattern"
+file = "mcp_bind_all_interfaces_not_pattern.py"
+path = "server.py"
+
+[[case]]
+rule = "llm_app.mcp_bind_all_interfaces"
+filter = "keywords"
+file = "mcp_bind_all_interfaces_keywords.py"
+path = "server.py"
+
+[[case]]
+rule = "llm_app.mcp_http_without_auth"
+filter = "not_pattern"
+file = "mcp_http_without_auth_not_pattern.py"
+path = "server.py"
+
+[[case]]
+rule = "llm_app.mcp_http_without_auth"
+filter = "keywords"
+file = "mcp_http_without_auth_keywords.py"
+path = "server.py"
+
+[[case]]
+rule = "llm_app.markdown_raw_html"
+filter = "not_pattern"
+file = "markdown_raw_html_not_pattern.tsx"
+path = "src/View.tsx"
+
+[[case]]
+rule = "llm_app.markdown_remote_images"
+filter = "not_pattern"
+file = "markdown_remote_images_not_pattern.tsx"
+path = "src/View.tsx"
+
+[[case]]
+rule = "llm_app.markdown_remote_images"
+filter = "keywords"
+file = "markdown_remote_images_keywords.tsx"
+path = "src/View.tsx"
+
+[[case]]
+rule = "llm_app.user_input_in_system_prompt"
+filter = "keywords"
+file = "user_input_in_system_prompt_keywords.py"
+path = "app.py"
+
+[[case]]
+rule = "llm_app.agent_without_turn_limit"
+filter = "not_pattern"
+file = "agent_without_turn_limit_not_pattern.py"
+path = "agent.py"
+
+[[case]]
+rule = "llm_app.agent_without_turn_limit"
+filter = "keywords"
+file = "agent_without_turn_limit_keywords.py"
+path = "agent.py"
+
+[[case]]
+rule = "llm_app.claude_query_without_max_turns"
+filter = "not_pattern"
+file = "claude_query_without_max_turns_not_pattern.ts"
+path = "src/run.ts"
+
+[[case]]
+rule = "llm_app.claude_query_without_max_turns"
+filter = "keywords"
+file = "claude_query_without_max_turns_keywords.ts"
+path = "src/run.ts"
