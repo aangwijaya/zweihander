@@ -9,3 +9,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+zwei-core = { path = "../zwei-core" }
+serde_json = { workspace = true }
+toml = { workspace = true }

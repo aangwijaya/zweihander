@@ -31,13 +31,7 @@ pub struct Text {
     pub id: String,
 }
 
-/// Report language (`--lang en|id`, default `en`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Lang {
-    #[default]
-    En,
-    Id,
-}
+pub use zwei_core::Lang;
 
 impl Text {
     /// The text in `lang`.

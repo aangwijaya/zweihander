@@ -422,6 +422,11 @@ dependencies = [
 [[package]]
 name = "zwei-coding-agent"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "toml",
+ "zwei-core",
+]
 
 [[package]]
 name = "zwei-core"
@@ -440,5 +445,6 @@ dependencies = [
  "serde_json",
  "toml",
  "zwei-code",
+ "zwei-coding-agent",
  "zwei-core",
 ]
