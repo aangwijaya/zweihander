@@ -216,7 +216,7 @@ source = "https://openai.github.io/openai-agents-python/agents/ (Agent(instructi
 
 # ---------------------------------------------------------------- Rule 6
 #
-# Unbounded agent loop. `max_turns`/`maxTurns`/`recursion_limit` are the
+# Unbounded Agentic App loop. `max_turns`/`maxTurns`/`recursion_limit` are the
 # documented knobs. Cost limits (`max_tokens`, timeouts) belong to the v0.2
 # Cost Rules. One Finding has one category, so Rule 6 stays `llm_app`.
 
@@ -230,9 +230,9 @@ files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
 pattern = '''\bmax_turns\s*=\s*None\b|\bmaxTurns\s*:\s*null\b|\bstopWhen\s*:\s*isLoopFinished\(\s*\)|["']?recursion_limit["']?\s*[=:]\s*(?:None|\d{4,})|\brecursionLimit\s*:\s*\d{4,}|\bisStepCount\(\s*\d{3,}\s*\)'''
 cwe = ["CWE-770"]
 owasp = ["LLM10:2025"]
-message = { en = "Agent turn limit is disabled or set very high", id = "Batas langkah agen dimatikan atau dibuat sangat besar" }
+message = { en = "Agentic App turn limit is disabled or set very high", id = "Batas langkah Agentic App dimatikan atau dibuat sangat besar" }
 remediation = { en = "Set a small turn limit (for example max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), plus a budget limit (max_budget_usd in the Claude Agent SDK) and a timeout.", id = "Pasang batas langkah yang kecil (mis. max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), ditambah batas anggaran (max_budget_usd di Claude Agent SDK) dan timeout." }
-description = { en = "Without a turn limit a looping or prompt-injected agent keeps calling the model and its tools, which exhausts money and compute.", id = "Tanpa batas langkah, agen yang berputar atau terkena prompt injection terus memanggil model dan tool-nya, sehingga menghabiskan uang dan komputasi." }
+description = { en = "Without a turn limit a looping or prompt-injected Agentic App keeps calling the model and its tools, which exhausts money and compute.", id = "Tanpa batas langkah, Agentic App yang berputar atau terkena prompt injection terus memanggil model dan tool-nya, sehingga menghabiskan uang dan komputasi." }
 source = "https://openai.github.io/openai-agents-python/running_agents/ (\"Pass `max_turns=None` to disable this turn limit\"); https://openai.github.io/openai-agents-js/guides/running-agents/ (maxTurns, null disables); https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling (isStepCount, isLoopFinished, default isStepCount(1)); https://docs.langchain.com/oss/python/langgraph/graph-api (recursion_limit)"
 
 [[rule]]
@@ -244,13 +244,13 @@ exposure = "content"
 files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
 keywords = ["claude_agent_sdk", "claude-agent-sdk", "langchain", "langgraph"]
 pattern = '''\bClaudeAgentOptions\s*\(|\bcreate_agent\s*\(|\bcreateAgent\s*\('''
-not_pattern = '''\bmax_turns\b|\bmaxTurns\b|\brecursion_limit\b|\brecursionLimit\b|ModelCallLimitMiddleware|modelCallLimitMiddleware'''
+not_pattern = '''\bmax_turns\b|\bmaxTurns\b|\brecursion_limit\b|\brecursionLimit\b|\bModelCallLimitMiddleware\s*\(|\bmodelCallLimitMiddleware\s*\('''
 assumption = "no turn limit is set elsewhere, for example at the call site"
 cwe = ["CWE-770"]
 owasp = ["LLM10:2025"]
-message = { en = "Agent is created without a turn limit nearby", id = "Agen dibuat tanpa batas langkah di dekatnya" }
+message = { en = "Agentic App is created without a turn limit nearby", id = "Agentic App dibuat tanpa batas langkah di dekatnya" }
 remediation = { en = "Set a small turn limit (for example max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), plus a budget limit (max_budget_usd in the Claude Agent SDK) and a timeout.", id = "Pasang batas langkah yang kecil (mis. max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), ditambah batas anggaran (max_budget_usd di Claude Agent SDK) dan timeout." }
-description = { en = "The Claude Agent SDK has no top-level session timeout and LangGraph defaults recursion_limit to 10,007, so an agent without its own limit can loop for a very long time. A limit set elsewhere is not seen: only 20 lines around the match are checked.", id = "Claude Agent SDK tidak punya timeout sesi tingkat atas dan LangGraph memakai recursion_limit bawaan 10.007, sehingga agen tanpa batas sendiri dapat berputar sangat lama. Batas yang dipasang di tempat lain tidak terlihat: hanya 20 baris di sekitar match yang dicek." }
+description = { en = "The Claude Agent SDK has no top-level session timeout and LangGraph defaults recursion_limit to 10,007, so an Agentic App without its own limit can loop for a very long time. A limit set elsewhere is not seen: only 20 lines around the match are checked.", id = "Claude Agent SDK tidak punya timeout sesi tingkat atas dan LangGraph memakai recursion_limit bawaan 10.007, sehingga Agentic App tanpa batas sendiri dapat berputar sangat lama. Batas yang dipasang di tempat lain tidak terlihat: hanya 20 baris di sekitar match yang dicek." }
 source = "https://code.claude.com/docs/en/agent-sdk/secure-deployment (\"No top-level session timeout\", limit sessions with maxTurns/max_turns); https://docs.langchain.com/oss/python/langgraph/graph-api (default recursion_limit 10,007 since 1.1.4)"
 
 # The `query({` alternative needs its own keyword (`claude-agent-sdk`), since

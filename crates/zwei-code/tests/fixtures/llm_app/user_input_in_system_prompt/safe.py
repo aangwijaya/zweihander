@@ -6,3 +6,4 @@ messages = [
     {"role": "system", "content": "You are a helpful assistant."},
     {"role": "user", "content": f"<input>{user_input}</input>"},
 ]
+prompt = ChatPromptTemplate.from_messages([("system", "You are helpful."), ("user", f"{q}")])

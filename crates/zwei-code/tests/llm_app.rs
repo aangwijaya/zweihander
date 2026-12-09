@@ -310,6 +310,8 @@ fn user_input_in_system_prompt_flags_interpolation_only() {
     let d = "user_input_in_system_prompt";
     assert_eq!(count(&scan(d, "vulnerable.py"), SYSIN), 4);
     assert_eq!(count(&scan(d, "vulnerable.ts"), SYSIN), 2);
+    assert_eq!(count(&scan(d, "vulnerable_more.py"), SYSIN), 4);
+    assert_eq!(count(&scan(d, "vulnerable_more.ts"), SYSIN), 3);
     for name in ["safe.py", "safe.ts", "no_framework.py"] {
         assert_eq!(count(&scan(d, name), SYSIN), 0, "{name}");
     }
@@ -330,7 +332,15 @@ fn agent_without_turn_limit_respects_nearby_limit_and_keywords() {
     let d = "agent_without_turn_limit";
     assert_eq!(count(&scan(d, "vulnerable.py"), NOLIM), 2);
     assert_eq!(count(&scan(d, "vulnerable.ts"), NOLIM), 1);
-    for name in ["safe.py", "safe.ts", "no_framework.py"] {
+    assert_eq!(count(&scan(d, "vulnerable_import_only.py"), NOLIM), 1);
+    for name in [
+        "safe_max_turns.py",
+        "safe_middleware.py",
+        "safe_recursion.py",
+        "safe.ts",
+        "safe_recursion.ts",
+        "no_framework.py",
+    ] {
         assert_eq!(count(&scan(d, name), NOLIM), 0, "{name}");
     }
 }
