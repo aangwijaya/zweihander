@@ -2,11 +2,12 @@
 
 use zwei_core::Finding;
 
+use crate::home::Home;
 use crate::profile::AgentProfile;
 use crate::ruledef::{Ctx, RuleDef};
 
 pub const RULES: &[RuleDef] = &[];
 
-pub fn check(_profiles: &[AgentProfile], _ctx: &Ctx<'_>) -> Vec<Finding> {
+pub fn check(_profiles: &[AgentProfile], _home: &Home, _ctx: &Ctx<'_>) -> Vec<Finding> {
     Vec::new()
 }

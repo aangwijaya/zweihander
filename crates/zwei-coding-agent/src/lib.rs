@@ -136,7 +136,7 @@ pub fn scan_home_with(
         profiles.push(profile);
     }
 
-    findings.extend(mcp::check(&profiles, &ctx));
+    findings.extend(mcp::check(&profiles, &home, &ctx));
     findings.extend(hooks::check(&profiles, &ctx));
     let (found, sensitive) = credentials::check(&home, &ctx, &installed);
     findings.extend(found);

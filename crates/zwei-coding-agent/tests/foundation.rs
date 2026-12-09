@@ -13,7 +13,7 @@ use zwei_coding_agent::ruledef::Ctx;
 use zwei_coding_agent::tools::{Tool, catalog};
 use zwei_coding_agent::{ScanOpts, all_rules, scan_home_with};
 use zwei_core::safe_read::SafeReadError;
-use zwei_core::{Lang, Report, ScanEvent, Status};
+use zwei_core::{Lang, Report, ScanEvent, Severity, Status};
 
 fn scan(home: &FakeHome, platform: &str, bin_dirs: &[&str]) -> (Report, Vec<ScanEvent>) {
     let opts = ScanOpts {
@@ -253,7 +253,34 @@ fn home_stat_reports_mode_and_kind() {
     assert!(!file.is_dir);
     assert_ne!(file.mode & 0o777, 0);
     assert!(home.stat(".nope").is_none());
-    assert!(home.stat("../x").is_none());
+}
+
+#[test]
+fn home_stat_stays_inside_home() {
+    let fake = FakeHome::new(&[("x", ""), (".claude/y", "")]);
+    let home = Home::new(fake.root(), fake.owner());
+    assert!(home.stat("x").is_some());
+    let name = fake.root().file_name().unwrap().to_str().unwrap();
+    // Every one of these exists on disk.
+    for path in [
+        &format!("../{name}/x"),
+        &format!("{}/x", fake.root().display()),
+        ".claude/../x",
+        "./x",
+        ".claude//y",
+    ] {
+        assert!(fake.root().join(path).exists(), "{path}");
+        assert!(home.stat(path).is_none(), "{path} must be refused");
+    }
+}
+
+#[test]
+fn home_reads_files_that_are_not_utf8() {
+    let fake = FakeHome::new(&[(".zsh_history", "")]);
+    std::fs::write(fake.root().join(".zsh_history"), b"one \x83\xb3\ntwo\n").unwrap();
+    let home = Home::new(fake.root(), fake.owner());
+    let text = home.read(".zsh_history").unwrap().unwrap();
+    assert!(text.starts_with("one ") && text.ends_with("\ntwo\n"));
 }
 
 // 3. JSONC
@@ -286,6 +313,7 @@ fn jsonc_keeps_a_comma_inside_strings_and_rejects_garbage() {
         serde_json::json!([1, 2])
     );
     assert!(jsonc::parse("{").is_err());
+    assert_eq!(jsonc::parse("\u{feff}{\"a\": 1}").unwrap()["a"], 1);
 }
 
 // 4. Platform
@@ -327,6 +355,28 @@ fn every_rule_has_cwe_and_distinct_text() {
             assert!(!en.is_empty() && !id.is_empty(), "{}", r.id);
             assert_ne!(en, id, "{}", r.id);
         }
+    }
+}
+
+#[test]
+fn rule_finding_uses_override_and_subject() {
+    let make = |user, severity, key| {
+        let lang = Lang::En;
+        inventory::INVENTORY
+            .finding(&Ctx { user, lang }, severity, key)
+            .fail()
+    };
+    let base = make(Some("alice"), None, "a");
+    assert_eq!(base.severity, Severity::Info);
+    let high = make(Some("alice"), Some(Severity::High), "a");
+    assert_eq!(high.severity, Severity::High);
+    assert_eq!(high.fingerprint, base.fingerprint);
+    for other in [
+        make(Some("alice"), None, "b"),
+        make(Some("bob"), None, "a"),
+        make(None, None, "a"),
+    ] {
+        assert_ne!(other.fingerprint, base.fingerprint);
     }
 }
 

@@ -81,7 +81,8 @@ impl Home {
     ///
     /// A path outside the allow-list is refused before anything is opened,
     /// with `Io(PermissionDenied)`. A symlink in the path, a wrong owner, or a
-    /// file over 4 MiB is an error from [`safe_read`].
+    /// file over 4 MiB is an error from [`safe_read`]. Bytes that are not UTF-8
+    /// become U+FFFD: zsh history files hold such bytes.
     pub fn read(&self, rel: &str) -> Result<Option<String>, SafeReadError> {
         if !self.is_readable(rel) {
             return Err(SafeReadError::Io(ErrorKind::PermissionDenied));
@@ -102,9 +103,7 @@ impl Home {
                 max_bytes: MAX_READ_BYTES,
             },
         )?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| SafeReadError::Io(ErrorKind::InvalidData))
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     /// List the files in a `config_dirs` directory whose name ends with
