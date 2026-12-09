@@ -1,0 +1,6 @@
+postgres://admin:q8Zx3FAKELm9@db.prod.internal:5432/app
+https://hooks.acme.internal/services/q8Zx3Lm9FAKEv2Kd7Rt5Wp1Y
+https://api.acme.internal/v1?token=q8Zx3Lm9FAKEv2
+https://u:q8Zx3FAKELm9@localhost.acme.dev/app
+q8Zx3Lm9FAKE,v2Kd7Rt5Wp1Y
+q8Zx3Lm9FAKE@v2Kd7Rt5Wp1Y

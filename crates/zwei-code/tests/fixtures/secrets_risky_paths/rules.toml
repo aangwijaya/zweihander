@@ -1,0 +1,38 @@
+# Test Rules for secrets_risky_paths.rs, passed via `ScanOpts::extra_rules`.
+# Every secret-shaped value in this directory contains FAKE.
+
+[[rule]]
+id = "secrets.risky_medium"
+category = "secrets"
+severity = "medium"
+confidence = "high"
+exposure = "repo"
+pattern = '''\brsk_[A-Za-z0-9]{24}\b'''
+keywords = ["rsk_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded medium token", id = "Token medium tertulis langsung" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+
+[[rule]]
+id = "secrets.risky_critical"
+category = "secrets"
+severity = "critical"
+confidence = "high"
+exposure = "repo"
+pattern = '''\brkc_[A-Za-z0-9]{24}\b'''
+keywords = ["rkc_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded critical token", id = "Token critical tertulis langsung" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+
+[[rule]]
+id = "ai_leak.risky_note"
+category = "ai_leak"
+severity = "medium"
+confidence = "high"
+exposure = "repo"
+pattern = '''\brnote_[a-z]{8}\b'''
+keywords = ["rnote_"]
+cwe = ["CWE-538"]
+message = { en = "Test note", id = "Catatan uji" }
+remediation = { en = "Remove the note.", id = "Hapus catatan." }

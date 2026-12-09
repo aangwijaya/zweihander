@@ -19,7 +19,7 @@ use zwei_core::fingerprint::shannon_entropy;
 const FIXED_LITERAL: &[&str] = &["secrets.aws_amazon_bedrock_api_key_short_lived"];
 
 /// Paths tried in order when scanning `low_entropy.txt`.
-const SCAN_PATHS: &[&str] = &["src/config.ts", ".env"];
+const SCAN_PATHS: &[&str] = &["src/config.ts", ".env", ".env.example"];
 
 fn fixture_path(rule_id: &str, file: &str) -> PathBuf {
     let dir = rule_id.trim_start_matches("secrets.").replace('_', "-");
