@@ -1,0 +1,87 @@
+# Rule LLM App for Area Code (category `llm_app`).
+#
+# Rule 1 (code or shell execution on the host without a sandbox) and Rule 5
+# (self-built MCP server over HTTP without auth, or bound to all interfaces).
+#
+# Same schema as rules/secrets.toml (see "Mesin Rule" in docs/SPEC.md).
+# Ids start with "llm_app.". `keywords` bind each Rule to its framework.
+#
+# Frameworks without Rule 1 here:
+# - LangChain: its code-execution tools (`PythonREPLTool`, `ShellTool`) no
+#   longer appear in its official documentation, so no Rule is written.
+# - Vercel AI SDK: has no built-in code-execution tool.
+#
+# Every Rule needs a vulnerable and a safe fixture under
+# tests/fixtures/llm_app/<id without prefix>/.
+
+# ---------------------------------------------------------------- Rule 1
+
+[[rule]]
+id = "llm_app.openai_agents_host_shell"
+category = "llm_app"
+severity = "high"
+confidence = "medium"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["shelltool", "computertool"]
+pattern = '''(?s)\bLocalShellTool\s*\(|\bShellTool\s*\([^)]{0,400}?(?:\bexecutor\s*=|["']type["']\s*:\s*["']local["'])|\bComputerTool\s*\(|\bshellTool\s*\(\s*\{[^}]{0,400}?(?:\bshell\s*:|\btype\s*:\s*['"]local['"])|\bcomputerTool\s*\('''
+cwe = ["CWE-94", "CWE-250"]
+owasp = ["LLM06:2025"]
+message = { en = "OpenAI Agents SDK tool runs model-chosen commands on the host", id = "Tool OpenAI Agents SDK menjalankan perintah pilihan model langsung di host" }
+remediation = { en = "Run the tool in a sandbox, not on the host: a Docker container with --cap-drop ALL --network none --read-only --user 1000:1000, E2B, gVisor (--runtime=runsc), or a Firecracker microVM. With OpenAI, use the hosted environment (environment={\"type\": \"container_auto\"}) or CodeInterpreterTool.", id = "Jalankan tool di dalam sandbox, bukan di host: kontainer Docker dengan --cap-drop ALL --network none --read-only --user 1000:1000, E2B, gVisor (--runtime=runsc), atau microVM Firecracker. Di OpenAI, pakai lingkungan hosted (environment={\"type\": \"container_auto\"}) atau CodeInterpreterTool." }
+description = { en = "A local shell or computer tool executes whatever the model emits, with the permissions of the app. A prompt injection becomes code execution on the host.", id = "Tool shell atau komputer lokal menjalankan apa pun yang dikeluarkan model, dengan hak akses aplikasi. Prompt injection berubah menjadi eksekusi kode di host." }
+source = "https://openai.github.io/openai-agents-python/tools/ (ComputerTool and ApplyPatchTool always run in your environment, while ShellTool can run locally or in a hosted container; local mode uses `executor` and environment={\"type\": \"local\"}; LocalShellTool is the legacy integration); https://openai.github.io/openai-agents-js/guides/tools/ (shellTool with `shell`, computerTool)"
+
+[[rule]]
+id = "llm_app.claude_agent_bypass_permissions"
+category = "llm_app"
+severity = "high"
+confidence = "medium"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["bypasspermissions", "allowdangerouslyskippermissions"]
+pattern = '''permission_mode\s*=\s*["']bypassPermissions["']|permissionMode\s*:\s*['"]bypassPermissions['"]|allowDangerouslySkipPermissions\s*:\s*true'''
+not_pattern = '''\bsandbox\s*[=:]'''
+cwe = ["CWE-94", "CWE-250"]
+owasp = ["LLM06:2025"]
+message = { en = "Claude Agent SDK skips all permission checks without a sandbox", id = "Claude Agent SDK melewati semua pemeriksaan izin tanpa sandbox" }
+remediation = { en = "Do not bypass permissions on the host. Set the `sandbox` option, or isolate the process: @anthropic-ai/sandbox-runtime, a Docker container with --cap-drop ALL --network none --read-only --user 1000:1000, E2B, gVisor (--runtime=runsc), or a Firecracker microVM.", id = "Jangan lewati izin di host. Isi opsi `sandbox`, atau isolasi prosesnya: @anthropic-ai/sandbox-runtime, kontainer Docker dengan --cap-drop ALL --network none --read-only --user 1000:1000, E2B, gVisor (--runtime=runsc), atau microVM Firecracker." }
+description = { en = "bypassPermissions lets the agent run any tool, including Bash and file writes, without asking. Nothing limits what a prompt injection can do on the host.", id = "bypassPermissions membiarkan agen memakai tool apa pun, termasuk Bash dan tulis file, tanpa bertanya. Tidak ada yang membatasi dampak prompt injection di host." }
+source = "https://code.claude.com/docs/en/agent-sdk/python (permission_mode, sandbox); https://code.claude.com/docs/en/agent-sdk/typescript (permissionMode, allowDangerouslySkipPermissions, sandbox); https://code.claude.com/docs/en/agent-sdk/secure-deployment (sandbox runtime, Docker, gVisor, Firecracker)"
+
+# ---------------------------------------------------------------- Rule 5
+
+[[rule]]
+id = "llm_app.mcp_bind_all_interfaces"
+category = "llm_app"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["mcp"]
+pattern = '''(?s)\.run\([^)]{0,200}?\bhost\s*=\s*["']0\.0\.0\.0["']|createMcpExpressApp\(\s*\{[^}]{0,300}?\bhost\s*:\s*['"]0\.0\.0\.0['"]'''
+not_pattern = '''allowedHosts'''
+cwe = ["CWE-1327"]
+owasp = ["A05:2021"]
+message = { en = "MCP server listens on all network interfaces", id = "Server MCP mendengarkan di semua interface jaringan" }
+remediation = { en = "Bind to 127.0.0.1 (the default). If it must be reachable, name the hosts you serve with allowedHosts and put authentication in front of it.", id = "Bind ke 127.0.0.1 (default). Jika harus dapat dijangkau, sebut host yang dilayani lewat allowedHosts dan pasang autentikasi di depannya." }
+description = { en = "Binding to 0.0.0.0 exposes the MCP tools to every machine that can reach the host, and drops the localhost protection against DNS rebinding.", id = "Bind ke 0.0.0.0 membuka tool MCP ke semua mesin yang bisa menjangkau host, dan menghilangkan perlindungan localhost terhadap DNS rebinding." }
+source = "https://py.sdk.modelcontextprotocol.io/run/ (mcp.run(transport=\"streamable-http\", port=...), default host 127.0.0.1); https://ts.sdk.modelcontextprotocol.io/v2/serving/express.html (\"Binding to all interfaces drops that default - name the hosts you serve instead\", createMcpExpressApp({ host: '0.0.0.0', allowedHosts: [...] }))"
+
+[[rule]]
+id = "llm_app.mcp_http_without_auth"
+category = "llm_app"
+severity = "high"
+confidence = "low"
+exposure = "internet"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["mcp"]
+pattern = '''\.run\(\s*transport\s*=\s*["'](?:streamable-http|sse)["']|\bcreateMcpHandler\s*\('''
+not_pattern = '''\btoken_verifier\s*=|\bauth\s*=\s*AuthSettings|requireBearerAuth|bearerAuth'''
+assumption = "server is reachable beyond localhost"
+cwe = ["CWE-306"]
+owasp = ["A07:2021"]
+message = { en = "MCP server over HTTP has no authentication", id = "Server MCP lewat HTTP tidak punya autentikasi" }
+remediation = { en = "Verify bearer tokens: token_verifier and auth=AuthSettings(...) in Python, requireBearerAuth({ verifier }) in TypeScript. Authentication may also sit in a reverse proxy; confirm it does.", id = "Verifikasi bearer token: token_verifier dan auth=AuthSettings(...) di Python, requireBearerAuth({ verifier }) di TypeScript. Autentikasi juga bisa ada di reverse proxy; pastikan memang ada." }
+description = { en = "Anyone who can reach the HTTP endpoint can call every tool the MCP server exposes.", id = "Siapa pun yang bisa menjangkau endpoint HTTP dapat memanggil semua tool yang dibuka server MCP." }
+source = "https://py.sdk.modelcontextprotocol.io/run/authorization/ (MCPServer(..., token_verifier=..., auth=AuthSettings(...))); https://ts.sdk.modelcontextprotocol.io/v2/serving/express.html (requireBearerAuth({ verifier }), createMcpHandler from @modelcontextprotocol/server; bearerAuth in the v2 API index at https://ts.sdk.modelcontextprotocol.io/v2/); Python v1 FastMCP uses the same run(transport=...) (https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)"
