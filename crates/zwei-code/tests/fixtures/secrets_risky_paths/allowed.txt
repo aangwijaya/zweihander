@@ -1,0 +1,12 @@
+A=${DATABASE_PRIMARY_TOKEN_EXAMPLE}
+B=$DATABASE_PRIMARY_TOKEN_EXAMPLE
+C=<production-token-EXAMPLE>
+D=xxxxq8Zx3Lm9FAKEv2Kd7
+E=XXXXq8Zx3Lm9FAKEv2Kd7
+F=your-production-FAKE.key_9x2z
+G=postgres://user:password@localhost:5432/mydb
+H=http://127.0.0.1:8080/cb?token=FAKEq8Zx3
+I=https://example.com/cb?token=FAKEq8Zx3
+J=https://api.github.com/v1/EXAMPLE
+K=noreply.EXAMPLE@mail.acme.dev
+L=combined,verbose,timestamps

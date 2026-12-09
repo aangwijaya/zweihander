@@ -24,3 +24,15 @@ keywords = ["rkc_"]
 cwe = ["CWE-798"]
 message = { en = "Hardcoded critical token", id = "Token critical tertulis langsung" }
 remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+
+[[rule]]
+id = "ai_leak.risky_note"
+category = "ai_leak"
+severity = "medium"
+confidence = "high"
+exposure = "repo"
+pattern = '''\brnote_[a-z]{8}\b'''
+keywords = ["rnote_"]
+cwe = ["CWE-538"]
+message = { en = "Test note", id = "Catatan uji" }
+remediation = { en = "Remove the note.", id = "Hapus catatan." }
