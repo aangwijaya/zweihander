@@ -152,3 +152,89 @@ fn files_without_framework_keywords_trigger_nothing() {
         assert!(f.is_empty(), "{name}: {f:?}");
     }
 }
+
+// ---------------------------------------------------------------- M3.7
+
+const EXEC: &str = "llm_app.output_to_code_exec";
+const SQL: &str = "llm_app.output_to_sql";
+const PATH: &str = "llm_app.output_to_path";
+const HTML: &str = "llm_app.output_rendered_as_html";
+const RAW: &str = "llm_app.markdown_raw_html";
+const IMG: &str = "llm_app.markdown_remote_images";
+
+#[test]
+fn m37_rules_are_embedded_with_metadata() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for (id, sev, conf) in [
+        (EXEC, Severity::High, Confidence::Low),
+        (SQL, Severity::High, Confidence::Low),
+        (PATH, Severity::High, Confidence::Low),
+        (HTML, Severity::High, Confidence::Low),
+        (RAW, Severity::High, Confidence::Medium),
+        (IMG, Severity::Medium, Confidence::Low),
+    ] {
+        let r = rules
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"));
+        assert_eq!(r.category, Category::LlmApp, "{id}");
+        assert_eq!(r.severity, sev, "{id}");
+        assert_eq!(r.confidence, conf, "{id}");
+        assert_eq!(r.exposure, Exposure::Content, "{id}");
+        assert!(!r.cwe.is_empty(), "{id}");
+        assert!(r.owasp.iter().any(|o| o == "LLM05:2025"), "{id}");
+        assert!(!r.message.en.is_empty() && !r.message.id.is_empty(), "{id}");
+        assert!(!r.remediation.en.is_empty() && !r.remediation.id.is_empty());
+        assert!(r.source.is_some(), "{id}");
+    }
+}
+
+#[test]
+fn output_to_code_exec_needs_sink_and_marker() {
+    assert_eq!(
+        count(&scan("output_to_code_exec", "vulnerable.py"), EXEC),
+        3
+    );
+    assert_eq!(
+        count(&scan("output_to_code_exec", "vulnerable.ts"), EXEC),
+        1
+    );
+    assert!(scan("output_to_code_exec", "safe.py").is_empty());
+}
+
+#[test]
+fn output_to_sql_flags_marked_output_only() {
+    assert_eq!(count(&scan("output_to_sql", "vulnerable.py"), SQL), 1);
+    assert_eq!(count(&scan("output_to_sql", "vulnerable.ts"), SQL), 1);
+    assert_eq!(count(&scan("output_to_sql", "safe.py"), SQL), 0);
+}
+
+#[test]
+fn output_to_path_flags_marked_output_only() {
+    assert_eq!(count(&scan("output_to_path", "vulnerable.py"), PATH), 1);
+    assert_eq!(count(&scan("output_to_path", "vulnerable.ts"), PATH), 1);
+    assert_eq!(count(&scan("output_to_path", "safe.py"), PATH), 0);
+}
+
+#[test]
+fn output_rendered_as_html_flags_raw_sinks_not_text() {
+    for name in ["vulnerable.tsx", "vulnerable.vue"] {
+        let f = scan("output_rendered_as_html", name);
+        assert_eq!(count(&f, HTML), 1, "{name}");
+    }
+    assert_eq!(count(&scan("output_rendered_as_html", "safe.tsx"), HTML), 0);
+}
+
+#[test]
+fn markdown_raw_html_is_silenced_by_sanitize() {
+    assert_eq!(count(&scan("markdown_raw_html", "vulnerable.tsx"), RAW), 2);
+    assert_eq!(count(&scan("markdown_raw_html", "safe.tsx"), RAW), 0);
+}
+
+#[test]
+fn markdown_remote_images_respects_filters_and_extension() {
+    let f = scan("markdown_remote_images", "vulnerable.tsx");
+    assert_eq!(count(&f, IMG), 1);
+    assert_eq!(count(&scan("markdown_remote_images", "safe.tsx"), IMG), 0);
+    assert_eq!(count(&scan("markdown_remote_images", "not_tsx.js"), IMG), 0);
+}

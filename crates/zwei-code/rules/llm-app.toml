@@ -85,3 +85,108 @@ message = { en = "MCP server over HTTP has no authentication", id = "Server MCP 
 remediation = { en = "Verify bearer tokens: token_verifier and auth=AuthSettings(...) in Python, requireBearerAuth({ verifier }) in TypeScript. Authentication may also sit in a reverse proxy; confirm it does.", id = "Verifikasi bearer token: token_verifier dan auth=AuthSettings(...) di Python, requireBearerAuth({ verifier }) di TypeScript. Autentikasi juga bisa ada di reverse proxy; pastikan memang ada." }
 description = { en = "Anyone who can reach the HTTP endpoint can call every tool the MCP server exposes.", id = "Siapa pun yang bisa menjangkau endpoint HTTP dapat memanggil semua tool yang dibuka server MCP." }
 source = "https://py.sdk.modelcontextprotocol.io/run/authorization/ (MCPServer(..., token_verifier=..., auth=AuthSettings(...))); https://ts.sdk.modelcontextprotocol.io/v2/serving/express.html (requireBearerAuth({ verifier }), createMcpHandler from @modelcontextprotocol/server; bearerAuth in the v2 API index at https://ts.sdk.modelcontextprotocol.io/v2/); Python v1 FastMCP uses the same run(transport=...) (https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)"
+
+# ---------------------------------------------------------------- Rule 2
+#
+# Model output into a dangerous sink. No data-flow analysis: output is
+# recognised only from two markers on the same line, a verified accessor
+# (.final_output, .finalOutput, .output_text, message.result) or a variable
+# name that clearly comes from a model (llm_output, generated_code, aiResponse,
+# agentSql). Hence confidence `low`. `text` of generateText is too generic to
+# be used alone.
+
+[[rule]]
+id = "llm_app.output_to_code_exec"
+category = "llm_app"
+severity = "high"
+confidence = "low"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+pattern = '''(?:\b(?:eval|exec)\(|\bnew Function\(|\bos\.(?:system|popen)\(|\bsubprocess\.(?:run|call|Popen|check_output|check_call)\(|\b(?:execSync|exec|spawn|spawnSync|execFile)\()[^\n]{0,160}?(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)'''
+cwe = ["CWE-94", "CWE-78"]
+owasp = ["LLM05:2025"]
+message = { en = "Model output is passed to a code or command execution call", id = "Output model dilewatkan ke pemanggilan eksekusi kode atau perintah" }
+remediation = { en = "Never execute model output. Use a command allowlist, parameterised queries, and paths normalised then checked against an allowed directory. Run code in a sandbox (see llm_app.openai_agents_host_shell).", id = "Jangan pernah mengeksekusi output model. Pakai allowlist perintah, query berparameter, dan path yang dinormalisasi lalu dicek terhadap direktori yang diizinkan. Jalankan kode di sandbox (lihat llm_app.openai_agents_host_shell)." }
+description = { en = "A prompt injection controls what the model emits, so it controls what runs. Output is recognised from two markers on the same line, with no data-flow analysis: verified accessors (.final_output, .finalOutput, .output_text, message.result) or variable names that clearly come from a model.", id = "Prompt injection menentukan keluaran model, sehingga menentukan apa yang dijalankan. Output dikenali dari dua penanda di baris yang sama, tanpa analisis alur data: akses terverifikasi (.final_output, .finalOutput, .output_text, message.result) atau nama variabel yang jelas berasal dari model." }
+source = "https://openai.github.io/openai-agents-python/results/ (final_output); https://openai.github.io/openai-agents-js/guides/results/ (finalOutput); openai-python and openai-node README (output_text); https://code.claude.com/docs/en/agent-sdk/python (ResultMessage.result)"
+
+[[rule]]
+id = "llm_app.output_to_sql"
+category = "llm_app"
+severity = "high"
+confidence = "low"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+pattern = '''(?:\.(?:execute|executemany|query|raw|\$queryRawUnsafe|\$executeRawUnsafe)\()[^\n]{0,160}?(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)'''
+cwe = ["CWE-89"]
+owasp = ["LLM05:2025"]
+message = { en = "Model output is passed to a SQL call", id = "Output model dilewatkan ke pemanggilan SQL" }
+remediation = { en = "Never execute model output. Use a command allowlist, parameterised queries, and paths normalised then checked against an allowed directory. Run code in a sandbox (see llm_app.openai_agents_host_shell).", id = "Jangan pernah mengeksekusi output model. Pakai allowlist perintah, query berparameter, dan path yang dinormalisasi lalu dicek terhadap direktori yang diizinkan. Jalankan kode di sandbox (lihat llm_app.openai_agents_host_shell)." }
+description = { en = "A prompt injection controls the SQL text that reaches the database. Output is recognised from two markers on the same line, with no data-flow analysis: verified accessors or variable names that clearly come from a model.", id = "Prompt injection menentukan teks SQL yang sampai ke database. Output dikenali dari dua penanda di baris yang sama, tanpa analisis alur data: akses terverifikasi atau nama variabel yang jelas berasal dari model." }
+source = "https://openai.github.io/openai-agents-python/results/ (final_output); https://openai.github.io/openai-agents-js/guides/results/ (finalOutput); openai-python and openai-node README (output_text); https://code.claude.com/docs/en/agent-sdk/python (ResultMessage.result)"
+
+[[rule]]
+id = "llm_app.output_to_path"
+category = "llm_app"
+severity = "high"
+confidence = "low"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+pattern = '''(?:\bopen\(|\bPath\(|\bfs\.(?:readFile|writeFile|readFileSync|writeFileSync|createReadStream|createWriteStream|unlink|rm)\w*\()[^\n]{0,160}?(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)'''
+cwe = ["CWE-22"]
+owasp = ["LLM05:2025"]
+message = { en = "Model output is used as a file path", id = "Output model dipakai sebagai path file" }
+remediation = { en = "Never execute model output. Use a command allowlist, parameterised queries, and paths normalised then checked against an allowed directory. Run code in a sandbox (see llm_app.openai_agents_host_shell).", id = "Jangan pernah mengeksekusi output model. Pakai allowlist perintah, query berparameter, dan path yang dinormalisasi lalu dicek terhadap direktori yang diizinkan. Jalankan kode di sandbox (lihat llm_app.openai_agents_host_shell)." }
+description = { en = "A prompt injection controls which file is read, written, or deleted. Output is recognised from two markers on the same line, with no data-flow analysis: verified accessors or variable names that clearly come from a model.", id = "Prompt injection menentukan file mana yang dibaca, ditulis, atau dihapus. Output dikenali dari dua penanda di baris yang sama, tanpa analisis alur data: akses terverifikasi atau nama variabel yang jelas berasal dari model." }
+source = "https://openai.github.io/openai-agents-python/results/ (final_output); https://openai.github.io/openai-agents-js/guides/results/ (finalOutput); openai-python and openai-node README (output_text); https://code.claude.com/docs/en/agent-sdk/python (ResultMessage.result)"
+
+# ---------------------------------------------------------------- Rule 4
+
+[[rule]]
+id = "llm_app.output_rendered_as_html"
+category = "llm_app"
+severity = "high"
+confidence = "low"
+exposure = "content"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.vue", "*.svelte", "*.html"]
+pattern = '''dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:[^}\n]*(?:(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)|\bmessage\b|\bpart\.text\b|\.content\b)|\bv-html\s*=\s*"[^"]*(?:(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)|\bmessage\b|\.content\b)|\{@html\s+[^}]*(?:(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)|\bmessage\b|\.content\b)|\.innerHTML\s*=[^;\n]*(?:(?:\.final_output\b|\.finalOutput\b|\.output_text\b|\bmessage\.result\b|(?i:\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)_(?:output|result|response|reply|answer|text|code|sql|query|command|cmd|content|html|markdown)\b)|\b(?:llm|gpt|model|agent|completion|assistant|generated|ai)(?:Output|Result|Response|Reply|Answer|Text|Code|Sql|Query|Command|Cmd|Content|Html|Markdown)\b)|\bmessage\b|\.content\b)'''
+cwe = ["CWE-79"]
+owasp = ["LLM05:2025"]
+message = { en = "Model output is rendered as raw HTML", id = "Output model dirender sebagai HTML mentah" }
+remediation = { en = "Render model output as text (for example part.text as a React text child) or as markdown through a sanitiser such as rehype-sanitize. Never insert it with dangerouslySetInnerHTML, v-html, @html or innerHTML.", id = "Render output model sebagai teks (mis. part.text sebagai child teks React) atau sebagai markdown lewat sanitiser seperti rehype-sanitize. Jangan sisipkan dengan dangerouslySetInnerHTML, v-html, @html, atau innerHTML." }
+description = { en = "Model output can carry HTML or script from a prompt injection. Inserted as raw HTML it becomes XSS in the user's browser. Recognised by message-like names or model-output markers on the same line, with no data-flow analysis.", id = "Output model dapat membawa HTML atau skrip dari prompt injection. Disisipkan sebagai HTML mentah, ia menjadi XSS di browser pengguna. Dikenali dari nama mirip message atau penanda output model di baris yang sama, tanpa analisis alur data." }
+source = "https://ai-sdk.dev/docs/ai-sdk-ui/chatbot (message.parts, part.type === 'text' renders part.text); https://openai.github.io/openai-agents-python/results/ (final_output); https://openai.github.io/openai-agents-js/guides/results/ (finalOutput); openai-python and openai-node README (output_text); https://code.claude.com/docs/en/agent-sdk/python (ResultMessage.result)"
+
+[[rule]]
+id = "llm_app.markdown_raw_html"
+category = "llm_app"
+severity = "high"
+confidence = "medium"
+exposure = "content"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["rehype-raw", "rehyperaw", "urltransform"]
+pattern = '''rehypePlugins\s*=\s*\{\s*\[[^\]]*\brehypeRaw\b|urlTransform\s*=\s*\{\s*\(?\s*(\w+)\s*\)?\s*=>\s*\w+\s*\}'''
+not_pattern = '''rehypeSanitize|rehype-sanitize'''
+cwe = ["CWE-79"]
+owasp = ["LLM05:2025"]
+message = { en = "Markdown renders raw HTML or unsafe URLs without a sanitiser", id = "Markdown merender HTML mentah atau URL tidak aman tanpa sanitiser" }
+remediation = { en = "Remove rehype-raw, or add rehype-sanitize after it. Do not replace urlTransform with a function that returns the URL unchanged.", id = "Hapus rehype-raw, atau tambahkan rehype-sanitize setelahnya. Jangan ganti urlTransform dengan fungsi yang mengembalikan URL apa adanya." }
+description = { en = "rehype-raw is only for a trusted environment (you trust the markdown); markdown from a model is not trusted. An insecure urlTransform opens XSS vectors.", id = "rehype-raw hanya untuk lingkungan tepercaya (markdown dipercaya); markdown dari model tidak tepercaya. urlTransform yang tidak aman membuka vektor XSS." }
+source = "https://github.com/remarkjs/react-markdown (rehype-raw only for a trusted environment (you trust the markdown); overwriting urlTransform to something insecure will open you up to XSS vectors; recommends rehype-sanitize)"
+
+[[rule]]
+id = "llm_app.markdown_remote_images"
+category = "llm_app"
+severity = "medium"
+confidence = "low"
+exposure = "content"
+files = ["*.tsx", "*.jsx"]
+keywords = ["react-markdown"]
+pattern = '''<(?:ReactMarkdown|Markdown)\b'''
+not_pattern = '''disallowedElements|allowedElements|allowElement|urlTransform|\bimg\s*:'''
+cwe = ["CWE-200"]
+owasp = ["LLM05:2025"]
+message = { en = "Markdown from a model can load remote images", id = "Markdown dari model dapat memuat gambar remote" }
+remediation = { en = "Use disallowedElements with ['img'], or a components img override that only loads images from your own domain.", id = "Pakai disallowedElements dengan ['img'], atau override img lewat components yang hanya memuat gambar dari domain sendiri." }
+description = { en = "A remote image in model markdown can carry data out through the image URL when the browser fetches it.", id = "Gambar remote di markdown model dapat membawa data keluar lewat URL gambar saat browser mengambilnya." }
+source = "https://github.com/remarkjs/react-markdown (disallowedElements, components, urlTransform)"
