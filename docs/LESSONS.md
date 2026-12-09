@@ -23,6 +23,14 @@ Aturan:
 
 ## Entri
 
+### 2026-12-09 — #47 `checks` menjalankan test yang filenya di luar fence
+- **Konteks:** #47 menambah Rule `secrets.env_example_value`. Bagian `checks` di issue menjalankan `secrets_entropy`.
+- **Masalah:** `secrets_entropy.rs` hanya memindai `src/config.ts` dan `.env`, jadi Rule baru gagal di test itu. File test-nya di luar fence, sehingga Worker berhenti dan membuat gap #66.
+- **Penyebab:** lead agent memasukkan test ke `checks` tanpa memasukkan file-nya ke fence. Gap terpisah juga tidak bisa lolos Gate, karena di `dev` test itu sudah lulus tanpa perubahan (pola yang sama dengan #60).
+- **Pelajaran:** setiap test di `checks` yang mungkin perlu diubah oleh Node harus ada di fence. Perubahan yang hanya bermakna setelah Node lain merge diperlakukan sebagai bagian dari Node itu (lebarkan fence), bukan sebagai gap terpisah.
+- **Tindak lanjut:** fence #47 dilebarkan dan #66 ditutup. Cek otomatis "file test di `checks` ada di fence" belum dibuat.
+- **Terulang?:** pola gap-yang-gagal-di-base sama dengan #60 (2×). Kesalahan issue oleh lead agent sudah 4× (#47 `allow`, #48, #51, #47 fence). Baris `AGENTS.md` di #61 baru mencakup pengujian pattern, belum aturan fence ini.
+
 ### 2026-12-09 — #46 Re-arm memakai branch lama, lalu membuat gap duplikat
 - **Konteks:** #46 di-re-arm setelah gap #55 (`scan.rs`) di-merge lewat PR #57.
 - **Masalah:** Worker menemui error test yang sudah diperbaiki, lalu membuat gap #59 yang isinya sama dengan #55.
