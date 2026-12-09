@@ -20,6 +20,14 @@ pub mod score;
 
 pub use exposure::Exposure;
 
+/// Report language (`--lang en|id`, default `en`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Lang {
+    #[default]
+    En,
+    Id,
+}
+
 /// Severity of a Finding. Ordered `Info < Low < Medium < High < Critical`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
