@@ -270,3 +270,76 @@ fn markdown_remote_images_respects_filters_and_extension() {
     assert_eq!(count(&scan("markdown_remote_images", "safe.tsx"), IMG), 0);
     assert_eq!(count(&scan("markdown_remote_images", "not_tsx.js"), IMG), 0);
 }
+
+// ------------------------------------------------------------ M3.8
+
+const SYSIN: &str = "llm_app.user_input_in_system_prompt";
+const LIMOFF: &str = "llm_app.agent_turn_limit_disabled";
+const NOLIM: &str = "llm_app.agent_without_turn_limit";
+const CQUERY: &str = "llm_app.claude_query_without_max_turns";
+
+#[test]
+fn m38_rules_are_embedded_with_metadata() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for (id, conf, cwe, owasp) in [
+        (SYSIN, Confidence::Low, "CWE-1427", "LLM01:2025"),
+        (LIMOFF, Confidence::High, "CWE-770", "LLM10:2025"),
+        (NOLIM, Confidence::Low, "CWE-770", "LLM10:2025"),
+        (CQUERY, Confidence::Low, "CWE-770", "LLM10:2025"),
+    ] {
+        let r = rules
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"));
+        assert_eq!(r.category, Category::LlmApp, "{id}");
+        assert_eq!(r.severity, Severity::Medium, "{id}");
+        assert_eq!(r.confidence, conf, "{id}");
+        assert_eq!(r.exposure, Exposure::Content, "{id}");
+        assert!(r.cwe.iter().any(|c| c == cwe), "{id}");
+        assert!(r.owasp.iter().any(|c| c == owasp), "{id}");
+        assert!(
+            !r.message.id.is_empty() && !r.remediation.id.is_empty(),
+            "{id}"
+        );
+        assert!(r.source.is_some(), "{id}");
+    }
+}
+
+#[test]
+fn user_input_in_system_prompt_flags_interpolation_only() {
+    let d = "user_input_in_system_prompt";
+    assert_eq!(count(&scan(d, "vulnerable.py"), SYSIN), 4);
+    assert_eq!(count(&scan(d, "vulnerable.ts"), SYSIN), 2);
+    for name in ["safe.py", "safe.ts", "no_framework.py"] {
+        assert_eq!(count(&scan(d, name), SYSIN), 0, "{name}");
+    }
+}
+
+#[test]
+fn agent_turn_limit_disabled_flags_off_and_huge_limits() {
+    let d = "agent_turn_limit_disabled";
+    assert_eq!(count(&scan(d, "vulnerable.py"), LIMOFF), 2);
+    assert_eq!(count(&scan(d, "vulnerable.ts"), LIMOFF), 4);
+    for name in ["safe.py", "safe.ts"] {
+        assert_eq!(count(&scan(d, name), LIMOFF), 0, "{name}");
+    }
+}
+
+#[test]
+fn agent_without_turn_limit_respects_nearby_limit_and_keywords() {
+    let d = "agent_without_turn_limit";
+    assert_eq!(count(&scan(d, "vulnerable.py"), NOLIM), 2);
+    assert_eq!(count(&scan(d, "vulnerable.ts"), NOLIM), 1);
+    for name in ["safe.py", "safe.ts", "no_framework.py"] {
+        assert_eq!(count(&scan(d, name), NOLIM), 0, "{name}");
+    }
+}
+
+#[test]
+fn claude_query_without_max_turns_respects_limit_and_keyword() {
+    let d = "claude_query_without_max_turns";
+    assert_eq!(count(&scan(d, "vulnerable.ts"), CQUERY), 1);
+    for name in ["safe.ts", "no_framework.ts"] {
+        assert_eq!(count(&scan(d, name), CQUERY), 0, "{name}");
+    }
+}

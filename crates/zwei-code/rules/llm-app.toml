@@ -190,3 +190,87 @@ message = { en = "Markdown from a model can load remote images", id = "Markdown 
 remediation = { en = "Use disallowedElements with ['img'], or a components img override that only loads images from your own domain.", id = "Pakai disallowedElements dengan ['img'], atau override img lewat components yang hanya memuat gambar dari domain sendiri." }
 description = { en = "A remote image in model markdown can carry data out through the image URL when the browser fetches it.", id = "Gambar remote di markdown model dapat membawa data keluar lewat URL gambar saat browser mengambilnya." }
 source = "https://github.com/remarkjs/react-markdown (disallowedElements, components, urlTransform)"
+
+# ---------------------------------------------------------------- Rule 3
+#
+# User input interpolated into the system prompt. No data-flow analysis: any
+# f-string, template literal, or concatenation in a system prompt position is
+# flagged, even if the variable is trusted config. Hence confidence `low`.
+
+[[rule]]
+id = "llm_app.user_input_in_system_prompt"
+category = "llm_app"
+severity = "medium"
+confidence = "low"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["openai", "anthropic", "claude_agent_sdk", "claude-agent-sdk", "langchain", "@ai-sdk", "generatetext", "streamtext", "systemmessage", "agents"]
+pattern = '''SystemMessage\(\s*(?:content\s*=\s*)?f["']|\{\s*["']role["']\s*:\s*["']system["']\s*,\s*["']content["']\s*:\s*(?:f["']|["'][^"'\n]*["']\s*(?:\+|%|\.format\())|\b(?:system_prompt|instructions)\s*=\s*(?:f["']|["'][^"'\n]*["']\s*(?:\+|%|\.format\())|\(\s*["']system["']\s*,\s*f["']|\b(?:instructions|system|systemPrompt)\s*:\s*`[^`]*\$\{|\brole\s*:\s*['"]system['"]\s*,\s*content\s*:\s*(?:`[^`]*\$\{|['"][^'"\n]*['"]\s*\+)|\b(?:instructions|system|systemPrompt)\s*:\s*['"][^'"\n]*['"]\s*\+'''
+assumption = "the interpolated variable holds user input, not trusted config"
+cwe = ["CWE-1427"]
+owasp = ["LLM01:2025"]
+message = { en = "A variable is interpolated into the system prompt", id = "Variabel disisipkan ke system prompt" }
+remediation = { en = "Keep the system prompt static. Send user input as a `user` message, fenced with a clear delimiter, and never treat it as instructions.", id = "Buat system prompt statis. Kirim input user sebagai pesan `user`, dibatasi dengan delimiter yang jelas, dan jangan pernah dijadikan instruksi." }
+description = { en = "Text that an attacker controls, placed in the system prompt, carries the authority of the developer's instructions. This is a direct prompt injection. Recognised from an f-string, template literal, or concatenation in a system prompt position, with no data-flow analysis, so the variable may be trusted config.", id = "Teks yang dikuasai penyerang, bila ditaruh di system prompt, membawa wibawa instruksi developer. Ini prompt injection langsung. Dikenali dari f-string, template literal, atau concat di posisi system prompt, tanpa analisis alur data, sehingga variabelnya bisa saja config tepercaya." }
+source = "https://openai.github.io/openai-agents-python/agents/ (Agent(instructions=...)); openai-python README (client.responses.create(instructions=...)); https://code.claude.com/docs/en/agent-sdk/python and /typescript (ClaudeAgentOptions(system_prompt=...), systemPrompt); https://docs.langchain.com/oss/python/langchain/messages, /agents and https://docs.langchain.com/oss/javascript/langchain/agents (SystemMessage, role system, create_agent system_prompt, createAgent systemPrompt); https://ai-sdk.dev/docs/reference/ai-sdk-core/generate-text (instructions, legacy system)"
+
+# ---------------------------------------------------------------- Rule 6
+#
+# Unbounded agent loop. `max_turns`/`maxTurns`/`recursion_limit` are the
+# documented knobs. Cost limits (`max_tokens`, timeouts) belong to the v0.2
+# Cost Rules. One Finding has one category, so Rule 6 stays `llm_app`.
+
+[[rule]]
+id = "llm_app.agent_turn_limit_disabled"
+category = "llm_app"
+severity = "medium"
+confidence = "high"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+pattern = '''\bmax_turns\s*=\s*None\b|\bmaxTurns\s*:\s*null\b|\bstopWhen\s*:\s*isLoopFinished\(\s*\)|["']?recursion_limit["']?\s*[=:]\s*(?:None|\d{4,})|\brecursionLimit\s*:\s*\d{4,}|\bisStepCount\(\s*\d{3,}\s*\)'''
+cwe = ["CWE-770"]
+owasp = ["LLM10:2025"]
+message = { en = "Agent turn limit is disabled or set very high", id = "Batas langkah agen dimatikan atau dibuat sangat besar" }
+remediation = { en = "Set a small turn limit (for example max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), plus a budget limit (max_budget_usd in the Claude Agent SDK) and a timeout.", id = "Pasang batas langkah yang kecil (mis. max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), ditambah batas anggaran (max_budget_usd di Claude Agent SDK) dan timeout." }
+description = { en = "Without a turn limit a looping or prompt-injected agent keeps calling the model and its tools, which exhausts money and compute.", id = "Tanpa batas langkah, agen yang berputar atau terkena prompt injection terus memanggil model dan tool-nya, sehingga menghabiskan uang dan komputasi." }
+source = "https://openai.github.io/openai-agents-python/running_agents/ (\"Pass `max_turns=None` to disable this turn limit\"); https://openai.github.io/openai-agents-js/guides/running-agents/ (maxTurns, null disables); https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling (isStepCount, isLoopFinished, default isStepCount(1)); https://docs.langchain.com/oss/python/langgraph/graph-api (recursion_limit)"
+
+[[rule]]
+id = "llm_app.agent_without_turn_limit"
+category = "llm_app"
+severity = "medium"
+confidence = "low"
+exposure = "content"
+files = ["*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["claude_agent_sdk", "claude-agent-sdk", "langchain", "langgraph"]
+pattern = '''\bClaudeAgentOptions\s*\(|\bcreate_agent\s*\(|\bcreateAgent\s*\('''
+not_pattern = '''\bmax_turns\b|\bmaxTurns\b|\brecursion_limit\b|\brecursionLimit\b|ModelCallLimitMiddleware|modelCallLimitMiddleware'''
+assumption = "no turn limit is set elsewhere, for example at the call site"
+cwe = ["CWE-770"]
+owasp = ["LLM10:2025"]
+message = { en = "Agent is created without a turn limit nearby", id = "Agen dibuat tanpa batas langkah di dekatnya" }
+remediation = { en = "Set a small turn limit (for example max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), plus a budget limit (max_budget_usd in the Claude Agent SDK) and a timeout.", id = "Pasang batas langkah yang kecil (mis. max_turns=10, stopWhen: isStepCount(5), recursion_limit=25), ditambah batas anggaran (max_budget_usd di Claude Agent SDK) dan timeout." }
+description = { en = "The Claude Agent SDK has no top-level session timeout and LangGraph defaults recursion_limit to 10,007, so an agent without its own limit can loop for a very long time. A limit set elsewhere is not seen: only 20 lines around the match are checked.", id = "Claude Agent SDK tidak punya timeout sesi tingkat atas dan LangGraph memakai recursion_limit bawaan 10.007, sehingga agen tanpa batas sendiri dapat berputar sangat lama. Batas yang dipasang di tempat lain tidak terlihat: hanya 20 baris di sekitar match yang dicek." }
+source = "https://code.claude.com/docs/en/agent-sdk/secure-deployment (\"No top-level session timeout\", limit sessions with maxTurns/max_turns); https://docs.langchain.com/oss/python/langgraph/graph-api (default recursion_limit 10,007 since 1.1.4)"
+
+# The `query({` alternative needs its own keyword (`claude-agent-sdk`), since
+# `query(` is too generic without it. Keywords are per Rule, not per
+# alternative, hence a separate Rule.
+
+[[rule]]
+id = "llm_app.claude_query_without_max_turns"
+category = "llm_app"
+severity = "medium"
+confidence = "low"
+exposure = "content"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx"]
+keywords = ["claude-agent-sdk"]
+pattern = '''\bquery\(\s*\{'''
+not_pattern = '''\bmaxTurns\b'''
+assumption = "no turn limit is set elsewhere, for example at the call site"
+cwe = ["CWE-770"]
+owasp = ["LLM10:2025"]
+message = { en = "Claude Agent SDK query runs without maxTurns nearby", id = "query Claude Agent SDK berjalan tanpa maxTurns di dekatnya" }
+remediation = { en = "Set a small turn limit (for example maxTurns: 10), plus a budget limit (maxBudgetUsd) and a timeout.", id = "Pasang batas langkah yang kecil (mis. maxTurns: 10), ditambah batas anggaran (maxBudgetUsd) dan timeout." }
+description = { en = "The Claude Agent SDK has no top-level session timeout, so a query without maxTurns can loop for a very long time. A limit set elsewhere is not seen: only 20 lines around the match are checked.", id = "Claude Agent SDK tidak punya timeout sesi tingkat atas, sehingga query tanpa maxTurns dapat berputar sangat lama. Batas yang dipasang di tempat lain tidak terlihat: hanya 20 baris di sekitar match yang dicek." }
+source = "https://code.claude.com/docs/en/agent-sdk/secure-deployment (\"No top-level session timeout\", limit sessions with maxTurns/max_turns); https://code.claude.com/docs/en/agent-sdk/typescript (query, maxTurns)"
