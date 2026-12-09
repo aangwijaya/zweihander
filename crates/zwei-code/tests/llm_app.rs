@@ -218,11 +218,43 @@ fn output_to_path_flags_marked_output_only() {
 
 #[test]
 fn output_rendered_as_html_flags_raw_sinks_not_text() {
-    for name in ["vulnerable.tsx", "vulnerable.vue"] {
+    for name in [
+        "vulnerable.tsx",
+        "vulnerable.vue",
+        "vulnerable.svelte",
+        "vulnerable_inner.ts",
+    ] {
         let f = scan("output_rendered_as_html", name);
         assert_eq!(count(&f, HTML), 1, "{name}");
     }
-    assert_eq!(count(&scan("output_rendered_as_html", "safe.tsx"), HTML), 0);
+    for name in ["safe.tsx", "safe.svelte"] {
+        assert_eq!(
+            count(&scan("output_rendered_as_html", name), HTML),
+            0,
+            "{name}"
+        );
+    }
+}
+
+/// Path and file variables from the model (`aiPath`, `llm_file`), the Claude
+/// Agent SDK result, and the OpenAI SDK `output_text` are all output markers.
+#[test]
+fn output_markers_cover_paths_and_every_framework() {
+    assert_eq!(
+        count(&scan("output_to_path", "vulnerable_path.ts"), PATH),
+        2
+    );
+    assert_eq!(count(&scan("output_to_path", "safe.ts"), PATH), 0);
+    assert_eq!(
+        count(&scan("output_to_code_exec", "vulnerable_claude.py"), EXEC),
+        1
+    );
+    assert_eq!(
+        count(&scan("output_to_code_exec", "vulnerable_openai.py"), EXEC),
+        1
+    );
+    assert_eq!(count(&scan("output_to_code_exec", "safe.ts"), EXEC), 0);
+    assert_eq!(count(&scan("output_to_sql", "safe.ts"), SQL), 0);
 }
 
 #[test]
