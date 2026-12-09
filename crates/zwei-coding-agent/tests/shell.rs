@@ -131,7 +131,10 @@ fn safe_lines_are_not_reported() {
         "export PATH=$HOME/.claude/bin:$PATH --yolo",
         "# alias c='claude --dangerously-skip-permissions'",
         "   # codex --yolo",
-        "alias ll='ls -la' # claude --yolo",
+        "alias ll='ls -la' # codex --yolo",
+        "alias ll='ls -la'\t# codex --yolo",
+        "alias y='my-codex --yolo'",
+        "cat ~/.codex/notes --yolo",
         "alias y='claude -y'",
         "alias c='gemini --yolox'",
     ] {
@@ -211,6 +214,43 @@ fn history_is_not_opened_without_the_option() {
     let (findings, tools) = run(&home, false);
     assert!(findings.is_empty());
     assert!(tools.is_empty());
+    // With the option the same files are opened, and refused.
+    let (findings, _) = run(&home, true);
+    assert_eq!(findings.len(), 3);
+    assert!(findings.iter().all(|f| f.status == Status::Skipped));
+}
+
+#[test]
+fn unreadable_startup_file_is_skipped_and_the_rest_still_checked() {
+    let home = FakeHome::new(&[(".zshrc", "alias x='codex --yolo'\n")]);
+    home.symlink(".bashrc", ".zshrc");
+    let (findings, tools) = run(&home, false);
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0].rule_id, "coding_agents.shell.file_unreadable");
+    assert_eq!(findings[0].status, Status::Skipped);
+    assert!(findings[0].evidence.iter().any(|e| e == ".bashrc"));
+    assert_eq!(tools, vec![Tool::Codex]);
+}
+
+#[test]
+fn alias_fingerprint_ignores_the_line_number() {
+    let one = |text: &str| {
+        let home = FakeHome::new(&[(".bashrc", text)]);
+        let (findings, _) = run(&home, false);
+        assert_eq!(findings.len(), 1, "{text}");
+        findings.into_iter().next().unwrap()
+    };
+    let first = one("alias x='codex --yolo'\n");
+    let moved = one("# new\n\nalias x='codex --yolo'\n");
+    assert_eq!(first.fingerprint, moved.fingerprint);
+    let twice = one("alias x='codex --yolo'\nalias y='codex --yolo'\n");
+    assert_eq!(twice.fingerprint, first.fingerprint);
+    assert_eq!(
+        twice.evidence,
+        [".bashrc:1: codex --yolo", ".bashrc:2: codex --yolo"]
+    );
+    let other = one("alias x='gemini --yolo'\n");
+    assert_ne!(other.fingerprint, first.fingerprint);
 }
 
 #[test]

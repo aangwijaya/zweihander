@@ -91,6 +91,13 @@ pub fn list_ssh_keys(home: &Home) -> Vec<String> {
         .collect()
 }
 
+/// The first parent directory of `rel` that is a symlink, if any.
+fn symlinked_parent<'a>(home: &Home, rel: &'a str) -> Option<&'a str> {
+    rel.match_indices('/')
+        .map(|(i, _)| &rel[..i])
+        .find(|dir| home.stat(dir).is_some_and(|s| s.is_symlink))
+}
+
 /// Findings, and the sensitive paths that exist (for the trifecta check).
 pub fn check(home: &Home, ctx: &Ctx<'_>, _installed: &[Tool]) -> (Vec<Finding>, Vec<String>) {
     let ssh = list_ssh_keys(home);
@@ -104,7 +111,28 @@ pub fn check(home: &Home, ctx: &Ctx<'_>, _installed: &[Tool]) -> (Vec<Finding>, 
 
     let mut present = Vec::new();
     let mut findings = Vec::new();
+
+    // Nothing behind a symlinked directory is examined: it can lead outside
+    // home. `.ssh/id_` stands for the keys, which are then not listed.
+    let mut linked: Vec<&str> = std::iter::once(".ssh/id_")
+        .chain(paths.iter().map(String::as_str))
+        .filter_map(|rel| symlinked_parent(home, rel))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    linked.retain(|dir| seen.insert(*dir));
+    for dir in linked {
+        let reason = match ctx.lang {
+            Lang::En => "symlinked directory: files behind it are not checked",
+            Lang::Id => "direktori symlink: file di dalamnya tidak diperiksa",
+        };
+        let b = LOOSE_PERMISSIONS.finding(ctx, None, dir).evidence(dir);
+        findings.push(b.skipped(reason));
+    }
+
     for rel in &paths {
+        if symlinked_parent(home, rel).is_some() {
+            continue;
+        }
         let Some(stat) = home.stat(rel) else { continue };
         if stat.is_dir {
             continue;

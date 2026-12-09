@@ -55,7 +55,28 @@ pub const HISTORY: RuleDef = RuleDef {
     ),
 };
 
-pub const RULES: &[RuleDef] = &[DANGEROUS_ALIAS, HISTORY];
+pub const FILE_UNREADABLE: RuleDef = RuleDef {
+    id: "coding_agents.shell.file_unreadable",
+    category: Category::Sandbox,
+    severity: Severity::Info,
+    exposure: Exposure::Local,
+    cwe: &["CWE-755"],
+    owasp: &[],
+    title: (
+        "Shell file could not be read",
+        "File shell tidak dapat dibaca",
+    ),
+    description: (
+        "The file was skipped, so dangerous Coding Agent aliases in it are not reported.",
+        "File dilewati, sehingga alias Coding Agent berbahaya di dalamnya tidak dilaporkan.",
+    ),
+    remediation: (
+        "Review the file by hand, or make it a regular file owned by the user and scan again.",
+        "Tinjau file secara manual, atau jadikan file biasa milik user lalu pindai ulang.",
+    ),
+};
+
+pub const RULES: &[RuleDef] = &[DANGEROUS_ALIAS, HISTORY, FILE_UNREADABLE];
 
 /// A flag: its text, and the value that must follow it (after a space or `=`).
 struct Flag {
@@ -207,6 +228,18 @@ fn history_command(line: &str) -> Option<&str> {
     Some(line)
 }
 
+/// The text of `file`. An unreadable file gives a `skipped` Finding.
+fn read(home: &Home, ctx: &Ctx<'_>, file: &str, findings: &mut Vec<Finding>) -> Option<String> {
+    match home.read(file) {
+        Ok(text) => text,
+        Err(e) => {
+            let b = FILE_UNREADABLE.finding(ctx, None, file).evidence(file);
+            findings.push(b.skipped(&e.to_string()));
+            None
+        }
+    }
+}
+
 /// Findings, and the Tools an alias runs without approval.
 pub fn check(
     home: &Home,
@@ -219,28 +252,34 @@ pub fn check(
     let mut tools: Vec<Tool> = Vec::new();
 
     for file in &cat.shell_files {
-        let Ok(Some(text)) = home.read(file) else {
+        let Some(text) = read(home, ctx, file, &mut findings) else {
             continue;
         };
+        // One Finding per Tool and flag in a file, listing every line. The
+        // line number is not part of the key: the Fingerprint must not change
+        // when lines above the alias do.
+        let mut hits: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
         for (n, line) in text.lines().enumerate() {
             let n = n + 1;
             for (tool, binary, flag) in matches_in(line) {
                 if !tools.contains(&tool) {
                     tools.push(tool);
                 }
-                findings.push(
-                    DANGEROUS_ALIAS
-                        .finding(ctx, None, &format!("{file}:{n}:{binary} {flag}"))
-                        .evidence(&format!("{file}:{n}: {binary} {flag}"))
-                        .fail(),
-                );
+                hits.entry((binary, flag)).or_default().push(n);
             }
+        }
+        for ((binary, flag), lines) in hits {
+            let mut b = DANGEROUS_ALIAS.finding(ctx, None, &format!("{file}:{binary} {flag}"));
+            for n in lines {
+                b = b.evidence(&format!("{file}:{n}: {binary} {flag}"));
+            }
+            findings.push(b.fail());
         }
     }
 
     if opts.shell_history {
         for file in &cat.history_files {
-            let Ok(Some(text)) = home.read(file) else {
+            let Some(text) = read(home, ctx, file, &mut findings) else {
                 continue;
             };
             let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();

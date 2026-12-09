@@ -159,3 +159,44 @@ fn check_returns_the_sensitive_paths() {
     let (_, paths) = credentials::check(&h, &ctx, &[]);
     assert_eq!(paths, vec![".ssh/id_rsa", ".aws/credentials"]);
 }
+
+#[test]
+fn nothing_behind_a_symlinked_directory_is_examined() {
+    use zwei_coding_agent::credentials;
+    use zwei_coding_agent::ruledef::Ctx;
+    let home = FakeHome::new(&[
+        ("elsewhere/credentials", FAKE),
+        ("elsewhere/id_rsa", FAKE),
+        ("elsewhere/gcloud/credentials.db", FAKE),
+        (".git-credentials", FAKE),
+    ]);
+    for dir in [".aws", ".ssh", ".config"] {
+        home.symlink(dir, "elsewhere");
+    }
+    let h = Home::new(home.root(), home.owner());
+    let ctx = Ctx {
+        user: None,
+        lang: zwei_core::Lang::En,
+    };
+    let (findings, paths) = credentials::check(&h, &ctx, &[]);
+    assert_eq!(paths, vec![".git-credentials"]);
+    let mut skipped: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.status == Status::Skipped)
+        .map(|f| f.evidence.iter().find(|e| e.starts_with('.')).unwrap())
+        .map(String::as_str)
+        .collect();
+    skipped.sort();
+    assert_eq!(skipped, [".aws", ".config", ".ssh"]);
+}
+
+#[test]
+fn every_group_and_other_bit_counts() {
+    for bit in [0o040, 0o020, 0o010, 0o004, 0o002, 0o001] {
+        let home = FakeHome::new(&[(".git-credentials", FAKE)]);
+        chmod(&home, ".git-credentials", 0o600 | bit);
+        let report = scan(&home);
+        let f = perm_of(&report, ".git-credentials").unwrap();
+        assert_eq!(f.status, Status::Fail, "{bit:o}");
+    }
+}
