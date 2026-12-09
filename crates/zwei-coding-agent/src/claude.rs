@@ -4,8 +4,9 @@
 //! https://code.claude.com/docs/en/permission-modes, /permissions,
 //! /sandboxing, /hooks, and /mcp.
 //!
-//! A Rule reports `pass` only when the config sets the key it judges; a
-//! config without it gives no Finding for that Rule.
+//! Keys that are not set have their documented defaults, so every Rule reports
+//! `pass` or `fail`. A `settings.json` that cannot be read gives neither: the
+//! profile stays unknown, because the file may hold any setting.
 
 use serde_json::Value;
 use zwei_core::{Category, Exposure, Finding, Severity};
@@ -166,16 +167,10 @@ const RISKY_COMMANDS: &[&str] = &[
 pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
     let mut out = Loaded::empty(Tool::ClaudeCode);
     let settings = read_json(home, ctx, SETTINGS, &mut out.findings);
-    let claude_json = read_json(home, ctx, CLAUDE_JSON, &mut out.findings);
-
-    if let Some(root) = &claude_json {
-        read_mcp(root, &mut out.profile);
+    if let Some(root) = read_json(home, ctx, CLAUDE_JSON, &mut out.findings) {
+        read_mcp(&root, &mut out.profile);
     }
     let Some(s) = settings else {
-        // Without settings, Claude Code runs with its documented defaults.
-        out.profile.sandbox = Sandbox::Off;
-        out.profile.approval = Approval::Reviewed;
-        out.profile.assumptions.push(AUTO_ASSUMPTION.to_string());
         return out;
     };
 
@@ -220,103 +215,96 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
         read_hooks(&s, &mut out.profile);
     }
 
-    let sev = |high: bool| {
-        (high && !sandbox_on)
-            .then_some(Severity::High)
-            .or(Some(Severity::Medium))
-    };
-    let sev_high = sev(true);
+    let sev_high = sandbox_on.then_some(Severity::Medium);
     let key = |k: &str| format!("~/{SETTINGS}: {k}");
 
     // Rule 1
-    if let Some(mode) = mode_key {
-        let b = BYPASS_PERMISSIONS
-            .finding(ctx, sev_high, "permissions.defaultMode")
-            .evidence(&format!("{} = {mode}", key("permissions.defaultMode")));
-        out.findings.push(match mode_approval == Approval::None {
-            true => b.fail(),
-            false => b.pass(),
-        });
-    }
+    let shown = match mode_key {
+        Some(mode) => format!("= {}", cut(mode)),
+        None => "not set".to_string(),
+    };
+    let b = BYPASS_PERMISSIONS
+        .finding(ctx, sev_high, "permissions.defaultMode")
+        .evidence(&format!("{} {shown}", key("permissions.defaultMode")));
+    out.findings.push(match mode_approval {
+        Approval::None => b.fail(),
+        Approval::Unknown => b.skipped("unknown permissions.defaultMode"),
+        Approval::Human | Approval::Reviewed => b.pass(),
+    });
 
-    if s.pointer("/permissions/allow").is_some_and(Value::is_array) {
-        // Rule 2
-        out.findings.push(rule_finding(
-            &ALLOW_ALL_SHELL,
-            ctx,
-            sev_high,
-            &all_shell,
-            &key("permissions.allow"),
-        ));
-        // Rule 3
-        let risky: Vec<&str> = allow
-            .iter()
-            .copied()
-            .filter(|r| is_risky_shell(r))
-            .collect();
-        out.findings.push(rule_finding(
-            &ALLOW_RISKY_SHELL,
-            ctx,
-            None,
-            &risky,
-            &key("permissions.allow"),
-        ));
-        // Rule 4
-        let web: Vec<&str> = allow
-            .iter()
-            .copied()
-            .filter(|r| matches!(r.trim(), "WebFetch" | "WebFetch(domain:*)"))
-            .collect();
-        out.findings.push(rule_finding(
-            &ALLOW_ANY_WEB,
-            ctx,
-            None,
-            &web,
-            &key("permissions.allow"),
-        ));
-    }
+    // Rule 2
+    out.findings.push(rule_finding(
+        &ALLOW_ALL_SHELL,
+        ctx,
+        sev_high,
+        &all_shell,
+        &key("permissions.allow"),
+    ));
+    // Rule 3
+    let risky: Vec<&str> = allow
+        .iter()
+        .copied()
+        .filter(|r| is_risky_shell(r))
+        .collect();
+    out.findings.push(rule_finding(
+        &ALLOW_RISKY_SHELL,
+        ctx,
+        None,
+        &risky,
+        &key("permissions.allow"),
+    ));
+    // Rule 4
+    let web: Vec<&str> = allow
+        .iter()
+        .copied()
+        .filter(|r| matches!(r.trim(), "WebFetch" | "WebFetch(domain:*)"))
+        .collect();
+    out.findings.push(rule_finding(
+        &ALLOW_ANY_WEB,
+        ctx,
+        None,
+        &web,
+        &key("permissions.allow"),
+    ));
 
     // Rule 5
-    let has_dirs = s
-        .pointer("/permissions/additionalDirectories")
-        .is_some_and(Value::is_array);
-    if has_dirs || s.pointer("/permissions/allow").is_some_and(Value::is_array) {
-        let home_path = home.root().display().to_string();
-        let home_path = home_path.trim_end_matches('/');
-        let mut wide: Vec<(&str, &str)> = Vec::new();
-        for d in &dirs {
-            let t = d.trim();
-            if matches!(t, "/" | "~" | "~/")
-                || (!home_path.is_empty() && t.trim_end_matches('/') == home_path)
-            {
-                wide.push(("permissions.additionalDirectories", t));
-            }
+    let home_path = home.root().display().to_string();
+    let home_path = home_path.trim_end_matches('/');
+    let mut wide: Vec<(&str, &str)> = Vec::new();
+    for d in &dirs {
+        let t = d.trim();
+        if matches!(t, "/" | "~" | "~/")
+            || (!home_path.is_empty() && t.trim_end_matches('/') == home_path)
+        {
+            wide.push(("permissions.additionalDirectories", t));
         }
-        for r in allow.iter().filter(|r| is_wide_edit(r)) {
-            wide.push(("permissions.allow", r));
-        }
-        let mut b = WIDE_FILE_ACCESS.finding(ctx, None, "permissions.additionalDirectories");
-        for (k, v) in &wide {
-            let shown = if *k == "permissions.allow" {
-                mask_rule(v)
-            } else {
-                cut(v)
-            };
-            b = b.evidence(&format!("{} = {shown}", key(k)));
-        }
-        out.findings.push(match wide.is_empty() {
-            true => b.pass(),
-            false => b.fail(),
-        });
     }
+    for r in allow.iter().filter(|r| is_wide_edit(r)) {
+        wide.push(("permissions.allow", r));
+    }
+    let mut b = WIDE_FILE_ACCESS.finding(ctx, None, "permissions.additionalDirectories");
+    for (k, v) in &wide {
+        let shown = if *k == "permissions.allow" {
+            mask_rule(v)
+        } else {
+            cut(v)
+        };
+        b = b.evidence(&format!("{} = {shown}", key(k)));
+    }
+    out.findings.push(match wide.is_empty() {
+        true => b.pass(),
+        false => b.fail(),
+    });
 
     // Rule 6
-    if let Some(v) = s.get("enableAllProjectMcpServers").and_then(Value::as_bool) {
-        let b = PROJECT_MCP_AUTO
-            .finding(ctx, None, "enableAllProjectMcpServers")
-            .evidence(&format!("{} = {v}", key("enableAllProjectMcpServers")));
-        out.findings.push(if v { b.fail() } else { b.pass() });
-    }
+    let auto = s.get("enableAllProjectMcpServers").and_then(Value::as_bool);
+    let b = PROJECT_MCP_AUTO.finding(ctx, None, "enableAllProjectMcpServers");
+    out.findings.push(match auto {
+        Some(true) => b
+            .evidence(&format!("{} = true", key("enableAllProjectMcpServers")))
+            .fail(),
+        _ => b.pass(),
+    });
 
     out
 }
@@ -335,9 +323,11 @@ fn rule_finding(
     if hits.is_empty() { b.pass() } else { b.fail() }
 }
 
+/// The object in `rel`, or an empty one when the file does not exist. `None`,
+/// with a `skipped` Finding, when it exists but cannot be read.
 fn read_json(home: &Home, ctx: &Ctx<'_>, rel: &str, findings: &mut Vec<Finding>) -> Option<Value> {
     match home.read(rel) {
-        Ok(None) => None,
+        Ok(None) => Some(Value::Object(Default::default())),
         Err(e) => {
             findings.push(unreadable(ctx, Tool::ClaudeCode, rel, &e.to_string()));
             None

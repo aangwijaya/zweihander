@@ -210,9 +210,50 @@ fn additional_directory_equal_to_home_path_fails() {
 }
 
 #[test]
-fn nothing_configured_gives_no_findings() {
-    let l = settings("{}");
-    assert!(l.findings.is_empty());
+fn default_install_passes_every_rule() {
+    for l in [
+        load(&[]),
+        load(&[(".claude/other", "")]),
+        settings("{}"),
+        settings(r#"{"permissions":{}}"#),
+    ] {
+        for rule in [R1, R2, R3, R4, R5, R6] {
+            let f = find(&l, rule);
+            assert_eq!(f.len(), 1, "{rule}");
+            assert_eq!(f[0].status, Status::Pass, "{rule}");
+        }
+        assert_eq!(l.findings.len(), 6);
+        assert_eq!(l.profile.approval, Approval::Reviewed);
+        assert_eq!(l.profile.sandbox, Sandbox::Off);
+    }
+}
+
+#[test]
+fn unknown_default_mode_is_skipped() {
+    let l = settings(r#"{"permissions":{"defaultMode":"somethingNew"}}"#);
+    assert_eq!(l.profile.approval, Approval::Unknown);
+    assert_eq!(find(&l, R1)[0].status, Status::Skipped);
+}
+
+/// The file may hold any setting, so nothing about it may look safe.
+#[test]
+fn unreadable_settings_leave_the_profile_unknown() {
+    let fake = FakeHome::new(&[(
+        "real.json",
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    )]);
+    fake.symlink(SETTINGS, "../real.json");
+    let ctx = Ctx {
+        user: None,
+        lang: Lang::En,
+    };
+    let linked = claude::load(&Home::new(fake.root(), fake.owner()), &ctx);
+    for l in [linked, settings("{broken"), settings("[]")] {
+        assert_eq!(l.profile.approval, Approval::Unknown);
+        assert_eq!(l.profile.sandbox, Sandbox::Unknown);
+        assert_eq!(l.findings.len(), 1);
+        assert_eq!(l.findings[0].status, Status::Skipped);
+    }
 }
 
 #[test]
@@ -417,14 +458,6 @@ fn broken_claude_json_is_skipped_but_settings_still_apply() {
     ]);
     assert_eq!(find(&l, "coding_agents.config_unreadable").len(), 1);
     assert_eq!(l.profile.approval, Approval::None);
-}
-
-#[test]
-fn missing_files_do_not_panic() {
-    let l = load(&[]);
-    assert!(l.findings.is_empty());
-    let l = load(&[(".claude/other", "")]);
-    assert!(l.findings.is_empty());
 }
 
 #[test]
