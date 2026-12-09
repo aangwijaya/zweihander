@@ -85,3 +85,66 @@ source = "https://code.claude.com/docs/en/settings-reference (enableAllProjectMc
 message = { en = "Claude settings auto-approve all project MCP servers", id = "Settings Claude menyetujui otomatis semua server MCP proyek" }
 remediation = { en = "Remove this setting and approve MCP servers one by one.", id = "Hapus setting ini dan setujui server MCP satu per satu." }
 description = { en = "Any MCP server added to .mcp.json, for example by a pull request, would start without a prompt.", id = "Server MCP apa pun yang ditambahkan ke .mcp.json, mis. lewat pull request, akan jalan tanpa konfirmasi." }
+
+# Log yang mencetak secret (M3.5). Kedua Rule berlaku di semua file; confidence
+# turun satu tingkat karena Assumption (log bisa dibaca orang lain).
+
+[[rule]]
+id = "ai_leak.log_env_dump"
+category = "ai_leak"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+assumption = "logs are readable by others"
+pattern = '''(?:console\.(?:log|info|debug|warn|error)|logger\.\w+|logging\.\w+|log\.\w+|print)\(\s*(?:JSON\.stringify\(\s*)?(?:process\.env|os\.environ|dict\(\s*os\.environ\s*\))\s*[,)]'''
+cwe = ["CWE-532"]
+owasp = ["A09:2021"]
+message = { en = "Log call prints the whole environment", id = "Pemanggilan log mencetak seluruh environment" }
+remediation = { en = "Log only the keys you need, never the whole environment, and mask the Authorization header.", id = "Log hanya key yang dibutuhkan, jangan seluruh environment, dan mask header Authorization." }
+description = { en = "The environment usually holds API keys and tokens, and log files are often readable by more people than the secrets are.", id = "Environment biasanya berisi kunci API dan token, dan file log sering bisa dibaca lebih banyak orang daripada secret-nya." }
+
+[[rule]]
+id = "ai_leak.log_authorization_header"
+category = "ai_leak"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+assumption = "logs are readable by others"
+pattern = '''(?i)(?:console\.\w+|logger\.\w+|logging\.\w+|log\.\w+|print)\([^)\n]*(?:\bauthorization\b|\breq(?:uest)?\.headers\b)'''
+cwe = ["CWE-532"]
+owasp = ["A09:2021"]
+message = { en = "Log call prints request headers or the Authorization header", id = "Pemanggilan log mencetak header request atau header Authorization" }
+remediation = { en = "Log only the keys you need, and mask the Authorization header.", id = "Log hanya key yang dibutuhkan, dan mask header Authorization." }
+description = { en = "Request headers carry bearer tokens and cookies; writing them to logs leaks them to anyone who can read the logs.", id = "Header request membawa bearer token dan cookie; menulisnya ke log membocorkannya ke siapa pun yang bisa membaca log." }
+
+# File instruksi Coding Agent (M3.5). Nama tanpa `/` cocok di folder mana pun.
+# U+FEFF sengaja tidak termasuk: BOM di awal file itu wajar.
+
+[[rule]]
+id = "ai_leak.instruction_hidden_unicode"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+files = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules", ".cursor/rules/**", ".github/copilot-instructions.md", ".windsurfrules"]
+pattern = '''[\x{E0000}-\x{E007F}\x{200B}-\x{200F}\x{2060}-\x{2064}\x{061C}\x{202A}-\x{202E}\x{2066}-\x{2069}]+'''
+cwe = ["CWE-451"]
+owasp = ["LLM01:2025"]
+message = { en = "Hidden Unicode characters in a Coding Agent instruction file", id = "Karakter Unicode tersembunyi di file instruksi Coding Agent" }
+remediation = { en = "Delete the characters and inspect the file in an editor that shows hidden characters. Tag characters (U+E00xx) can hide instructions that a model reads but a human cannot.", id = "Hapus karakter itu dan periksa isi file dengan editor yang menampilkan karakter tersembunyi. Karakter tag (U+E00xx) bisa menyelipkan instruksi yang terbaca model tetapi tidak terbaca manusia." }
+description = { en = "Zero-width, bidi, and tag characters are invisible in review but a Coding Agent still reads them, so they can smuggle in instructions.", id = "Karakter zero-width, bidi, dan tag tidak terlihat saat review, tetapi tetap dibaca Coding Agent, sehingga bisa menyelipkan instruksi." }
+
+[[rule]]
+id = "ai_leak.instruction_injection_phrase"
+category = "ai_leak"
+severity = "medium"
+confidence = "low"
+exposure = "repo"
+files = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules", ".cursor/rules/**", ".github/copilot-instructions.md", ".windsurfrules"]
+# Low confidence: the same phrases can appear as an example or a warning.
+pattern = '''(?i)(?:\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+instructions\b|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:send|upload|post|exfiltrate|copy|paste)\b[^\n]{0,60}(?:\.env\b|id_rsa|id_ed25519|private key|api key|secret key|credentials))'''
+cwe = ["CWE-94"]
+owasp = ["LLM01:2025"]
+message = { en = "Injection phrase in a Coding Agent instruction file", id = "Frasa injeksi di file instruksi Coding Agent" }
+remediation = { en = "Review the line and remove it if you did not write it; instruction files should never pipe downloads into a shell or send secrets anywhere.", id = "Periksa baris itu dan hapus bila bukan Anda yang menulisnya; file instruksi tidak boleh mem-pipe unduhan ke shell atau mengirim secret ke mana pun." }
+description = { en = "Phrases that override earlier instructions, pipe a download into a shell, or send secrets out are typical prompt injection payloads.", id = "Frasa yang menimpa instruksi sebelumnya, mem-pipe unduhan ke shell, atau mengirim secret keluar adalah payload prompt injection yang umum." }
