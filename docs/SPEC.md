@@ -361,12 +361,12 @@ Zweihander memeriksa **Coding Agent** yang dipakai developer di sebuah mesin, la
 2. Coding Agent terpapar konten tidak tepercaya: web fetch, issue/PR, dokumen, MCP yang membaca email atau tiket.
 3. Coding Agent bisa mengirim data keluar atau menjalankan perintah: shell, HTTP, `git push`, MCP yang bisa menulis.
 
-Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah).
+Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah). Persetujuan manusia dan sandbox masing-masing menurunkan dua tingkat; peninjau otomatis (mis. mode `auto` Claude Code) bukan persetujuan manusia dan menurunkan satu tingkat. Severity paling rendah Low. Syarat 2 selalu dianggap terpenuhi dan dicatat sebagai Assumption, karena README atau issue saja sudah bisa memuat instruksi tersembunyi.
 
 **Cakupan dan izin**
 
 - v0.1: `zwei` (user biasa) hanya memeriksa home sendiri. v0.3: Host Scanner sebagai root memeriksa semua `/home/*` dan `/root`, dengan `safe_read`. Ini cocok untuk audit server development bersama atau laptop kantor.
-- Platform: Linux, macOS, dan WSL. Path config Claude Code, Codex, Gemini, dan `~/.cursor` sama di Linux dan macOS. Di WSL, v0.1 hanya memeriksa home WSL; config sisi Windows (`/mnt/c/Users/<nama>/…`) dilaporkan `skipped` dengan alasannya dan didukung di v0.2.
+- Platform: Linux, macOS, dan WSL. Path config Claude Code, Codex, Gemini, OpenCode, Jcode, dan `~/.cursor` sama di Linux dan macOS. Di WSL, v0.1 hanya memeriksa home WSL; config sisi Windows (`/mnt/c/Users/<nama>/…`) dilaporkan `skipped` dengan alasannya dan didukung di v0.2.
 - Untuk audit di perusahaan, developer harus diberi tahu dan audit dijalankan sesuai kebijakan endpoint perusahaan. Zweihander bukan alat untuk memata-matai diam-diam.
 - Read-only. Zweihander hanya membaca file config yang dikenal, dan untuk file kredensial hanya memeriksa **ada atau tidaknya** serta permission-nya, tanpa membaca isinya.
 
@@ -374,11 +374,11 @@ Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Fi
 
 | Kategori | Sumber yang dibaca | Finding |
 | --- | --- | --- |
-| Inventory | `~/.claude/`, `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, `~/.cursor/`, `~/.aider.conf.yml`, daftar extension VS Code/Cursor (Copilot, Cline, Roo Code, Continue), binary di direktori path tetap | Info: tool apa saja yang terpasang, per user |
-| Sandbox | Claude Code `permissions.defaultMode` (mis. `bypassPermissions`) dan `sandbox`; Codex `sandbox_mode` (mis. `danger-full-access`) dan `approval_policy = "never"`; Gemini CLI `sandbox`; alias shell di `.bashrc`/`.zshrc`/config fish seperti `--dangerously-skip-permissions`, `--yolo`, `--full-auto` | High: Coding Agent jalan tanpa sandbox dan tanpa persetujuan |
+| Inventory | `~/.claude/`, `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, `~/.config/opencode/`, `~/.jcode/`, `~/.cursor/`, `~/.aider.conf.yml`, daftar extension VS Code/Cursor (Copilot, Cline, Roo Code, Continue), binary di direktori path tetap | Info: tool apa saja yang terpasang, per user |
+| Sandbox | Claude Code `permissions.defaultMode` (mis. `bypassPermissions`) dan `sandbox`; Codex `sandbox_mode` (mis. `danger-full-access`) dan `approval_policy = "never"`; Gemini CLI `sandbox`; OpenCode `permission` (default-nya mengizinkan); Jcode, yang menjalankan shell tanpa persetujuan; alias shell di `.bashrc`/`.zshrc`/config fish seperti `--dangerously-skip-permissions`, `--yolo`, `--full-auto` | High: Coding Agent jalan tanpa sandbox dan tanpa persetujuan |
 | Permissions | Aturan allow seperti `Bash(*)`, `Bash(curl:*)`, `WebFetch` tanpa batas domain, akses tulis ke seluruh home | Medium–High |
 | MCP | `mcp.json` / `mcpServers` di config user | Daftar server; Medium kalau memakai `npx -y` tanpa pin versi; High kalau remote tanpa auth, punya akses filesystem ke `/` atau home, atau token tertulis plaintext di `env` (nilai termask) |
-| Credentials | Keberadaan `~/.ssh/id_*` tanpa passphrase (dicek dari header kunci, tanpa membaca isinya), `~/.aws/credentials`, `~/.config/gcloud`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc` dengan token, `~/.git-credentials` | Masuk ke syarat 1 Lethal Trifecta. Kunci SSH bertipe RSA dicatat Info untuk kesiapan post-quantum (v0.2), dibaca dari file `.pub` atau nama file, tidak dari kunci privat |
+| Credentials | Keberadaan dan permission `~/.ssh/id_*` (isi kunci tidak dibaca, jadi Assumption "key has no passphrase"), `~/.aws/credentials`, `~/.config/gcloud`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc` dengan token, `~/.git-credentials` | Masuk ke syarat 1 Lethal Trifecta. Kunci SSH bertipe RSA dicatat Info untuk kesiapan post-quantum (v0.2), dibaca dari file `.pub` atau nama file, tidak dari kunci privat |
 | Hooks | Hooks di config Coding Agent yang menjalankan perintah, terutama yang mengunduh lalu mengeksekusi (`curl … \| sh`) | High |
 | Lethal Trifecta | Gabungan Finding di atas plus isolasi (`/.dockerenv`, `devcontainer.json`, user terpisah) | Critical sampai Low, satu Finding per Coding Agent |
 
@@ -803,7 +803,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | --- | --- | --- |
 | M2 | Sekitar 40 Rule Secrets dari gitleaks untuk provider LLM, cloud (AWS, GCP, Cloudflare), Git host, pembayaran, Supabase/Firebase, private key, URL database, dan pola generik dengan entropi. Daftar dan alasan pemilihannya dicatat di file Rule | Sisa Rule gitleaks; `--history` |
 | M3 | Rule LLM App untuk OpenAI SDK (termasuk Agents SDK), Claude Agent SDK, LangChain, dan Vercel AI SDK | LlamaIndex, AutoGen, CrewAI, smolagents |
-| M4 | Claude Code, Codex CLI, dan Gemini CLI | Cursor, extension VS Code/Cursor, Aider |
+| M4 | Claude Code, Codex CLI, Gemini CLI, OpenCode, dan Jcode | Cursor, extension VS Code/Cursor, Aider; setting yang tersimpan di SQLite |
 | M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI | Binary rilis macOS |
 | M6W | Semua item | URL repo GitHub sebagai input |
 | M7 | Semua item. `zwei host` hanya untuk host lokal | `--ssh` (M8) |
@@ -840,7 +840,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **M4 — Coding Agents**
 
-- [ ] `zwei coding-agents` menginventaris Claude Code, Codex CLI, Gemini CLI, Cursor, dan extension VS Code untuk user saat ini; setiap key config diverifikasi ke dokumentasi resmi dan disimpan di `rules/coding-agents.toml`.
+- [ ] `zwei coding-agents` menginventaris Claude Code, Codex CLI, Gemini CLI, OpenCode, Jcode, Cursor, dan extension VS Code untuk user saat ini; setiap key config diverifikasi ke dokumentasi resmi dan disimpan di `rules/coding-agents.toml`.
 - [ ] Rule Sandbox, Permissions, MCP, Hooks, dan Credentials aktif, dengan fixture home palsu.
 - [ ] Lethal Trifecta per Coding Agent: tiga syarat tanpa sandbox = Critical; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
 - [ ] Isi file kredensial tidak pernah dibaca (test membuktikannya); setting di SQLite dilaporkan `skipped`.
