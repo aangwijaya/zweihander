@@ -12,9 +12,12 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use zwei_core::{Finding, REPORT_VERSION, Report, ScanEvent, Target};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use zwei_core::{Category, Finding, REPORT_VERSION, Report, ScanEvent, Severity, Target};
 
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
@@ -71,6 +74,71 @@ impl fmt::Display for ScanError {
 }
 
 impl std::error::Error for ScanError {}
+
+/// Locations where a secret is often assumed safe (scratch scripts, example
+/// env files, test fixtures) and then committed with a real value. A secret
+/// Finding in one of them is at least High.
+pub const RISKY_SECRET_PATHS: &[&str] = &[
+    "**/.env.example",
+    "**/.env.sample",
+    "**/.env.template",
+    "**/test/**",
+    "**/tests/**",
+    "**/__tests__/**",
+    "**/spec/**",
+    "**/fixtures/**",
+    "**/scratch/**",
+    "**/playground/**",
+    "**/sandbox/**",
+    "**/tmp/**",
+    "**/scratch.*",
+    "**/try.*",
+    "**/test.*",
+    "**/*_test.*",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/*.ipynb",
+];
+
+/// [`RISKY_SECRET_PATHS`] compiled once, one matcher per glob so the glob
+/// that matched can be named.
+fn risky_matchers() -> &'static [(&'static str, Gitignore)] {
+    static MATCHERS: OnceLock<Vec<(&'static str, Gitignore)>> = OnceLock::new();
+    MATCHERS.get_or_init(|| {
+        RISKY_SECRET_PATHS
+            .iter()
+            .filter_map(|glob| {
+                let mut builder = GitignoreBuilder::new("");
+                builder.add_line(None, glob).ok()?;
+                Some((*glob, builder.build().ok()?))
+            })
+            .collect()
+    })
+}
+
+/// Raises every `secrets` Finding in a risky location to at least High and
+/// notes the glob in its evidence. Runs before suppression.
+fn raise_risky_secrets(found: &mut [Finding], path: &str) {
+    if !found.iter().any(|f| f.category == Category::Secrets) {
+        return;
+    }
+    let rel = Path::new(path);
+    if rel.has_root() {
+        return;
+    }
+    let Some(glob) = risky_matchers()
+        .iter()
+        .find(|(_, m)| m.matched_path_or_any_parents(rel, false).is_ignore())
+        .map(|(g, _)| *g)
+    else {
+        return;
+    };
+    for f in found.iter_mut().filter(|f| f.category == Category::Secrets) {
+        f.severity = f.severity.max(Severity::High);
+        f.evidence
+            .push(format!("location often assumed safe: {glob}"));
+    }
+}
 
 /// Scans files held in memory and builds one [`Report`]. Pure: no filesystem
 /// access.
@@ -135,10 +203,11 @@ pub fn scan_files(
             rule_id: FILE_PROGRESS_ID.to_string(),
             rule_name: path.clone(),
         });
-        let found = secrets::scan_text(&rules, path, text, opts.lang);
+        let mut found = secrets::scan_text(&rules, path, text, opts.lang);
         if found.is_empty() {
             continue;
         }
+        raise_risky_secrets(&mut found, path);
         let (kept, dropped) = suppress::apply(
             found,
             |p: &str| (p == path).then(|| text.clone()),
