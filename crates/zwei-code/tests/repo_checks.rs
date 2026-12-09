@@ -4,7 +4,7 @@
 use zwei_code::repo_checks::{GITIGNORE_RULE_IDS, check_gitignore};
 use zwei_code::rules::{Lang, embedded_rules};
 use zwei_code::{ScanOpts, scan_files};
-use zwei_core::{Finding, Target};
+use zwei_core::{Confidence, Finding, Target};
 
 const ENV: &str = "ai_leak.gitignore_env";
 const HISTORY: &str = "ai_leak.gitignore_agent_history";
@@ -53,6 +53,8 @@ fn missing_env_rule_fails() {
     assert!(f.evidence.iter().any(|e| e.contains(".env")));
     assert_eq!(f.cwe, ["CWE-538"]);
     assert_eq!(f.assumptions, ["repo is public"]);
+    // Exposure assumed, so confidence drops one level from high.
+    assert_eq!(f.confidence, Confidence::Medium);
     let loc = f.location.as_ref().unwrap();
     assert_eq!((loc.file.as_str(), loc.line), (".gitignore", 1));
 }
@@ -61,6 +63,20 @@ fn missing_env_rule_fails() {
 fn missing_aider_rule_fails() {
     let found = check_gitignore(&gitignore("no_aider.gitignore"), Lang::En);
     assert_eq!(ids(&found), [HISTORY]);
+    assert_eq!(found[0].confidence, Confidence::Medium);
+    let ev = &found[0].evidence;
+    assert!(ev.iter().any(|e| e.contains(".aider.chat.history.md")));
+    assert!(ev.iter().any(|e| e.contains(".aider.input.history")));
+    assert!(ev.iter().all(|e| !e.contains(".specstory")));
+}
+
+#[test]
+fn missing_specstory_rule_fails() {
+    let found = check_gitignore(&gitignore("no_specstory.gitignore"), Lang::En);
+    assert_eq!(ids(&found), [HISTORY]);
+    let ev = &found[0].evidence;
+    assert!(ev.iter().any(|e| e.contains(".specstory/history")));
+    assert!(ev.iter().all(|e| !e.contains(".aider")));
 }
 
 #[test]
@@ -98,6 +114,15 @@ fn inline_suppression_moves_finding() {
     let report = scan(gitignore("suppressed.gitignore"));
     assert!(report.findings.iter().all(|f| f.rule_id != ENV));
     assert!(report.suppressed.iter().any(|s| s.rule_id == ENV));
+}
+
+#[test]
+fn inline_suppression_works_below_line_one() {
+    let report = scan(gitignore("suppressed_later.gitignore"));
+    assert!(report.findings.iter().all(|f| f.rule_id != ENV));
+    assert!(report.suppressed.iter().any(|s| s.rule_id == ENV));
+    // The other Rule is not suppressed by a marker for a different id.
+    assert!(report.findings.iter().any(|f| f.rule_id == HISTORY));
 }
 
 #[test]

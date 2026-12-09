@@ -118,7 +118,8 @@ pub fn check_gitignore(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
         ),
     ] {
         if !missing.is_empty() {
-            out.push(finding(id, texts, missing, text.is_some(), lang));
+            let line = text.map(|t| marker_line(t, id));
+            out.push(finding(id, texts, missing, line, lang));
         }
     }
     out
@@ -133,7 +134,18 @@ fn build_matcher(text: &str) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-fn finding(id: &str, texts: &Texts, missing: &[&str], has_file: bool, lang: Lang) -> Finding {
+/// The Finding points at the line of a `zwei-ignore: <id>` comment when the
+/// `.gitignore` has one, so inline suppression works on any line; otherwise
+/// at line 1.
+fn marker_line(text: &str, id: &str) -> u32 {
+    let marker = format!("zwei-ignore: {id}");
+    text.lines()
+        .position(|l| l.contains(&marker))
+        .and_then(|i| u32::try_from(i + 1).ok())
+        .unwrap_or(1)
+}
+
+fn finding(id: &str, texts: &Texts, missing: &[&str], line: Option<u32>, lang: Lang) -> Finding {
     let mut b = Finding::new(
         id,
         Area::Code,
@@ -144,17 +156,17 @@ fn finding(id: &str, texts: &Texts, missing: &[&str], has_file: bool, lang: Lang
     )
     .describe(pick(texts.description, lang))
     .fix(pick(texts.remediation, lang))
-    .assume(ASSUMPTION)
     .confidence(zwei_core::Confidence::High)
+    .assume(ASSUMPTION)
     .cwe(CWE)
     .matched(Matched::Plain(&missing.join(",")));
     for path in missing {
         b = b.evidence(&format!("{path} not ignored"));
     }
-    if has_file {
+    if let Some(line) = line {
         b = b.place(Location {
             file: ".gitignore".to_string(),
-            line: 1,
+            line,
             column: 1,
             snippet: Vec::new(),
         });
