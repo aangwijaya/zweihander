@@ -13,7 +13,7 @@ use zwei_coding_agent::ruledef::Ctx;
 use zwei_coding_agent::tools::{Tool, catalog};
 use zwei_coding_agent::{ScanOpts, all_rules, scan_home_with};
 use zwei_core::safe_read::SafeReadError;
-use zwei_core::{Lang, Report, ScanEvent, Severity, Status};
+use zwei_core::{Finding, Lang, Report, ScanEvent, Severity, Status};
 
 fn scan(home: &FakeHome, platform: &str, bin_dirs: &[&str]) -> (Report, Vec<ScanEvent>) {
     let opts = ScanOpts {
@@ -27,6 +27,13 @@ fn scan(home: &FakeHome, platform: &str, bin_dirs: &[&str]) -> (Report, Vec<Scan
         events.push(e)
     });
     (report, events)
+}
+
+/// Only the Inventory Findings: other Rules add their own.
+fn inventory_of(report: &Report) -> Vec<&Finding> {
+    let rows = report.findings.iter();
+    rows.filter(|f| f.rule_id == "coding_agents.inventory")
+        .collect()
 }
 
 const ALL_FIVE: [(&str, &str); 5] = [
@@ -52,10 +59,10 @@ fn empty_home_has_no_findings() {
 fn five_tools_give_five_inventory_findings() {
     let home = FakeHome::new(&ALL_FIVE);
     let (report, events) = scan(&home, "linux", &[".local/bin"]);
-    assert_eq!(report.findings.len(), 5);
+    let found = inventory_of(&report);
+    assert_eq!(found.len(), 5);
     let mut keys: Vec<String> = Vec::new();
-    for f in &report.findings {
-        assert_eq!(f.rule_id, "coding_agents.inventory");
+    for f in found {
         assert_eq!(f.status, Status::Info);
         assert_eq!(f.cwe, vec!["CWE-1188".to_string()]);
         keys.push(f.evidence[0].clone());
@@ -75,16 +82,17 @@ fn five_tools_give_five_inventory_findings() {
         .iter()
         .filter(|e| matches!(e, ScanEvent::Finding { .. }))
         .count();
-    assert_eq!(streamed, 5);
+    assert_eq!(streamed, report.findings.len());
 }
 
 #[test]
 fn binary_alone_in_local_bin_is_detected() {
     let home = FakeHome::new(&[(".local/bin/jcode", "#!/bin/sh\n")]);
     let (report, _) = scan(&home, "linux", &[".local/bin"]);
-    assert_eq!(report.findings.len(), 1);
-    assert_eq!(report.findings[0].evidence[0], "Jcode");
-    assert_eq!(report.findings[0].evidence[1], ".local/bin/jcode");
+    let found = inventory_of(&report);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].evidence[0], "Jcode");
+    assert_eq!(found[0].evidence[1], ".local/bin/jcode");
 
     let none = FakeHome::new(&[(".local/bin/jcode", "")]);
     let detected = inventory::detect(&Home::new(none.root(), none.owner()), &[]);
