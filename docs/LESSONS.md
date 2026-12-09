@@ -28,8 +28,8 @@ Aturan:
 - **Masalah:** `secrets_entropy.rs` hanya memindai `src/config.ts` dan `.env`, jadi Rule baru gagal di test itu. File test-nya di luar fence, sehingga Worker berhenti dan membuat gap #66.
 - **Penyebab:** lead agent memasukkan test ke `checks` tanpa memasukkan file-nya ke fence. Gap terpisah juga tidak bisa lolos Gate, karena di `dev` test itu sudah lulus tanpa perubahan (pola yang sama dengan #60).
 - **Pelajaran:** setiap test di `checks` yang mungkin perlu diubah oleh Node harus ada di fence. Perubahan yang hanya bermakna setelah Node lain merge diperlakukan sebagai bagian dari Node itu (lebarkan fence), bukan sebagai gap terpisah.
-- **Tindak lanjut:** fence #47 dilebarkan dan #66 ditutup. Aturan fence masuk `AGENTS.md` di PR node #61 (zweihander#61). Cek otomatis "file test di `checks` ada di fence" belum dibuat.
-- **Terulang?:** pola gap-yang-gagal-di-base sama dengan #60 (2×). Kesalahan issue oleh lead agent sudah 4× (#47 `allow`, #48, #51, #47 fence). Baris `AGENTS.md` dari #61 mencakup pengujian pattern dan aturan fence ini.
+- **Tindak lanjut:** fence #47 dilebarkan dan #66 ditutup. Aturan fence masuk `AGENTS.md` di PR #68. Cek otomatis "file test di `checks` ada di fence" belum dibuat.
+- **Terulang?:** pola gap-yang-gagal-di-base sama dengan #60 (2×). Kesalahan issue oleh lead agent sudah 4× (#47 `allow`, #48, #51, #47 fence). Aturan di `AGENTS.md` (PR #68) mencakup pengujian pattern dan fence.
 
 ### 2026-12-09 — #46 Re-arm memakai branch lama, lalu membuat gap duplikat
 - **Konteks:** #46 di-re-arm setelah gap #55 (`scan.rs`) di-merge lewat PR #57.
@@ -46,8 +46,8 @@ Aturan:
   - Evidence dipotong 60 karakter, sehingga potongan secret di baris pertama tampil tanpa mask.
 - **Penyebab:** pattern ditulis lead agent tanpa dicoba pada contoh file dengan format asli.
 - **Pelajaran:** setiap pattern di issue diuji dulu pada contoh berformat asli (termasuk baris kosong di awal, huruf kecil, dan nilai URL), dan evidence Rule non-secret tidak memuat isi file di luar match.
-- **Tindak lanjut:** fixture `vulnerable_aider.md` dan `vulnerable_secret_first_line.md` di PR #53. Aturan penulis issue di `AGENTS.md`: PR node #61 (zweihander#61).
-- **Terulang?:** sama dengan 2026-12-08 #47 (`allow` dengan awalan `fake` akan membuang fixture rentan yang diawali `FAKE`). Sudah 2×: cara kerja lead agent perlu ditambahkan ke `AGENTS.md`.
+- **Tindak lanjut:** fixture `vulnerable_aider.md` dan `vulnerable_secret_first_line.md` di PR #53. Aturan penulis issue di `AGENTS.md`: PR #68.
+- **Terulang?:** sama dengan 2026-12-08 #47 (`allow` dengan awalan `fake` akan membuang fixture rentan yang diawali `FAKE`). Sudah 2×: aturannya kini ada di `AGENTS.md` (PR #68).
 
 ### 2026-12-08 — #45/#46/#48 Kuota habis terlihat seperti agen yang diam
 - **Konteks:** tiga Node OpenCode dijalankan bersamaan.
@@ -67,8 +67,8 @@ Aturan:
 - **Pelajaran:** untuk setiap filter pada Rule (`entropy`, `allow`, `keywords`, `not_pattern`, `files`), buat satu fixture yang cocok dengan pattern dan **hanya** dibuang oleh filter itu, lalu pastikan menghapus filter itu membuat test gagal.
 - **Tindak lanjut:**
   - `secrets_entropy.rs` dan `low_entropy.txt` (PR #40) mewajibkan ini untuk `entropy`.
-  - `rule_filters.rs` dan `fixtures/rule_filters/manifest.toml` mewajibkan ini untuk `allow`, `not_pattern`, dan `keywords` (non-`secrets`): PR node #61 (zweihander#61). `files` belum dicek mesin.
-- **Terulang?:** 4×. Calon pemeriksaan generik seperti `secrets_entropy.rs` untuk `allow`, `keywords`, dan `not_pattern`.
+  - `rule_filters.rs` dan `fixtures/rule_filters/manifest.toml` mewajibkan ini untuk `allow`, `not_pattern`, dan `keywords` (non-`secrets`): PR #68. `files` belum dicek mesin.
+- **Terulang?:** 4×: kini dicek mesin (PR #40 dan PR #68).
 
 ### 2026-12-07 — #19/#23/#48 Secret bocor lewat snippet atau evidence Rule lain
 - **Konteks:** masking di matcher.
