@@ -1,8 +1,508 @@
-//! Markdown report (stub; filled in by a later M5 node).
+//! Markdown report.
+//!
+//! The report is shared outside the team and part of its content comes from
+//! untrusted repos, so every Target-derived string passes through
+//! [`escape_invisible`] and is then either written as inline code, put in a
+//! fenced code block, or escaped as prose. Fingerprints are never written
+//! (ADR 0009).
 
-use crate::{Lang, Report};
+use std::fmt::Write as _;
+
+use crate::summary::{
+    EXPOSURES, SEVERITIES, area_name, display_order, matrix, scores, top_outside,
+};
+use crate::text::escape_invisible;
+use crate::{Area, Confidence, Exposure, Finding, Lang, Report, Severity, Status, Target};
 
 /// Render `report` as Markdown.
-pub fn to_markdown(_report: &Report, _lang: Lang) -> String {
-    String::new()
+pub fn to_markdown(report: &Report, lang: Lang) -> String {
+    let t = Words::new(lang);
+    let mut out = String::new();
+
+    out.push_str("# Zweihander report\n\n");
+
+    // Targets.
+    let _ = writeln!(out, "## {}\n", t.targets);
+    for target in &report.targets {
+        let _ = writeln!(out, "- {}", target_line(target, &t));
+    }
+    if report.targets.is_empty() {
+        let _ = writeln!(out, "- {}", t.none);
+    }
+    let _ = writeln!(
+        out,
+        "- {}: {}",
+        t.finished,
+        code(&crate::format_utc(report.finished_at))
+    );
+    let _ = writeln!(out, "- {}: {}\n", t.version, code(&report.zwei_version));
+
+    // Executive summary.
+    let _ = writeln!(out, "## {}\n", t.summary);
+    let _ = writeln!(out, "### {}\n", t.matrix);
+    let _ = write!(out, "| {} / {} |", t.exposure, t.severity);
+    for s in SEVERITIES {
+        let _ = write!(out, " {} |", t.severity_name(s));
+    }
+    out.push_str("\n|---|");
+    for _ in SEVERITIES {
+        out.push_str("---:|");
+    }
+    out.push('\n');
+    let m = matrix(&report.findings);
+    for (row, e) in EXPOSURES.iter().enumerate() {
+        let _ = write!(out, "| {} |", exposure_name(*e));
+        for count in m[row] {
+            let _ = write!(out, " {count} |");
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+
+    let _ = writeln!(out, "### {}\n", t.top_outside);
+    let top = top_outside(&report.findings, 5);
+    if top.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    } else {
+        for f in top {
+            let loc = location_inline(f).unwrap_or_else(|| t.no_location.to_string());
+            let _ = writeln!(
+                out,
+                "- {} ({}) — {}",
+                prose(&f.title),
+                t.severity_name(f.severity),
+                loc
+            );
+        }
+        out.push('\n');
+    }
+
+    let _ = writeln!(out, "### {}\n", t.scores);
+    let sc = scores(&report.findings);
+    if sc.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    } else {
+        for (area, score) in sc {
+            let _ = writeln!(out, "- {}: {score}/100", area_name(area));
+        }
+        out.push('\n');
+    }
+
+    // Findings per Area.
+    let _ = writeln!(out, "## {}\n", t.findings);
+    let mut shown: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| matches!(f.status, Status::Fail | Status::Error))
+        .collect();
+    shown.sort_by(|a, b| display_order(a, b));
+    if shown.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    }
+    let mut areas: Vec<Area> = Vec::new();
+    for f in &shown {
+        if !areas.contains(&f.area) {
+            areas.push(f.area);
+        }
+    }
+    for area in areas {
+        let _ = writeln!(out, "### {}\n", area_name(area));
+        for f in shown.iter().filter(|f| f.area == area) {
+            finding_block(&mut out, f, &t);
+        }
+    }
+
+    // Skipped and info.
+    let _ = writeln!(out, "## {}\n", t.skipped_info);
+    let mut rest: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| matches!(f.status, Status::Skipped | Status::Info))
+        .collect();
+    rest.sort_by(|a, b| display_order(a, b));
+    if rest.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    } else {
+        for f in rest {
+            let label = if f.status == Status::Skipped {
+                t.skipped
+            } else {
+                t.info
+            };
+            let _ = write!(out, "- {label}: {} — {}", code(&f.rule_id), prose(&f.title));
+            if f.status == Status::Skipped && !f.evidence.is_empty() {
+                let reason = f.evidence.join("; ");
+                let _ = write!(out, " ({}: {})", t.reason, code(&reason));
+            }
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+
+    // Context and suppressions.
+    let _ = writeln!(out, "## {}\n", t.context);
+    let _ = writeln!(out, "### {}\n", t.applied_context);
+    if report.applied_context.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    } else {
+        for c in &report.applied_context {
+            let _ = writeln!(out, "- {}", code(c));
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(out, "### {}\n", t.suppressed);
+    if report.suppressed.is_empty() {
+        let _ = writeln!(out, "{}\n", t.none);
+    } else {
+        for s in &report.suppressed {
+            let _ = writeln!(
+                out,
+                "- {} — {}: {} — {}: {}",
+                code(&s.rule_id),
+                t.source,
+                code(&s.source),
+                t.reason,
+                code(&s.reason)
+            );
+        }
+        out.push('\n');
+    }
+
+    // Closing note.
+    let _ = writeln!(out, "## {}\n", t.notes);
+    let _ = writeln!(out, "{}", t.closing);
+    out
+}
+
+fn finding_block(out: &mut String, f: &Finding, t: &Words) {
+    let _ = writeln!(out, "#### {}\n", prose(&f.title));
+    let _ = writeln!(out, "- {}: {}", t.severity, t.severity_name(f.severity));
+    let _ = writeln!(out, "- {}: {}", t.status, t.status_name(f.status));
+    let _ = writeln!(out, "- {}: {}", t.exposure, exposure_name(f.exposure));
+    let _ = writeln!(out, "- {}: {}", t.confidence, confidence_name(f.confidence));
+    let _ = writeln!(out, "- {}: {}", t.rule, code(&f.rule_id));
+    if let Some(loc) = location_inline(f) {
+        let _ = writeln!(out, "- {}: {loc}", t.location);
+    }
+    if !f.cwe.is_empty() {
+        let _ = writeln!(out, "- CWE: {}", join_code(&f.cwe));
+    }
+    if !f.owasp.is_empty() {
+        let _ = writeln!(out, "- OWASP: {}", join_code(&f.owasp));
+    }
+    if let Some(cvss) = &f.cvss {
+        let _ = writeln!(out, "- CVSS ({}): {}", t.estimate, code(cvss));
+    }
+    out.push('\n');
+
+    if !f.description.is_empty() {
+        let _ = writeln!(out, "{}\n", prose(&f.description));
+    }
+    if !f.evidence.is_empty() {
+        let _ = writeln!(out, "**{}**\n", t.evidence);
+        block(out, &f.evidence);
+    }
+    if let Some(l) = &f.location
+        && !l.snippet.is_empty()
+    {
+        let _ = writeln!(out, "**{}**\n", t.snippet);
+        block(out, &l.snippet);
+    }
+    if let Some(h) = &f.http {
+        let _ = writeln!(out, "**HTTP**\n");
+        let mut lines = vec![format!("{} {} {}", h.method, h.url, h.status)];
+        lines.extend(h.body_excerpt.lines().map(str::to_string));
+        block(out, &lines);
+    }
+    if !f.assumptions.is_empty() {
+        let _ = writeln!(out, "**{}**\n", t.assumptions);
+        for a in &f.assumptions {
+            let _ = writeln!(out, "- {}", prose(a));
+        }
+        out.push('\n');
+    }
+    if !f.remediation.is_empty() {
+        let _ = writeln!(out, "**{}**\n", t.remediation);
+        let _ = writeln!(out, "{}\n", prose(&f.remediation));
+    }
+}
+
+fn target_line(target: &Target, t: &Words) -> String {
+    match target {
+        Target::Codebase {
+            path, git_commit, ..
+        } => {
+            let mut s = format!("{}: {}", t.codebase, code(path));
+            if let Some(c) = git_commit {
+                let _ = write!(s, ", {}: {}", t.commit, code(c));
+            }
+            s
+        }
+        Target::CodingAgents { users, platform } => format!(
+            "{}: {}, {}: {}",
+            t.coding_agents,
+            join_code(users),
+            t.platform,
+            code(platform)
+        ),
+        Target::Host(h) => format!(
+            "Host: {}, {}, {}",
+            code(&h.hostname),
+            code(&h.os),
+            code(&h.kernel)
+        ),
+        Target::Web { targets, mode } => {
+            format!("Web: {}, {}: {}", join_code(targets), t.mode, code(mode))
+        }
+        Target::CloudAccount { provider, account } => {
+            format!("Cloud Account: {}, {}", code(provider), code(account))
+        }
+    }
+}
+
+fn location_inline(f: &Finding) -> Option<String> {
+    f.location
+        .as_ref()
+        .map(|l| code(&format!("{}:{}:{}", l.file, l.line, l.column)))
+}
+
+fn join_code(items: &[String]) -> String {
+    items.iter().map(|i| code(i)).collect::<Vec<_>>().join(", ")
+}
+
+/// Longest run of consecutive backticks in `s`.
+fn longest_backtick_run(s: &str) -> usize {
+    let mut best = 0;
+    let mut run = 0;
+    for c in s.chars() {
+        if c == '`' {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    best
+}
+
+/// Untrusted single-line value as inline code. `|` is escaped so it is also
+/// safe inside a table cell.
+fn code(s: &str) -> String {
+    let s = escape_invisible(s).replace('|', "\\|");
+    let fence = "`".repeat(longest_backtick_run(&s) + 1);
+    if s.starts_with('`') || s.ends_with('`') {
+        format!("{fence} {s} {fence}")
+    } else if s.is_empty() {
+        "` `".to_string()
+    } else {
+        format!("{fence}{s}{fence}")
+    }
+}
+
+/// Untrusted lines as a fenced code block, longer fence than any backtick run.
+fn block(out: &mut String, lines: &[String]) {
+    let lines: Vec<String> = lines.iter().map(|l| escape_invisible(l)).collect();
+    let longest = lines
+        .iter()
+        .map(|l| longest_backtick_run(l))
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    let _ = writeln!(out, "{fence}");
+    for l in &lines {
+        let _ = writeln!(out, "{l}");
+    }
+    let _ = writeln!(out, "{fence}\n");
+}
+
+/// Text as a single prose line with Markdown/HTML-significant characters
+/// neutralised so it cannot become HTML, an image, a link or a heading.
+fn prose(s: &str) -> String {
+    let s = escape_invisible(s);
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '[' | ']' | '(' | ')' | '!' | '*' | '_' | '#' | '`' | '|' | '~' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn exposure_name(e: Exposure) -> &'static str {
+    match e {
+        Exposure::Internet => "internet",
+        Exposure::Repo => "repo",
+        Exposure::Content => "content",
+        Exposure::Network => "network",
+        Exposure::Local => "local",
+    }
+}
+
+fn confidence_name(c: Confidence) -> &'static str {
+    match c {
+        Confidence::Low => "low",
+        Confidence::Medium => "medium",
+        Confidence::High => "high",
+        Confidence::Confirmed => "confirmed",
+    }
+}
+
+/// Section titles and labels in one language.
+struct Words {
+    lang: Lang,
+    targets: &'static str,
+    finished: &'static str,
+    version: &'static str,
+    codebase: &'static str,
+    commit: &'static str,
+    coding_agents: &'static str,
+    platform: &'static str,
+    mode: &'static str,
+    summary: &'static str,
+    matrix: &'static str,
+    top_outside: &'static str,
+    scores: &'static str,
+    findings: &'static str,
+    skipped_info: &'static str,
+    context: &'static str,
+    applied_context: &'static str,
+    suppressed: &'static str,
+    notes: &'static str,
+    closing: &'static str,
+    none: &'static str,
+    no_location: &'static str,
+    severity: &'static str,
+    status: &'static str,
+    exposure: &'static str,
+    confidence: &'static str,
+    rule: &'static str,
+    location: &'static str,
+    estimate: &'static str,
+    evidence: &'static str,
+    snippet: &'static str,
+    assumptions: &'static str,
+    remediation: &'static str,
+    skipped: &'static str,
+    info: &'static str,
+    reason: &'static str,
+    source: &'static str,
+}
+
+impl Words {
+    fn new(lang: Lang) -> Words {
+        match lang {
+            Lang::En => Words {
+                lang,
+                targets: "Target and time",
+                finished: "Finished",
+                version: "Version",
+                codebase: "Codebase",
+                commit: "commit",
+                coding_agents: "Coding Agents",
+                platform: "platform",
+                mode: "mode",
+                summary: "Executive summary",
+                matrix: "Exposure × Severity (failed Findings)",
+                top_outside: "Top Outside Findings",
+                scores: "Hardening Score per Area",
+                findings: "Findings",
+                skipped_info: "Skipped and info",
+                context: "Context and suppressions",
+                applied_context: "Applied context",
+                suppressed: "Suppressed Findings",
+                notes: "Notes",
+                closing: "This analysis is static, and severity here is not a CVSS score.",
+                none: "none",
+                no_location: "no location",
+                severity: "Severity",
+                status: "Status",
+                exposure: "Exposure",
+                confidence: "Confidence",
+                rule: "Rule",
+                location: "Location",
+                estimate: "estimate",
+                evidence: "Evidence",
+                snippet: "Snippet",
+                assumptions: "Assumptions",
+                remediation: "Remediation",
+                skipped: "Skipped",
+                info: "Info",
+                reason: "reason",
+                source: "source",
+            },
+            Lang::Id => Words {
+                lang,
+                targets: "Target dan waktu",
+                finished: "Selesai",
+                version: "Versi",
+                codebase: "Codebase",
+                commit: "commit",
+                coding_agents: "Coding Agents",
+                platform: "platform",
+                mode: "mode",
+                summary: "Ringkasan eksekutif",
+                matrix: "Exposure × Severity (Finding gagal)",
+                top_outside: "Outside Finding teratas",
+                scores: "Hardening Score per Area",
+                findings: "Temuan",
+                skipped_info: "Dilewati dan info",
+                context: "Konteks dan supresi",
+                applied_context: "Konteks yang diterapkan",
+                suppressed: "Finding yang disupresi",
+                notes: "Catatan",
+                closing: "Analisis ini bersifat statis, dan severity di sini bukan skor CVSS.",
+                none: "tidak ada",
+                no_location: "tanpa lokasi",
+                severity: "Severity",
+                status: "Status",
+                exposure: "Exposure",
+                confidence: "Confidence",
+                rule: "Rule",
+                location: "Lokasi",
+                estimate: "estimasi",
+                evidence: "Evidence",
+                snippet: "Snippet",
+                assumptions: "Assumption",
+                remediation: "Perbaikan",
+                skipped: "Dilewati",
+                info: "Info",
+                reason: "alasan",
+                source: "sumber",
+            },
+        }
+    }
+
+    fn severity_name(&self, s: Severity) -> &'static str {
+        match (self.lang, s) {
+            (Lang::En, Severity::Critical) => "Critical",
+            (Lang::En, Severity::High) => "High",
+            (Lang::En, Severity::Medium) => "Medium",
+            (Lang::En, Severity::Low) => "Low",
+            (Lang::Id, Severity::Critical) => "Kritis",
+            (Lang::Id, Severity::High) => "Tinggi",
+            (Lang::Id, Severity::Medium) => "Sedang",
+            (Lang::Id, Severity::Low) => "Rendah",
+            (_, Severity::Info) => "Info",
+        }
+    }
+
+    fn status_name(&self, s: Status) -> &'static str {
+        match (self.lang, s) {
+            (Lang::En, Status::Fail) => "fail",
+            (Lang::Id, Status::Fail) => "gagal",
+            (_, Status::Error) => "error",
+            (Lang::En, Status::Pass) => "pass",
+            (Lang::Id, Status::Pass) => "lulus",
+            (_, Status::Info) => "info",
+            (Lang::En, Status::Skipped) => "skipped",
+            (Lang::Id, Status::Skipped) => "dilewati",
+        }
+    }
 }
