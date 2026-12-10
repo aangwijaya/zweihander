@@ -601,10 +601,10 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 | `c` | Ganti confidence minimum: Low → Medium → High → Confirmed |
 | `p` | Tampilkan/sembunyikan Finding yang lulus (default: disembunyikan) |
 | `o` | Ganti urutan: per severity atau per Area |
-| `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo) |
+| `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo). Tanpa shell, dijalankan dari folder home supaya config editor di repo tidak ikut termuat, dan hanya untuk file biasa di dalam repo |
 | `r` | Scan ulang dengan mode yang sama |
 | `R` | Hanya di `zwei host`: scan ulang dengan sudo (suspend TUI → `sudo -v` → kembali) |
-| `e` / `m` | Ekspor laporan ke JSON / Markdown di direktori kerja |
+| `e` / `m` | Ekspor laporan ke JSON / Markdown di direktori kerja (file baru bermode 0600, tidak pernah menimpa) |
 | `?` | Popup bantuan, konteks yang diterapkan, dan supresi |
 | `q`, `Ctrl+C` | Keluar |
 
@@ -632,11 +632,11 @@ zwei attack [--active-probes]           # v0.4
 zwei --report FILE                      # buka laporan tanpa scan
 ```
 
-**Opsi umum:** `--format text|json|md|sarif|html` dan `-o FILE` (tanpa `--format`, `zwei` membuka TUI), `--fail-on <severity>`, `--baseline FILE`, `--lang en|id` (default `en`), `--no-mouse`, `-h`, `-V`.
+**Opsi umum:** `--format text|json|md|sarif|html` dan `-o FILE` (tanpa `--format`, `zwei` membuka TUI; kalau stdout bukan terminal, atau ada `-o`, `--fail-on`, atau `--baseline`, hasilnya teks), `--fail-on <severity>`, `--baseline FILE`, `--lang en|id` (default `en`), `--no-mouse`, `-h`, `-V`.
 
 **Mode CI (setara TUI sejak v0.1)**
 
-- `--format sarif` untuk upload ke GitHub Code Scanning. Fingerprint dimasukkan ke `partialFingerprints` (`"zweiFingerprint/v1"`), sehingga GitHub mengenali alert yang sama antar-commit. Exposure dan Assumption ikut sebagai `properties`.
+- `--format sarif` untuk upload ke GitHub Code Scanning. Fingerprint dimasukkan ke `partialFingerprints`, sebagai `"zweiFingerprint/v1"` dan sebagai `"primaryLocationLineHash"` (satu-satunya kunci yang dipakai GitHub), sehingga GitHub mengenali alert yang sama antar-commit. Exposure dan Assumption ikut sebagai `properties`.
 - `--baseline FILE` menerima laporan JSON sebelumnya: hanya Finding dengan Fingerprint baru yang dilaporkan, dan `--fail-on` hanya berlaku untuk Finding baru itu.
 - Exit code `zwei`: `0` sukses, `1` ada Finding baru setara atau di atas `--fail-on`, `2` argumen salah, `3` error saat scan atau gagal menulis/membuka file.
 
