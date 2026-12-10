@@ -260,7 +260,9 @@ fn failures_are_sorted_by_severity() {
         .collect();
     assert!(failed.len() >= 5, "{t}");
     assert!(failed.is_sorted(), "{t}");
-    assert_eq!(failed[0], 0, "{t}");
+    // Inside a container (/.dockerenv or /run/.containerenv) the Lethal
+    // Trifecta drops from critical to high, so the top may be either.
+    assert!(failed[0] <= 1, "{t}");
     assert!(*failed.last().unwrap() >= 3, "{t}");
 }
 
