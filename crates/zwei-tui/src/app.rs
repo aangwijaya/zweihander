@@ -212,6 +212,30 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: ScanEvent) {
+        self.on_events([event]);
+    }
+
+    /// Take several events at once. The table is sorted and filtered only
+    /// once, so a burst of thousands of Findings stays fast.
+    pub fn on_events(&mut self, events: impl IntoIterator<Item = ScanEvent>) {
+        let before = self.items.len();
+        for event in events {
+            self.take(event);
+        }
+        if self.items.len() != before {
+            self.refresh();
+        }
+    }
+
+    /// The scan of one Area ended. Not every scan reports progress, so its
+    /// share of the progress bar is filled here.
+    pub fn area_done(&mut self, area: Area) {
+        if let Some(total) = self.totals.get(&area) {
+            self.done.insert(area, *total);
+        }
+    }
+
+    fn take(&mut self, event: ScanEvent) {
         match event {
             ScanEvent::Started {
                 target,
@@ -241,10 +265,7 @@ impl App {
                     &rule_name
                 });
             }
-            ScanEvent::Finding { finding } => {
-                self.push(finding);
-                self.refresh();
-            }
+            ScanEvent::Finding { finding } => self.push(finding),
             ScanEvent::Finished { .. } => {}
         }
     }
@@ -1087,14 +1108,21 @@ fn haystack(f: &Finding) -> String {
 /// A copy of `f` for display: every string went through `escape_invisible`.
 fn escape_finding(f: &Finding) -> Finding {
     let e = |s: &String| escape_invisible(s);
+    // Line breaks stay in the texts the Detail panel shows line by line.
+    let lines = |s: &String| {
+        s.lines()
+            .map(escape_invisible)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let ev = |v: &Vec<String>| v.iter().map(|s| escape_invisible(s)).collect::<Vec<_>>();
     let mut out = f.clone();
     out.rule_id = e(&f.rule_id);
     out.assumptions = ev(&f.assumptions);
     out.title = e(&f.title);
-    out.description = e(&f.description);
+    out.description = lines(&f.description);
     out.evidence = ev(&f.evidence);
-    out.remediation = e(&f.remediation);
+    out.remediation = lines(&f.remediation);
     if let Some(l) = &mut out.location {
         l.file = e(&l.file);
         l.snippet = ev(&l.snippet);
@@ -1104,7 +1132,7 @@ fn escape_finding(f: &Finding) -> Finding {
         h.url = e(&h.url);
         h.request_headers = ev(&h.request_headers);
         h.response_headers = ev(&h.response_headers);
-        h.body_excerpt = e(&h.body_excerpt);
+        h.body_excerpt = lines(&h.body_excerpt);
     }
     out
 }

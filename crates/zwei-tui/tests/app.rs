@@ -8,7 +8,9 @@ use zwei_core::{
     Area, Category, Confidence, Exposure, Finding, HttpEvidence, Location, Report, ScanEvent,
     Severity, Status, Target,
 };
-use zwei_tui::app::{Action, App, ExportFormat, FILTER_ROWS, Mode, Panel, SortMode, ViewKind};
+use zwei_tui::app::{
+    Action, App, ExportFormat, FILTER_ROWS, Mode, PAGE, Panel, SortMode, ViewKind,
+};
 
 const SEVS: [Severity; 5] = [
     Severity::Info,
@@ -227,6 +229,13 @@ fn view_panel_selects_view_and_toggles_areas() {
     assert_eq!(app.view(), ViewKind::Outside);
     ch(&mut app, 'j');
     assert_eq!(app.view(), ViewKind::Inside);
+    ch(&mut app, 'k');
+    assert_eq!(app.view(), ViewKind::Outside);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.view(), ViewKind::All);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.view(), ViewKind::All);
+    ch(&mut app, '3');
     press(&mut app, KeyCode::Down);
     assert_eq!(app.view(), ViewKind::Area(Area::Code));
     // Enter on an Area opens it, and shows its Categories.
@@ -1334,4 +1343,88 @@ fn ten_thousand_random_keys_and_events() {
         assert!(app.detail_scroll() <= app.detail_lines().len());
     }
     assert!(quits > 0);
+}
+
+#[test]
+fn page_keys_scroll_detail_by_a_page() {
+    let mut f = finding(1);
+    f.evidence = (0..50).map(|i| format!("e{i}")).collect();
+    let mut app = loaded(vec![f]);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(app.detail_scroll(), PAGE);
+    press(&mut app, KeyCode::PageDown);
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(app.detail_scroll(), PAGE);
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(app.detail_scroll(), 0);
+}
+
+#[test]
+fn multi_line_text_stays_on_its_own_lines() {
+    let mut f = finding(1);
+    f.description = "first\nsecond\r\nth\u{1b}ird".into();
+    f.remediation = "1. rotate\n2. remove".into();
+    f.evidence = vec!["one\ntwo".into()];
+    f.http = Some(HttpEvidence {
+        method: "GET".into(),
+        url: "http://x/".into(),
+        status: 200,
+        request_headers: vec![],
+        response_headers: vec![],
+        body_excerpt: "a\nb".into(),
+    });
+    let app = loaded(vec![f]);
+    let lines = app.detail_lines();
+    for want in [
+        "first",
+        "second",
+        "th\\u{1B}ird",
+        "1. rotate",
+        "2. remove",
+        "  a",
+        "  b",
+        // Evidence is one item per line, so its line break is made visible.
+        "  one\\u{A}two",
+    ] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} in {lines:?}");
+    }
+    assert!(lines.iter().all(|l| !l.contains('\n')));
+}
+
+#[test]
+fn many_events_at_once_give_the_same_result() {
+    let mut one = App::new();
+    let mut all = App::new();
+    let events = || {
+        data(60)
+            .into_iter()
+            .map(|finding| ScanEvent::Finding { finding })
+    };
+    for e in events() {
+        one.on_event(e);
+    }
+    all.on_events(events());
+    assert_eq!(titles(&one), titles(&all));
+    assert!(!titles(&all).is_empty());
+    assert_valid(&all);
+}
+
+#[test]
+fn a_finished_area_fills_its_share_of_the_progress() {
+    let mut app = App::new();
+    app.area_done(Area::CodingAgents);
+    assert_eq!(app.progress(), (0, 0));
+    app.on_event(started(
+        Target::CodingAgents {
+            users: vec![],
+            platform: "linux".into(),
+        },
+        18,
+    ));
+    assert_eq!(app.progress(), (0, 18));
+    app.area_done(Area::CodingAgents);
+    assert_eq!(app.progress(), (18, 18));
+    assert!(app.is_scanning(), "only finish() ends the scan");
 }
