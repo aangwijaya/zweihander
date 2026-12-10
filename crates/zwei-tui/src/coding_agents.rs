@@ -4,9 +4,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use zwei_code::ScanError;
+use zwei_code::secrets::escape_invisible;
 use zwei_coding_agent::{ScanOpts, platform, scan_home};
 use zwei_core::score::hardening_score;
-use zwei_core::{Area, Lang, Report, Status};
+use zwei_core::{Area, Finding, Lang, Report, Status};
 
 use crate::{EXIT_ARG, EXIT_ERROR, EXIT_OK, Format, counts_line, exposure_name, severity_name};
 
@@ -167,7 +168,7 @@ fn render_text(report: &Report, user: &str, platform: &str, lang: Lang) -> Strin
             exposure_name(f.exposure),
             f.rule_id,
             f.title,
-            f.evidence.join(" "),
+            evidence(f),
         ));
     }
     for f in &report.findings {
@@ -176,7 +177,7 @@ fn render_text(report: &Report, user: &str, platform: &str, lang: Lang) -> Strin
             Status::Skipped => "skipped",
             _ => continue,
         };
-        lines.push(format!("{label} {} {}", f.rule_id, f.evidence.join(" ")));
+        lines.push(format!("{label} {} {}", f.rule_id, evidence(f)));
     }
 
     let score = hardening_score(&report.findings, Area::CodingAgents)
@@ -184,4 +185,10 @@ fn render_text(report: &Report, user: &str, platform: &str, lang: Lang) -> Strin
     lines.push(format!("{score_label}: {score}"));
     lines.push(counts_line(&report.findings));
     lines.join("\n") + "\n"
+}
+
+/// The evidence on one line. Server and event names come from config files, so
+/// control characters in them are escaped before they reach the terminal.
+fn evidence(f: &Finding) -> String {
+    escape_invisible(&f.evidence.join("; "))
 }

@@ -1,10 +1,10 @@
 //! Entry point for the `zwei` CLI.
 //!
-//! Milestone M2.9: `zwei code <PATH>` runs [`zwei_code::scan_codebase`],
-//! applies `[context]` from `zwei.toml`, and prints `text` or `json`.
-//! `--version` still works. The TUI and every other subcommand arrive in M5,
-//! so anything else exits with code 2, matching the CLI section of
-//! `docs/SPEC.md`.
+//! `zwei code <PATH>` runs [`zwei_code::scan_codebase`], applies `[context]`
+//! from `zwei.toml`, and prints `text` or `json`. `zwei coding-agents` scans
+//! the user's home (see [`coding_agents`]). `--version` works too. The TUI and
+//! every other subcommand arrive in M5, so anything else exits with code 2,
+//! matching the CLI section of `docs/SPEC.md`.
 
 #![forbid(unsafe_code)]
 

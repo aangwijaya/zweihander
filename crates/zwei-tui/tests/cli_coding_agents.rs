@@ -113,7 +113,9 @@ fn five_coding_agents_each_with_a_trifecta() {
         );
     }
     assert!(t.contains("Coding Agents of zwei-cli-ca-"), "{t}");
-    assert!(t.contains("Hardening Score: "), "{t}");
+    let score = t.lines().find_map(|l| l.strip_prefix("Hardening Score: "));
+    let score: u8 = score.unwrap().parse().expect("a score, not `-`");
+    assert!((1..100).contains(&score), "{t}");
     assert!(t.contains("fail: "), "{t}");
 
     let report = json(&home, &[]);
@@ -181,6 +183,19 @@ fn lang_shell_history_and_output_file() {
     assert!(id.contains("Coding Agent milik"), "{id}");
     assert!(id.contains("Skor Hardening"), "{id}");
     assert!(!id.contains("Hardening Score"));
+    // The Findings follow the language too, not only the labels.
+    let title = |r: &Report| {
+        let f = r.findings.iter();
+        f.filter(|f| f.rule_id == "coding_agents.inventory")
+            .map(|f| f.title.clone())
+            .next()
+            .unwrap()
+    };
+    assert_eq!(title(&json(&home, &[])), "Coding Agent installed");
+    assert_eq!(
+        title(&json(&home, &["--lang", "id"])),
+        "Coding Agent terpasang"
+    );
 
     let has_history = |r: &Report| {
         r.findings
@@ -206,7 +221,74 @@ fn bad_arguments_and_home() {
     assert_eq!(run(&home, &["--format", "sarif"]).status.code(), Some(2));
     assert_eq!(run(&home, &["--bogus"]).status.code(), Some(2));
     assert_eq!(run(&home, &["extra"]).status.code(), Some(2));
-    assert_eq!(run_with("relative/home", &[]).status.code(), Some(3));
+    // `.` exists, so only the absolute-path check can refuse it.
+    for relative in ["relative/home", ".", ""] {
+        assert_eq!(run_with(relative, &[]).status.code(), Some(3));
+    }
+    for incomplete in ["--format", "-o", "--lang"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+            .args(["coding-agents", incomplete])
+            .env("HOME", &home.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{incomplete}");
+    }
+    assert_eq!(run(&home, &["--lang", "fr"]).status.code(), Some(2));
+    let file = home.0.join("file");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(run_with(file.to_str().unwrap(), &[]).status.code(), Some(3));
+    assert_eq!(
+        run(&home, &["-o", "/nonexistent-zwei/out"]).status.code(),
+        Some(3)
+    );
+}
+
+#[test]
+fn failures_are_sorted_by_severity() {
+    let home = Home::new(&ALL_TOOLS);
+    home.write(".ssh/id_ed25519", "FAKE EXAMPLE key\n");
+    let t = text(&run(&home, &[]));
+    let rank = |l: &&str| {
+        ["critical ", "high ", "medium ", "low ", "info "]
+            .iter()
+            .position(|s| l.starts_with(s))
+    };
+    let failed: Vec<usize> = t
+        .lines()
+        .filter(|l| l.contains(" content ") || l.contains(" local "))
+        .filter_map(|l| rank(&l))
+        .collect();
+    assert!(failed.len() >= 5, "{t}");
+    assert!(failed.is_sorted(), "{t}");
+    assert_eq!(failed[0], 0, "{t}");
+    assert!(*failed.last().unwrap() >= 3, "{t}");
+}
+
+#[test]
+fn control_characters_in_config_names_are_escaped() {
+    let home = Home::new(&[(
+        ".claude.json",
+        r#"{"mcpServers":{"a\u001b[2Jb\nfake line\u202e":{"command":"node"}}}"#,
+    )]);
+    let t = text(&run(&home, &[]));
+    assert!(t.contains("[2Jb"), "{t}");
+    assert!(!t.contains('\u{1b}') && !t.contains('\u{202e}'), "{t:?}");
+    assert!(!t.lines().any(|l| l.starts_with("fake line")), "{t}");
+}
+
+/// Only root can exercise this; the test container runs as root.
+#[test]
+fn root_is_refused_without_allow_root() {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let is_root = zwei_code::euid_from_status(&status) == Some(0);
+    let home = Home::new(&[]);
+    let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+        .arg("coding-agents")
+        .env("HOME", &home.0)
+        .output()
+        .unwrap();
+    let want = if is_root { Some(2) } else { Some(0) };
+    assert_eq!(out.status.code(), want);
     assert_eq!(
         run_with("/nonexistent-zwei-home", &[]).status.code(),
         Some(3)
@@ -306,7 +388,13 @@ fn symlinked_and_fifo_configs_are_skipped_without_hanging() {
         .iter()
         .filter(|f| f.status == Status::Skipped)
         .collect();
-    assert!(skipped.len() >= 2, "{skipped:?}");
+    for path in [".claude/settings.json", ".codex/config.toml"] {
+        let hits = skipped
+            .iter()
+            .filter(|f| f.rule_id == "coding_agents.config_unreadable")
+            .filter(|f| f.evidence.iter().any(|e| e == path));
+        assert_eq!(hits.count(), 1, "{path}: {skipped:?}");
+    }
     let t = text(&run(&home, &[]));
     assert!(t.lines().any(|l| l.starts_with("skipped ")), "{t}");
 }
