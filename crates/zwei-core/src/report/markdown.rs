@@ -130,9 +130,12 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
                 t.info
             };
             let _ = write!(out, "- {label}: {} — {}", code(&f.rule_id), prose(&f.title));
-            if f.status == Status::Skipped && !f.evidence.is_empty() {
-                let reason = f.evidence.join("; ");
-                let _ = write!(out, " ({}: {})", t.reason, code(&reason));
+            // `skipped` puts the reason first; the rest says what was skipped.
+            if let (Status::Skipped, [reason, rest @ ..]) = (f.status, f.evidence.as_slice()) {
+                let _ = write!(out, " ({}: {})", t.reason, code(reason));
+                if !rest.is_empty() {
+                    let _ = write!(out, ": {}", join_code(rest));
+                }
             }
             out.push('\n');
         }
@@ -217,7 +220,8 @@ fn finding_block(out: &mut String, f: &Finding, t: &Words) {
     if !f.assumptions.is_empty() {
         let _ = writeln!(out, "**{}**\n", t.assumptions);
         for a in &f.assumptions {
-            let _ = writeln!(out, "- {}", prose(a));
+            // An Assumption can name a file of the Target.
+            let _ = writeln!(out, "- {}", code(a));
         }
         out.push('\n');
     }
@@ -285,10 +289,10 @@ fn longest_backtick_run(s: &str) -> usize {
     best
 }
 
-/// Untrusted single-line value as inline code. `|` is escaped so it is also
-/// safe inside a table cell.
+/// Untrusted single-line value as inline code. Not for table cells, where `|`
+/// would need a backslash that shows up everywhere else.
 fn code(s: &str) -> String {
-    let s = escape_invisible(s).replace('|', "\\|");
+    let s = escape_invisible(s);
     let fence = "`".repeat(longest_backtick_run(&s) + 1);
     if s.starts_with('`') || s.ends_with('`') {
         format!("{fence} {s} {fence}")
@@ -316,12 +320,16 @@ fn block(out: &mut String, lines: &[String]) {
 }
 
 /// Text as a single prose line with Markdown/HTML-significant characters
-/// neutralised so it cannot become HTML, an image, a link or a heading.
+/// neutralised so it cannot become HTML, an image, a link or a heading. Bare
+/// URLs and `@names`, which GitHub turns into links on its own, are broken up.
 fn prose(s: &str) -> String {
     let s = escape_invisible(s);
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    for (i, c) in s.char_indices() {
         match c {
+            ':' if s[i..].starts_with("://") => out.push_str("\\:"),
+            '.' if s[..i].to_ascii_lowercase().ends_with("www") => out.push_str("\\."),
+            '@' => out.push_str("@<!-- -->"),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -450,8 +458,8 @@ impl Words {
                 summary: "Ringkasan eksekutif",
                 matrix: "Exposure × Severity (Finding gagal)",
                 top_outside: "Outside Finding teratas",
-                scores: "Hardening Score per Area",
-                findings: "Temuan",
+                scores: "Hardening Score tiap Area",
+                findings: "Finding per Area",
                 skipped_info: "Dilewati dan info",
                 context: "Konteks dan supresi",
                 applied_context: "Konteks yang diterapkan",
@@ -479,17 +487,14 @@ impl Words {
         }
     }
 
+    /// The same in both languages: severities are fixed terms (GLOSSARY.md).
     fn severity_name(&self, s: Severity) -> &'static str {
-        match (self.lang, s) {
-            (Lang::En, Severity::Critical) => "Critical",
-            (Lang::En, Severity::High) => "High",
-            (Lang::En, Severity::Medium) => "Medium",
-            (Lang::En, Severity::Low) => "Low",
-            (Lang::Id, Severity::Critical) => "Kritis",
-            (Lang::Id, Severity::High) => "Tinggi",
-            (Lang::Id, Severity::Medium) => "Sedang",
-            (Lang::Id, Severity::Low) => "Rendah",
-            (_, Severity::Info) => "Info",
+        match s {
+            Severity::Critical => "Critical",
+            Severity::High => "High",
+            Severity::Medium => "Medium",
+            Severity::Low => "Low",
+            Severity::Info => "Info",
         }
     }
 

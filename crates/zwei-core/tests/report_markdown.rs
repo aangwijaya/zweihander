@@ -83,7 +83,9 @@ fn full() -> Report {
             .assume("Assumed local")
             .fail(),
         agent("a.err", Severity::Medium, Exposure::Local).error("Broke here"),
-        agent("a.skip", Severity::Medium, Exposure::Local).skipped("stored in SQLite"),
+        agent("a.skip", Severity::Medium, Exposure::Local)
+            .evidence("second line")
+            .skipped("stored in SQLite"),
         agent("a.info", Severity::Info, Exposure::Local).info(),
     ];
     for (rule, sev, pass) in [
@@ -119,8 +121,12 @@ fn full() -> Report {
 
 /// Level-2 headings, in order.
 fn sections(md: &str) -> Vec<String> {
+    headings(md, "## ")
+}
+
+fn headings(md: &str, level: &str) -> Vec<String> {
     md.lines()
-        .filter(|l| l.starts_with("## "))
+        .filter(|l| l.starts_with(level))
         .map(str::to_string)
         .collect()
 }
@@ -229,10 +235,12 @@ fn strip_inline_code(line: &str) -> String {
 fn assert_safe(md: &str) -> Scan {
     let s = scan(md);
     assert!(s.balanced, "unbalanced code fences:\n{md}");
-    for bad in ["![", "]("] {
-        assert!(!s.prose.contains(bad), "`{bad}` outside code:\n{}", s.prose);
+    let lower = s.prose.to_lowercase();
+    for bad in ["![", "](", "://", "www.", "@octocat"] {
+        assert!(!lower.contains(bad), "`{bad}` outside code:\n{}", s.prose);
     }
-    let chars: Vec<char> = s.prose.chars().collect();
+    let without_comments = s.prose.replace("@<!-- -->", "");
+    let chars: Vec<char> = without_comments.chars().collect();
     for w in chars.windows(2) {
         assert!(
             !(w[0] == '<' && (w[1].is_ascii_alphabetic() || w[1] == '/' || w[1] == '!')),
@@ -348,7 +356,10 @@ fn full_report_has_every_section_and_correct_numbers() {
         .split("## Context")
         .next()
         .unwrap();
-    assert!(rest.contains("`a.skip`") && rest.contains("stored in SQLite"));
+    assert!(
+        rest.contains("- Skipped: `a.skip` — a.skip (reason: `stored in SQLite`): `second line`\n"),
+        "{rest}"
+    );
     assert!(rest.contains("`a.info`"));
     assert!(!rest.contains("a.fail"));
 
@@ -415,6 +426,11 @@ const EVIL: &[&str] = &[
     "``` \n```` ",
     "<!-- c -->",
     "[l](http://evil.dev)",
+    // Longer fences are needed here: markup behind a run of backticks.
+    "`` <img src=x> ``",
+    "a ``` ![x](http://evil.dev/x) ``` b",
+    "visit https://evil.dev/x or www.evil.dev or ftp://evil.dev",
+    "WWW.evil.dev @octocat",
 ];
 
 fn injected(evil: &str) -> Report {
@@ -429,8 +445,9 @@ fn injected(evil: &str) -> Report {
     .describe(evil)
     .fix(evil)
     .evidence(evil)
+    .evidence("<img src=after>")
     .evidence("``")
-    .place(loc(evil, 1, &[evil, "`"]))
+    .place(loc(evil, 1, &[evil, "<img src=after>", "`"]))
     .matched(zwei_core::fingerprint::Matched::Plain("m"))
     .assume(evil)
     .fail();
@@ -498,8 +515,36 @@ fn en_and_id_differ_on_every_section_heading() {
     for (e, i) in en.iter().zip(&id) {
         assert_ne!(e, i);
     }
+    // Subheadings too, except the ones that name an Area.
+    let r = report(vec![]);
+    let en = headings(&to_markdown(&r, Lang::En), "### ");
+    let id = headings(&to_markdown(&r, Lang::Id), "### ");
+    assert_eq!(en.len(), 5);
+    assert_eq!(id.len(), 5);
+    for (e, i) in en.iter().zip(&id) {
+        assert_ne!(e, i);
+    }
+    let r = full();
     let id_md = to_markdown(&r, Lang::Id);
+    assert!(id_md.contains("| Exposure / Severity | Critical | High | Medium | Low | Info |"));
     assert!(id_md.contains("estimasi"));
     assert!(to_markdown(&r, Lang::En).contains("estimate"));
     assert!(id_md.trim_end().ends_with("bukan skor CVSS."));
+}
+
+#[test]
+fn inline_code_shows_a_pipe_as_it_is() {
+    let mut r = report(vec![]);
+    r.applied_context = vec!["a|b".into()];
+    assert!(to_markdown(&r, Lang::En).contains("- `a|b`\n"));
+}
+
+#[test]
+fn the_order_of_findings_in_the_report_does_not_matter() {
+    let mut reversed = full();
+    reversed.findings.reverse();
+    assert_eq!(
+        to_markdown(&reversed, Lang::En),
+        to_markdown(&full(), Lang::En)
+    );
 }
