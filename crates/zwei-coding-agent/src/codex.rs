@@ -1,13 +1,13 @@
 //! Codex CLI config reader and Rules `no_sandbox`, `network_in_sandbox`,
 //! `wide_writable_roots`.
 //!
-//! Reads `.codex/config.toml`, `.codex/*.config.toml` (profiles, each
-//! evaluated on its own) and `.codex/hooks.json`. Keys are verified against
+//! Reads `.codex/config.toml`, `.codex/*.config.toml` (profiles, each laid
+//! over `config.toml`, as `--profile` does) and `.codex/hooks.json`. Keys are verified against
 //! https://learn.chatgpt.com/docs/config-file/config-reference and
 //! https://learn.chatgpt.com/codex/agent-approvals-security (see
 //! `rules/coding-agents.toml`).
 
-use zwei_core::{Category, Exposure, Finding, Severity};
+use zwei_core::{Category, Exposure, Finding, Severity, Status};
 
 use crate::home::Home;
 use crate::inventory;
@@ -99,15 +99,18 @@ struct Eval {
 }
 
 impl Eval {
+    /// Ranks files by how open they are. Unknown counts as almost as open as
+    /// the worst value, as in the Lethal Trifecta; the known value wins a tie.
     fn openness(&self) -> u8 {
         let s = match self.sandbox {
-            Sandbox::Off => 4,
-            Sandbox::Unknown => 1,
+            Sandbox::Off => 20,
+            Sandbox::Unknown => 19,
             Sandbox::On => 0,
         };
         let a = match self.approval {
-            Approval::None => 2,
-            Approval::Unknown | Approval::Reviewed => 1,
+            Approval::None => 20,
+            Approval::Unknown => 19,
+            Approval::Reviewed => 10,
             Approval::Human => 0,
         };
         s + a
@@ -125,34 +128,37 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
 
     let base = read_toml(home, CONFIG, ctx, &mut findings);
     let mut tables: Vec<(Option<String>, toml::Table)> = Vec::new();
-    let base_ok = base.is_ok();
-    if let Ok(Some(t)) = base {
-        tables.push((None, t));
-    } else if base_ok {
-        tables.push((None, toml::Table::new()));
+    let mut any_unreadable = base.is_err();
+    if let Ok(t) = base {
+        tables.push((None, t.unwrap_or_default()));
     }
     for rel in home.list(PROFILE_DIR, PROFILE_SUFFIX) {
-        if let Ok(Some(t)) = read_toml(home, &rel, ctx, &mut findings) {
-            tables.push((Some(rel), t));
+        match read_toml(home, &rel, ctx, &mut findings) {
+            Ok(Some(t)) => tables.push((Some(rel), t)),
+            Ok(None) => {}
+            Err(()) => any_unreadable = true,
         }
     }
 
     // MCP servers and hooks: union over all files.
+    // `features.hooks = false` in a profile only turns off what that profile
+    // adds: without `--profile`, the hooks of `config.toml` still run.
     let mut hooks_off = false;
-    for (_, t) in &tables {
+    for (file, t) in &tables {
         for s in mcp_servers(t) {
             if !profile.mcp.iter().any(|m| m.name == s.name) {
                 profile.mcp.push(s);
             }
         }
-        if t.get("features")
+        let off = t
+            .get("features")
             .and_then(|f| f.get("hooks"))
             .and_then(|v| v.as_bool())
-            == Some(false)
-        {
-            hooks_off = true;
+            == Some(false);
+        if !off {
+            profile.hooks.extend(toml_hooks(t));
         }
-        profile.hooks.extend(toml_hooks(t));
+        hooks_off |= off && file.is_none();
         if let Some(cmd) = t.get("notify").and_then(|v| v.as_array()) {
             let words: Vec<&str> = cmd.iter().filter_map(|v| v.as_str()).collect();
             if !words.is_empty() {
@@ -163,9 +169,7 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
             }
         }
     }
-    if hooks_off {
-        profile.hooks.retain(|h| h.event == "notify");
-    } else {
+    if !hooks_off {
         match home.read(HOOKS_JSON) {
             Ok(Some(text)) => match crate::jsonc::parse(&text) {
                 Ok(v) => profile.hooks.extend(json_hooks(&v)),
@@ -186,39 +190,75 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
         }
     }
 
-    if !base_ok {
-        // Settings unknown: no Rule verdict, only the skipped Finding.
-        return Loaded { profile, findings };
-    }
-
     let home_path = home
         .root()
         .to_string_lossy()
         .trim_end_matches('/')
         .to_string();
+    let base_table = tables
+        .iter()
+        .find(|(file, _)| file.is_none())
+        .map(|(_, t)| t.clone())
+        .unwrap_or_default();
     let evals: Vec<Eval> = tables
         .iter()
-        .map(|(file, t)| eval(file.clone(), t, &home_path))
+        .map(|(file, t)| match file {
+            None => eval(None, t, &home_path),
+            Some(_) => eval(file.clone(), &overlay(&base_table, t), &home_path),
+        })
         .collect();
 
-    let mut best = &evals[0];
-    for e in &evals[1..] {
-        if e.openness() > best.openness() {
-            best = e;
+    // A file that could not be read may be more open than the ones that could.
+    if !any_unreadable {
+        let mut best = &evals[0];
+        for e in &evals[1..] {
+            if e.openness() > best.openness() {
+                best = e;
+            }
+        }
+        profile.sandbox = best.sandbox;
+        profile.approval = best.approval;
+        if let Some(f) = &best.file {
+            profile
+                .assumptions
+                .push(format!("profile {f} is more open than {CONFIG}"));
         }
     }
-    profile.sandbox = best.sandbox;
-    profile.approval = best.approval;
-    if let Some(f) = &best.file {
-        profile
-            .assumptions
-            .push(format!("profile {f} is more open than {CONFIG}"));
-    }
 
-    findings.push(no_sandbox(&evals, ctx));
-    findings.push(network(&evals, ctx));
-    findings.push(wide_roots(&evals, ctx));
+    // Then a pass would claim too much; a fail in a readable file still counts.
+    for f in [
+        no_sandbox(&evals, ctx),
+        network(&evals, ctx),
+        wide_roots(&evals, ctx),
+    ] {
+        if !any_unreadable || f.status == Status::Fail {
+            findings.push(f);
+        }
+    }
     Loaded { profile, findings }
+}
+
+/// `profile` laid over `base`: its keys win, and the keys of
+/// `sandbox_workspace_write` are merged one by one. `sandbox_mode` and
+/// `default_permissions` replace each other.
+fn overlay(base: &toml::Table, profile: &toml::Table) -> toml::Table {
+    let mut out = base.clone();
+    for (key, value) in profile {
+        match key.as_str() {
+            "sandbox_mode" => drop(out.remove("default_permissions")),
+            "default_permissions" => drop(out.remove("sandbox_mode")),
+            _ => {}
+        }
+        match (out.get_mut(key), value) {
+            (Some(toml::Value::Table(old)), toml::Value::Table(new))
+                if key == "sandbox_workspace_write" =>
+            {
+                old.extend(new.clone());
+            }
+            _ => drop(out.insert(key.clone(), value.clone())),
+        }
+    }
+    out
 }
 
 fn no_sandbox(evals: &[Eval], ctx: &Ctx<'_>) -> Finding {

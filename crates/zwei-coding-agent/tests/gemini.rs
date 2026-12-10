@@ -282,6 +282,48 @@ fn broken_policy_is_skipped_other_rules_still_run() {
     );
     assert!(!format!("{:?}", l.findings).contains("FAKE-"));
     assert_eq!(rule(&l, ALL_SHELL).status, Status::Pass);
+    // The broken policy may allow everything.
+    assert!(l.findings.iter().all(|f| f.rule_id != POLICY));
+    assert_eq!(l.profile.approval, Approval::Unknown);
+    // Another policy that does is still reported.
+    let l = load(&[
+        (".gemini/policies/a.toml", "x = ["),
+        (".gemini/policies/b.toml", ALLOW_ALL),
+    ]);
+    assert_eq!(rule(&l, POLICY).status, Status::Fail);
+    assert_eq!(l.profile.approval, Approval::None);
+}
+
+const ALLOW_ALL: &str = "[[rule]]\ntoolName = \"*\"\ndecision = \"allow\"\n";
+
+#[test]
+fn broken_settings_do_not_hide_an_open_policy() {
+    for json in ["{broken", "[]"] {
+        let l = with_policy(json, ALLOW_ALL);
+        let f = rule(&l, POLICY);
+        assert_eq!((f.status, f.severity), (Status::Fail, Severity::High));
+        assert_eq!(l.findings.len(), 2);
+        assert_eq!(l.profile.approval, Approval::None);
+        assert_eq!(l.profile.sandbox, Sandbox::Unknown);
+
+        let l = settings(json);
+        assert_eq!(l.findings.len(), 1, "{json}");
+        assert_eq!(l.findings[0].status, Status::Skipped);
+        assert_eq!(l.profile.approval, Approval::Unknown);
+    }
+}
+
+#[test]
+fn policy_narrowed_to_a_server_subagent_or_annotation_does_not_fire() {
+    for line in [
+        "mcpName = \"docs\"",
+        "subagent = \"reviewer\"",
+        "toolAnnotations = { readOnlyHint = true }",
+    ] {
+        let l = with_policy("{}", &format!("{ALLOW_ALL}{line}\n"));
+        assert_eq!(rule(&l, POLICY).status, Status::Pass, "{line}");
+        assert_eq!(l.profile.approval, Approval::Human, "{line}");
+    }
 }
 
 #[test]

@@ -140,13 +140,13 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
     let settings = match home.read(SETTINGS) {
         Ok(None) => Some(Value::Null),
         Ok(Some(text)) => match crate::jsonc::parse(&text) {
-            Ok(v) => Some(v),
-            Err(_) => {
+            Ok(v) if v.is_object() => Some(v),
+            _ => {
                 findings.push(inventory::unreadable(
                     ctx,
                     Tool::Gemini,
                     SETTINGS,
-                    "invalid JSON",
+                    "invalid JSON or not an object",
                 ));
                 None
             }
@@ -164,6 +164,7 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
 
     // Policy files: rules that allow everything.
     let mut policy_hits: Vec<String> = Vec::new();
+    let mut policy_unreadable = false;
     for rel in home.list(POLICY_DIR, POLICY_SUFFIX) {
         match home.read(&rel) {
             Ok(None) => {}
@@ -173,23 +174,42 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
                         policy_hits.push(rel);
                     }
                 }
-                Err(_) => findings.push(inventory::unreadable(
+                Err(_) => {
+                    policy_unreadable = true;
+                    findings.push(inventory::unreadable(
+                        ctx,
+                        Tool::Gemini,
+                        &rel,
+                        "invalid TOML",
+                    ));
+                }
+            },
+            Err(e) => {
+                policy_unreadable = true;
+                findings.push(inventory::unreadable(
                     ctx,
                     Tool::Gemini,
                     &rel,
-                    "invalid TOML",
-                )),
-            },
-            Err(e) => findings.push(inventory::unreadable(
-                ctx,
-                Tool::Gemini,
-                &rel,
-                &e.to_string(),
-            )),
+                    &e.to_string(),
+                ));
+            }
         }
     }
+    let policy_finding = |severity| {
+        let mut b = POLICY_ALLOWS_ALL.finding(ctx, Some(severity), "policies");
+        for f in &policy_hits {
+            b = b.evidence(f);
+        }
+        b.evidence("decision = allow for every tool or run_shell_command, with no filter")
+            .fail()
+    };
 
     let Some(s) = settings else {
+        // Settings unknown, but a policy applies whatever they say.
+        if !policy_hits.is_empty() {
+            profile.approval = Approval::None;
+            findings.push(policy_finding(Severity::High));
+        }
         return Loaded { profile, findings };
     };
 
@@ -217,6 +237,8 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
     };
     profile.approval = if allow_shell || !policy_hits.is_empty() {
         Approval::None
+    } else if policy_unreadable {
+        Approval::Unknown
     } else {
         Approval::Human
     };
@@ -234,19 +256,16 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
             .pass()
     });
 
-    findings.push(if policy_hits.is_empty() {
-        POLICY_ALLOWS_ALL
-            .finding(ctx, None, "policies")
-            .evidence(POLICY_DIR)
-            .pass()
-    } else {
-        let mut b = POLICY_ALLOWS_ALL.finding(ctx, Some(sev), "policies");
-        for f in &policy_hits {
-            b = b.evidence(f);
-        }
-        b.evidence("decision = allow for every tool or run_shell_command, with no filter")
-            .fail()
-    });
+    if !policy_hits.is_empty() {
+        findings.push(policy_finding(sev));
+    } else if !policy_unreadable {
+        findings.push(
+            POLICY_ALLOWS_ALL
+                .finding(ctx, None, "policies")
+                .evidence(POLICY_DIR)
+                .pass(),
+        );
+    }
 
     let auto_edit =
         path(&s, &["general", "defaultApprovalMode"]).and_then(|v| v.as_str()) == Some("auto_edit");
@@ -325,9 +344,16 @@ fn policy_allows_all(t: &toml::Table) -> bool {
                 Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_str()).any(broad),
                 _ => false,
             }
-            && !["commandPrefix", "commandRegex", "argsPattern"]
-                .iter()
-                .any(|k| r.contains_key(*k))
+            && ![
+                "commandPrefix",
+                "commandRegex",
+                "argsPattern",
+                "mcpName",
+                "subagent",
+                "toolAnnotations",
+            ]
+            .iter()
+            .any(|k| r.contains_key(*k))
     })
 }
 

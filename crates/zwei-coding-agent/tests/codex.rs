@@ -344,7 +344,141 @@ fn broken_hooks_json_and_profile_are_skipped_other_rules_still_run() {
         .count();
     assert_eq!(skipped, 2);
     assert!(!format!("{:?}", l.findings).contains("FAKE-"));
+    // The broken profile may be open, so nothing passes.
+    assert_eq!(l.findings.len(), 2);
+    assert_eq!(l.profile.approval, Approval::Unknown);
+    assert_eq!(l.profile.sandbox, Sandbox::Unknown);
+    // A broken hooks.json says nothing about the sandbox.
+    let l = load(&[(".codex/config.toml", ""), (".codex/hooks.json", "{not")]);
     assert_eq!(rule(&l, NO_SANDBOX).status, Status::Pass);
+    assert_eq!(l.profile.sandbox, Sandbox::On);
+}
+
+const OPEN: &str = "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n\
+    [sandbox_workspace_write]\nwritable_roots = [\"/\"]\n";
+
+#[test]
+fn a_broken_file_does_not_hide_an_open_one() {
+    for files in [
+        [
+            (".codex/config.toml", "x = ["),
+            (".codex/a.config.toml", OPEN),
+        ],
+        [
+            (".codex/config.toml", OPEN),
+            (".codex/a.config.toml", "x = ["),
+        ],
+    ] {
+        let l = load(&files);
+        let f = rule(&l, NO_SANDBOX);
+        assert_eq!((f.status, f.severity), (Status::Fail, Severity::High));
+        assert_eq!(rule(&l, ROOTS).status, Status::Fail);
+        assert!(l.findings.iter().all(|f| f.status != Status::Pass));
+    }
+}
+
+#[test]
+fn a_profile_is_laid_over_the_config() {
+    // Each half alone is Medium or a pass; together they are High.
+    let l = load(&[
+        (
+            ".codex/config.toml",
+            "sandbox_mode = \"danger-full-access\"\n",
+        ),
+        (".codex/ci.config.toml", "approval_policy = \"never\"\n"),
+    ]);
+    let f = rule(&l, NO_SANDBOX);
+    assert_eq!((f.status, f.severity), (Status::Fail, Severity::High));
+    assert!(f.evidence.iter().any(|e| e == ".codex/ci.config.toml"));
+    assert_eq!(l.profile.sandbox, Sandbox::Off);
+    assert_eq!(l.profile.approval, Approval::None);
+
+    // Keys of sandbox_workspace_write merge: the profile keeps the network.
+    let l = load(&[
+        (
+            ".codex/config.toml",
+            "sandbox_mode = \"danger-full-access\"\n[sandbox_workspace_write]\nnetwork_access = true\n",
+        ),
+        (
+            ".codex/ci.config.toml",
+            "sandbox_mode = \"workspace-write\"\n[sandbox_workspace_write]\nexclude_slash_tmp = true\n",
+        ),
+    ]);
+    let f = rule(&l, NETWORK);
+    assert_eq!(f.status, Status::Fail);
+    assert!(f.evidence.iter().any(|e| e == ".codex/ci.config.toml"));
+}
+
+#[test]
+fn sandbox_mode_and_default_permissions_replace_each_other() {
+    for (base, profile) in [
+        (
+            "default_permissions = \":read-only\"\n",
+            "sandbox_mode = \"danger-full-access\"\n",
+        ),
+        (
+            "sandbox_mode = \"read-only\"\n",
+            "default_permissions = \":danger-full-access\"\n",
+        ),
+    ] {
+        let l = load(&[
+            (".codex/config.toml", base),
+            (".codex/p.config.toml", profile),
+        ]);
+        assert_eq!(rule(&l, NO_SANDBOX).status, Status::Fail, "{profile}");
+        assert_eq!(l.profile.sandbox, Sandbox::Off, "{profile}");
+    }
+}
+
+#[test]
+fn the_most_open_file_fills_the_profile() {
+    let pick = |base: &str, profile: &str| {
+        let l = load(&[
+            (".codex/config.toml", base),
+            (".codex/p.config.toml", profile),
+        ]);
+        (l.profile.sandbox, l.profile.approval)
+    };
+    let off = "sandbox_mode = \"danger-full-access\"\n";
+    let reviewed = "approvals_reviewer = \"auto_review\"\n";
+    let never = "approval_policy = \"never\"\n";
+    let on = "sandbox_mode = \"read-only\"\n";
+    let custom = "default_permissions = \"mine\"\n";
+    assert_eq!(pick(on, off), (Sandbox::Off, Approval::Human));
+    assert_eq!(pick(off, on), (Sandbox::Off, Approval::Human));
+    assert_eq!(pick(reviewed, never), (Sandbox::On, Approval::None));
+    assert_eq!(pick("", reviewed), (Sandbox::On, Approval::Reviewed));
+    assert_eq!(pick(on, custom), (Sandbox::Unknown, Approval::Human));
+    // Unknown is nearly as open as off; with no approval it is worse.
+    assert_eq!(
+        pick(
+            &format!("{custom}{never}"),
+            &format!("{off}approval_policy = \"on-request\"\n")
+        ),
+        (Sandbox::Unknown, Approval::None)
+    );
+    assert_eq!(pick(custom, off), (Sandbox::Off, Approval::Human));
+}
+
+#[test]
+fn hooks_turned_off_in_a_profile_still_run_without_it() {
+    let hook = |event: &str| {
+        format!("[[hooks.{event}]]\n[[hooks.{event}.hooks]]\ntype = \"command\"\ncommand = \"x\"\n")
+    };
+    let l = load(&[
+        (".codex/config.toml", &hook("Stop")),
+        (
+            ".codex/p.config.toml",
+            &format!("[features]\nhooks = false\n{}", hook("SessionEnd")),
+        ),
+        (
+            ".codex/hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"y"}]}]}}"#,
+        ),
+    ]);
+    let mut events: Vec<&str> = l.profile.hooks.iter().map(|h| h.event.as_str()).collect();
+    events.sort();
+    assert_eq!(events, ["PreToolUse", "Stop"]);
 }
 
 #[test]
