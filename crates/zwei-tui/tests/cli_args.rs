@@ -592,3 +592,34 @@ fn merge_joins_every_part_of_the_reports() {
     assert_eq!(m.applied_context, ["a", "b"]);
     assert_eq!(m.version, REPORT_VERSION);
 }
+
+#[test]
+fn text_output_shows_assumptions() {
+    let tmp = Dir::new();
+    let text = |change: fn(&mut Report)| {
+        let file = saved_report(&tmp, change);
+        let out = zwei(
+            &["--report", file.to_str().unwrap()],
+            tmp.path(),
+            tmp.path(),
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let none = text(|r| r.findings[0].assumptions.clear());
+    assert!(!none.contains("Assumption"), "{none}");
+    let two = |r: &mut Report| {
+        r.findings[0].assumptions = vec!["one".into(), "t\u{1b}wo".into()];
+    };
+    let code = text(two);
+    assert!(code.contains(" (Assumption: one; t"), "{code}");
+    assert!(!code.contains('\u{1b}'), "{code:?}");
+    let agents = text(|r| {
+        r.targets = vec![Target::CodingAgents {
+            users: vec!["u".into()],
+            platform: "linux".into(),
+        }];
+        r.findings[0].area = Area::CodingAgents;
+        r.findings[0].assumptions = vec!["one".into()];
+    });
+    assert!(agents.contains(" (Assumption: one)"), "{agents}");
+}
