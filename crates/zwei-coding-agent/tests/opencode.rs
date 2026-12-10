@@ -145,7 +145,7 @@ fn shell_permission_table() {
             Fail,
             Open,
             true,
-            Some(ORDER),
+            None,
             "default: allow",
         ),
         case(
@@ -396,6 +396,31 @@ fn external_directory_table() {
             r#"{"permission":{"bash":"allow"}}"#.into(),
             Status::Pass,
         ),
+        (
+            "star allow covers it",
+            r#"{"permission":{"*":"allow"}}"#.into(),
+            Status::Fail,
+        ),
+        (
+            "star allow covers an object without star",
+            r#"{"permission":{"*":"allow","external_directory":{"/tmp/*":"ask"}}}"#.into(),
+            Status::Fail,
+        ),
+        (
+            "star allow, own key ask",
+            r#"{"permission":{"*":"allow","external_directory":"ask"}}"#.into(),
+            Status::Pass,
+        ),
+        (
+            "star allow, own object star ask",
+            r#"{"permission":{"*":"allow","external_directory":{"*":"ask"}}}"#.into(),
+            Status::Pass,
+        ),
+        (
+            "star ask",
+            r#"{"permission":{"*":"ask"}}"#.into(),
+            Status::Pass,
+        ),
         ("v2 empty default allow", v2(""), Status::Fail),
         (
             "v2 ask",
@@ -438,6 +463,7 @@ fn mcp_v1_and_v2_are_read_and_disabled_skipped() {
         r#"{"mcp":{
           "local1":{"type":"local","command":["npx","-y","pkg"],"environment":{"K":"FAKEvalue"}},
           "remote1":{"type":"remote","url":"https://example.com/mcp","headers":{"X":"FAKE"},"oauth":{}},
+          "timeout":{"startup":1},
           "off":{"type":"local","command":["x"],"enabled":false}}}"#,
     )]);
     let names: Vec<&str> = v1.profile.mcp.iter().map(|m| m.name.as_str()).collect();
@@ -480,7 +506,51 @@ fn broken_file_does_not_hide_the_good_one() {
         get(&l, "coding_agents.config_unreadable").status,
         Status::Skipped
     );
-    assert_eq!(get(&l, SHELL).status, Status::Pass);
+    // The broken file may hold `allow`, so nothing passes.
+    for rule in [SHELL, EXT] {
+        assert_eq!(get(&l, rule).status, Status::Skipped, "{rule}");
+    }
+    assert_eq!(l.profile.approval, Approval::Unknown);
+    assert!(l.profile.can_run_shell);
+    // A failure in the good file still shows.
+    let l = run(&[(JSON, "not json"), (JSONC, r#"{"permission":"allow"}"#)]);
+    for rule in [SHELL, EXT] {
+        assert_eq!(get(&l, rule).status, Status::Fail, "{rule}");
+    }
+    assert_eq!(l.profile.approval, Approval::None);
+    let l = run(&[(JSON, "not json"), (JSONC, r#"{"permission":"deny"}"#)]);
+    assert!(l.profile.can_run_shell);
+}
+
+#[test]
+fn agent_without_a_shell_rule_inherits_the_global_one() {
+    for json in [
+        r#"{"permission":"ask","agent":{"r":{"permission":{"edit":"deny"}}}}"#,
+        r#"{"permission":"ask","agent":{"r":{"permission":{}}}}"#,
+        r#"{"permission":"ask","agent":{"r":{"permission":{"bash":{"git *":"allow"}}}}}"#,
+        r#"{"tools":{"bash":false},"agent":{"r":{"permission":{"edit":"ask"}}}}"#,
+        r#"{"permissions":[{"action":"shell","resource":"*","effect":"ask"}],"agents":{"r":{"permissions":[]}}}"#,
+        r#"{"permissions":[{"action":"shell","resource":"*","effect":"ask"}],"agents":{"r":{"permissions":[{"action":"edit","resource":"*","effect":"allow"}]}}}"#,
+    ] {
+        let l = run(&[(JSON, json)]);
+        let f = get(&l, SHELL);
+        assert_eq!(f.status, Status::Pass, "{json}");
+        assert!(!f.evidence.iter().any(|e| e.starts_with("agent:")));
+        assert_eq!(l.profile.approval, Approval::Human, "{json}");
+    }
+}
+
+#[test]
+fn bash_patterns_without_a_star_fall_back() {
+    let status = |json: &str| get(&run(&[(JSON, json)]), SHELL).status;
+    let under =
+        |star: &str| format!(r#"{{"permission":{{"*":"{star}","bash":{{"git *":"allow"}}}}}}"#);
+    assert_eq!(status(&under("ask")), Status::Pass);
+    assert_eq!(status(&under("allow")), Status::Fail);
+    assert_eq!(
+        status(r#"{"permission":{"bash":{"rm *":"deny"}}}"#),
+        Status::Fail
+    );
 }
 
 #[test]

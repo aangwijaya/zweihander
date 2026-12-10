@@ -178,18 +178,13 @@ fn commands(v: &toml::Value) -> Vec<String> {
     }
 }
 
-fn can_run_shell(tools: Option<&toml::Table>, root: &toml::Table) -> bool {
+fn can_run_shell(tools: Option<&toml::Table>) -> bool {
     let enabled = strings(tools, "enabled");
     let mut shell = if enabled.is_empty() {
-        let none_profile = |t: Option<&toml::Table>| {
-            t.and_then(|t| t.get("profile"))
-                .and_then(toml::Value::as_str)
-                == Some("none")
-        };
-        !(flag(tools, "disable_base_tools")
-            || flag(Some(root), "disable_base_tools")
-            || none_profile(tools)
-            || none_profile(Some(root)))
+        let profile = tools
+            .and_then(|t| t.get("profile"))
+            .and_then(toml::Value::as_str);
+        !flag(tools, "disable_base_tools") && profile != Some("none")
     } else {
         enabled
             .iter()
@@ -296,7 +291,7 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
     let sub = |name: &str| table.get(name).and_then(toml::Value::as_table);
     let (tools, hooks, safety) = (sub("tools"), sub("hooks"), sub("safety"));
 
-    let shell = can_run_shell(tools, &table);
+    let shell = can_run_shell(tools);
     let mut pre_tool = false;
     for key in HOOK_KEYS {
         for cmd in hooks

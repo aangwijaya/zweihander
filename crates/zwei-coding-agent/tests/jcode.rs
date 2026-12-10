@@ -66,11 +66,11 @@ fn shell_table() {
         ("no config.toml", None, Fail, true, Open),
         ("empty", Some(""), Fail, true, Open),
         (
-            "profile none",
-            Some("profile = \"none\"\n"),
-            Pass,
-            false,
-            Human,
+            "keys outside [tools] do nothing",
+            Some("profile = \"none\"\ndisable_base_tools = true\n"),
+            Fail,
+            true,
+            Open,
         ),
         (
             "tools profile none",
@@ -116,7 +116,7 @@ fn shell_table() {
         ),
         (
             "enabled bash non-empty beats profile none",
-            Some("profile = \"none\"\n[tools]\nenabled = [\"bash\"]\n"),
+            Some("[tools]\nprofile = \"none\"\nenabled = [\"bash\"]\n"),
             Fail,
             true,
             Open,

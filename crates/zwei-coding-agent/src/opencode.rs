@@ -106,20 +106,17 @@ fn string_perm(s: &str, source: String) -> Resolved {
 }
 
 /// V1 shell permission from the value of `permission` (`base` names it).
-fn resolve_v1(value: Option<&Value>, base: &str) -> Resolved {
-    let default = || string_perm("allow", DEFAULT_SOURCE.to_string());
+/// `None` when it does not decide about every shell command, so the caller's
+/// default (or, for one agent, the global permission) applies.
+fn resolve_v1(value: Option<&Value>, base: &str) -> Option<Resolved> {
     match value {
-        Some(Value::String(s)) => string_perm(s, format!("{base} = {s}")),
+        Some(Value::String(s)) => Some(string_perm(s, format!("{base} = {s}"))),
         Some(Value::Object(o)) => {
             let bash = o.get("bash").and_then(|b| match b {
                 Value::String(s) => Some(string_perm(s, format!("{base}.bash = {s}"))),
                 Value::Object(p) => {
-                    let mut r = match p.get("*").and_then(Value::as_str) {
-                        Some(s) => string_perm(s, format!("{base}.bash[*] = {s}")),
-                        None => {
-                            string_perm("allow", format!("{base}.bash has no * (default: allow)"))
-                        }
-                    };
+                    let s = p.get("*").and_then(Value::as_str)?;
+                    let mut r = string_perm(s, format!("{base}.bash[*] = {s}"));
                     r.order_assumed = p
                         .iter()
                         .filter(|(k, _)| k.as_str() != "*")
@@ -138,23 +135,20 @@ fn resolve_v1(value: Option<&Value>, base: &str) -> Resolved {
                     let differ = b.perm != s.perm;
                     let mut pick = if s.perm > b.perm { s } else { b };
                     pick.order_assumed |= differ;
-                    pick
+                    Some(pick)
                 }
-                (Some(r), None) | (None, Some(r)) => r,
-                (None, None) => default(),
+                (Some(r), None) | (None, Some(r)) => Some(r),
+                (None, None) => None,
             }
         }
-        _ => default(),
+        _ => None,
     }
 }
 
 /// V2 permission from a `permissions` array: the last element with an
-/// `action` in `actions` and `resource` `*` wins; start `allow`.
-fn resolve_v2(arr: &[Value], actions: &[&str], base: &str, what: &str) -> Resolved {
-    let mut r = string_perm(
-        "allow",
-        format!("{base} has no {what} rule (default: allow)"),
-    );
+/// `action` in `actions` and `resource` `*` wins. `None` when there is none.
+fn resolve_v2(arr: &[Value], actions: &[&str], base: &str, what: &str) -> Option<Resolved> {
+    let mut r = None;
     for (i, el) in arr.iter().enumerate() {
         let action = el.get("action").and_then(Value::as_str);
         let resource = el.get("resource").and_then(Value::as_str);
@@ -162,7 +156,7 @@ fn resolve_v2(arr: &[Value], actions: &[&str], base: &str, what: &str) -> Resolv
         if let (Some(a), Some("*"), Some(e)) = (action, resource, effect)
             && actions.contains(&a)
         {
-            r = string_perm(e, format!("{base}[{i}] {what} effect = {e}"));
+            r = Some(string_perm(e, format!("{base}[{i}] {what} effect = {e}")));
         }
     }
     r
@@ -177,13 +171,16 @@ fn analyze(rel: &str, root: &Value) -> FileResult {
     let mut shell;
     let mut external_allow = None;
     if let Some(arr) = root.get("permissions").and_then(Value::as_array) {
-        shell = resolve_v2(arr, &["shell", "*"], "permissions", "shell");
-        let ext = resolve_v2(
-            arr,
-            &["external_directory", "*"],
-            "permissions",
-            "external_directory",
-        );
+        let global = |actions: &[&str], what: &str| {
+            resolve_v2(arr, actions, "permissions", what).unwrap_or_else(|| {
+                string_perm(
+                    "allow",
+                    format!("permissions has no {what} rule (default: allow)"),
+                )
+            })
+        };
+        shell = global(&["shell", "*"], "shell");
+        let ext = global(&["external_directory", "*"], "external_directory");
         if ext.perm == Perm::Allow {
             external_allow = Some(ext.source);
         }
@@ -193,8 +190,9 @@ fn analyze(rel: &str, root: &Value) -> FileResult {
                     continue;
                 };
                 let base = format!("agents.{name}.permissions");
-                let r = resolve_v2(a, &["shell", "*"], &base, "shell");
-                if r.perm > shell.perm {
+                if let Some(r) = resolve_v2(a, &["shell", "*"], &base, "shell")
+                    && r.perm > shell.perm
+                {
                     agents.push(name.clone());
                     shell = r;
                 }
@@ -202,7 +200,8 @@ fn analyze(rel: &str, root: &Value) -> FileResult {
         }
     } else {
         let perm = root.get("permission");
-        shell = resolve_v1(perm, "permission");
+        shell = resolve_v1(perm, "permission")
+            .unwrap_or_else(|| string_perm("allow", DEFAULT_SOURCE.to_string()));
         if root.pointer("/tools/bash") == Some(&Value::Bool(false)) {
             shell = string_perm("deny", "tools.bash = false".to_string());
         }
@@ -214,8 +213,15 @@ fn analyze(rel: &str, root: &Value) -> FileResult {
                 Some(Value::String(s)) if s == "allow" => {
                     external_allow = Some("permission.external_directory = allow".to_string());
                 }
-                Some(Value::Object(e)) if is_allow(e.get("*")) => {
-                    external_allow = Some("permission.external_directory[*] = allow".to_string());
+                Some(Value::Object(e)) if e.contains_key("*") => {
+                    if is_allow(e.get("*")) {
+                        external_allow =
+                            Some("permission.external_directory[*] = allow".to_string());
+                    }
+                }
+                // Not decided by its own key: `*` covers it too.
+                None | Some(Value::Object(_)) if is_allow(o.get("*")) => {
+                    external_allow = Some("permission[*] = allow".to_string());
                 }
                 _ => {}
             },
@@ -226,8 +232,9 @@ fn analyze(rel: &str, root: &Value) -> FileResult {
                 let Some(p) = agent.get("permission") else {
                     continue;
                 };
-                let r = resolve_v1(Some(p), &format!("agent.{name}.permission"));
-                if r.perm > shell.perm {
+                if let Some(r) = resolve_v1(Some(p), &format!("agent.{name}.permission"))
+                    && r.perm > shell.perm
+                {
                     agents.push(name.clone());
                     shell = r;
                 }
@@ -278,7 +285,8 @@ fn read_mcp(root: &Value) -> Vec<McpServer> {
         let off = if v2 {
             o.get("disabled") == Some(&Value::Bool(true))
         } else {
-            o.get("enabled") == Some(&Value::Bool(false))
+            // Other objects under `mcp`, such as `timeout`, are not servers.
+            o.get("enabled") == Some(&Value::Bool(false)) || !o.contains_key("type")
         };
         if off {
             continue;
@@ -368,6 +376,12 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
         _ => Approval::Human,
     };
     profile.can_run_shell = perm != Perm::Deny;
+    // A file that could not be read may hold a more open permission.
+    let unknown = any_unreadable.then_some("another OpenCode config file could not be read");
+    if unknown.is_some() && perm != Perm::Allow {
+        profile.approval = Approval::Unknown;
+        profile.can_run_shell = true;
+    }
     for r in &results {
         for s in &r.mcp {
             if !profile.mcp.iter().any(|m| m.name == s.name) {
@@ -384,10 +398,10 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
         shell = shell.assume(a);
         profile.assumptions.push((*a).to_string());
     }
-    loaded.findings.push(if perm == Perm::Allow {
-        shell.fail()
-    } else {
-        shell.pass()
+    loaded.findings.push(match unknown {
+        _ if perm == Perm::Allow => shell.fail(),
+        Some(reason) => shell.skipped(reason),
+        None => shell.pass(),
     });
 
     let ext = EXTERNAL_DIRECTORY.finding(ctx, None, "external_directory");
@@ -397,7 +411,10 @@ pub fn load(home: &Home, ctx: &Ctx<'_>) -> Loaded {
             .evidence(r.external_allow.as_deref().unwrap_or_default())
             .evidence(&format!("file: {}", r.rel))
             .fail(),
-        None => ext.pass(),
+        None => match unknown {
+            Some(reason) => ext.skipped(reason),
+            None => ext.pass(),
+        },
     });
     loaded
 }
