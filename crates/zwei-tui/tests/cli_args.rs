@@ -6,7 +6,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use zwei_core::{Lang, REPORT_VERSION, Report, Severity, Target};
+use zwei_core::{
+    Area, Category, Exposure, Finding, Lang, Location, REPORT_VERSION, Report, Severity, Target,
+};
 use zwei_tui::cli::{self, Format, Mode, Parsed};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -333,8 +335,134 @@ fn report_round_trips() {
         tmp.path(),
     );
     assert_eq!(back.status.code(), Some(0), "{back:?}");
+    // Stdout ends the last line; the file holds the report exactly.
     let saved = std::fs::read_to_string(&file).unwrap();
-    assert_eq!(String::from_utf8(back.stdout).unwrap(), saved);
+    assert_eq!(
+        String::from_utf8(back.stdout).unwrap(),
+        saved.clone() + "\n"
+    );
+    let report: Report = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved, serde_json::to_string_pretty(&report).unwrap());
+}
+
+/// A Report that is fine except for what `change` does to it.
+fn saved_report(dir: &Dir, change: impl FnOnce(&mut Report)) -> PathBuf {
+    let finding = Finding::new(
+        "secrets.x",
+        Area::Code,
+        Category::Secrets,
+        Severity::High,
+        Exposure::Internet,
+        "title",
+    )
+    .cwe("CWE-798")
+    .evidence("ev\u{1b}[2Jidence")
+    .place(Location {
+        file: "a\u{1b}]0;x\u{7}\u{202e}b\nfake line.ts".into(),
+        line: 3,
+        column: 1,
+        snippet: vec![],
+    })
+    .fail();
+    let mut report = Report {
+        version: REPORT_VERSION,
+        zwei_version: "0".into(),
+        targets: vec![Target::Codebase {
+            path: "re\u{1b}[31mpo".into(),
+            git_commit: None,
+            files_scanned: 1,
+        }],
+        started_at: 1,
+        finished_at: 2,
+        findings: vec![finding],
+        attack_paths: vec![],
+        applied_context: vec!["con\u{1b}text".into()],
+        suppressed: vec![],
+    };
+    change(&mut report);
+    let file = dir.path().join("saved.json");
+    std::fs::write(&file, serde_json::to_string(&report).unwrap()).unwrap();
+    file
+}
+
+#[test]
+fn a_valid_but_newer_report_is_refused() {
+    let tmp = Dir::new();
+    let run = |file: &Path| {
+        zwei(
+            &["--report", file.to_str().unwrap()],
+            tmp.path(),
+            tmp.path(),
+        )
+    };
+    let file = saved_report(&tmp, |_| {});
+    assert_eq!(run(&file).status.code(), Some(0));
+    let file = saved_report(&tmp, |r| r.version = REPORT_VERSION + 1);
+    let out = run(&file);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("newer"));
+}
+
+#[test]
+fn text_output_escapes_everything_from_the_target() {
+    let tmp = Dir::new();
+    let agents = |r: &mut Report| {
+        r.targets.push(Target::CodingAgents {
+            users: vec!["us\u{1b}er".into()],
+            platform: "linux".into(),
+        });
+    };
+    for file in [saved_report(&tmp, |_| {}), saved_report(&tmp, agents)] {
+        let out = zwei(
+            &["--report", file.to_str().unwrap()],
+            tmp.path(),
+            tmp.path(),
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("[2Jidence"), "{text:?}");
+        assert!(text.contains("context"), "{text:?}");
+        assert!(!text.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{text:?}");
+        assert!(
+            !text.lines().any(|l| l.starts_with("fake line")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn baseline_says_how_many_findings_it_hides() {
+    let tmp = Dir::new();
+    let file = saved_report(&tmp, |_| {});
+    let file = file.to_str().unwrap();
+    let out = zwei(
+        &["--report", file, "--baseline", file, "--format", "json"],
+        tmp.path(),
+        tmp.path(),
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("baseline: "), "{stderr}");
+    assert!(stderr.contains(" known Findings hidden"), "{stderr}");
+    let out = zwei(&["--report", file], tmp.path(), tmp.path());
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn baseline_errors_exit_three() {
+    let tmp = Dir::new();
+    let file = saved_report(&tmp, |_| {});
+    let out = zwei(
+        &[
+            "--report",
+            file.to_str().unwrap(),
+            "--baseline",
+            "missing.json",
+        ],
+        tmp.path(),
+        tmp.path(),
+    );
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty());
 }
 
 #[test]
@@ -418,4 +546,49 @@ fn closed_stdout_does_not_panic() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[test]
+fn only_a_plain_command_wants_the_tui() {
+    for mode in [&["code", "."][..], &["coding-agents"], &[]] {
+        let with = |more: &[&str]| command(&[mode, more].concat()).wants_tui();
+        assert!(with(&[]), "{mode:?}");
+        assert!(with(&["--lang", "id", "--no-mouse"]), "{mode:?}");
+        for machine in [
+            ["--format", "text"],
+            ["-o", "f"],
+            ["--fail-on", "high"],
+            ["--baseline", "f"],
+        ] {
+            assert!(!with(&machine), "{mode:?} {machine:?}");
+        }
+    }
+}
+
+#[test]
+fn merge_joins_every_part_of_the_reports() {
+    let tmp = Dir::new();
+    let load = |start: u64, end: u64, name: &str| {
+        let file = saved_report(&tmp, |r| {
+            r.started_at = start;
+            r.finished_at = end;
+            r.findings[0].rule_id = name.into();
+            r.applied_context = vec![name.into()];
+            r.suppressed = vec![zwei_core::Suppression {
+                fingerprint: name.into(),
+                rule_id: name.into(),
+                source: name.into(),
+                reason: name.into(),
+            }];
+        });
+        zwei_tui::scan::read_report(&file).unwrap()
+    };
+    let (a, b) = (load(5, 9, "a"), load(3, 7, "b"));
+    let m = zwei_tui::scan::merge(vec![a.clone(), b.clone()]);
+    assert_eq!((m.started_at, m.finished_at), (3, 9));
+    assert_eq!(m.targets, [a.targets, b.targets].concat());
+    assert_eq!(m.findings, [a.findings, b.findings].concat());
+    assert_eq!(m.suppressed, [a.suppressed, b.suppressed].concat());
+    assert_eq!(m.applied_context, ["a", "b"]);
+    assert_eq!(m.version, REPORT_VERSION);
 }

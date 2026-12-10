@@ -58,7 +58,7 @@ pub fn render_code(report: &Report) -> String {
             Some(location) => format!("{}:{}", location.file, location.line),
             None => String::from("-"),
         };
-        let evidence = escape_invisible(&finding.evidence.join(" "));
+        let evidence = finding.evidence.join(" ");
         lines.push(format!(
             "{} {} {} {} {}",
             severity_name(finding.severity),
@@ -75,7 +75,7 @@ pub fn render_code(report: &Report) -> String {
         lines.push(format!("applied context: {applied}"));
     }
 
-    lines.join("\n") + "\n"
+    finish(&lines)
 }
 
 /// Title, failed Findings (highest Severity first), `info` and `skipped`
@@ -126,13 +126,18 @@ pub fn render_coding_agents(report: &Report, lang: Lang) -> String {
         .map_or_else(|| "-".to_string(), |s| s.to_string());
     lines.push(format!("{score_label}: {score}"));
     lines.push(counts_line(&report.findings));
-    lines.join("\n") + "\n"
+    finish(&lines)
 }
 
-/// The evidence on one line. Server and event names come from config files, so
-/// control characters in them are escaped before they reach the terminal.
+/// The evidence on one line.
 fn evidence(f: &Finding) -> String {
-    escape_invisible(&f.evidence.join("; "))
+    f.evidence.join("; ")
+}
+
+/// Join the lines. Paths, names and evidence come from the Target, so control
+/// characters are escaped before anything reaches the terminal.
+fn finish(lines: &[String]) -> String {
+    lines.iter().map(|l| escape_invisible(l) + "\n").collect()
 }
 
 /// The `fail: N (critical …)` summary line.

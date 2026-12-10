@@ -92,7 +92,8 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
 
     if let Some(file) = &command.baseline {
         let baseline = scan::read_report(file)?;
-        ci::apply_baseline(&mut report, &baseline);
+        let hidden = ci::apply_baseline(&mut report, &baseline);
+        eprintln!("baseline: {hidden} known Findings hidden");
     }
 
     let output = match command.format.unwrap_or(Format::Text) {
@@ -105,14 +106,13 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
         Format::Sarif => to_sarif(&code_only(&report)),
     };
 
-    let output = output + "\n";
     match &command.output {
         Some(path) => std::fs::write(path, output).map_err(|e| Failure {
             exit: EXIT_ERROR,
             message: format!("write {}: {e}", path.display()),
         })?,
         None => {
-            write_stdout(&output).map_err(|e| Failure {
+            write_stdout(&(output + "\n")).map_err(|e| Failure {
                 exit: EXIT_ERROR,
                 message: format!("write stdout: {e}"),
             })?;
