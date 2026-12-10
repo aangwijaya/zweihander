@@ -20,7 +20,7 @@ fn unknown_argument_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8(out.stderr).expect("stderr is not utf-8");
     assert!(
-        stderr.contains("belum diimplementasikan"),
-        "stderr must contain \"belum diimplementasikan\", got: {stderr}"
+        stderr.contains("unknown argument"),
+        "stderr must contain \"unknown argument\", got: {stderr}"
     );
 }
