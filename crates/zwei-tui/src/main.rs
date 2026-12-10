@@ -1,13 +1,14 @@
 //! Entry point for the `zwei` CLI.
 //!
-//! Milestone M2.9: `zwei code <PATH>` runs [`zwei_code::scan_codebase`],
-//! applies `[context]` from `zwei.toml`, and prints `text` or `json`.
-//! `--version` still works. The TUI and every other subcommand arrive in M5,
-//! so anything else exits with code 2, matching the CLI section of
-//! `docs/SPEC.md`.
+//! `zwei code <PATH>` runs [`zwei_code::scan_codebase`], applies `[context]`
+//! from `zwei.toml`, and prints `text` or `json`. `zwei coding-agents` scans
+//! the user's home (see [`coding_agents`]). `--version` works too. The TUI and
+//! every other subcommand arrive in M5, so anything else exits with code 2,
+//! matching the CLI section of `docs/SPEC.md`.
 
 #![forbid(unsafe_code)]
 
+mod coding_agents;
 mod context;
 
 use std::path::{Path, PathBuf};
@@ -15,11 +16,11 @@ use std::process::ExitCode;
 
 use zwei_code::rules::{Lang, Rule, load_rules};
 use zwei_code::{ScanError, ScanOpts, scan_codebase};
-use zwei_core::{Exposure, Report, Severity, Status, Target, counts};
+use zwei_core::{Exposure, Finding, Report, Severity, Status, Target, counts};
 
-const EXIT_OK: u8 = 0;
-const EXIT_ARG: u8 = 2;
-const EXIT_ERROR: u8 = 3;
+pub(crate) const EXIT_OK: u8 = 0;
+pub(crate) const EXIT_ARG: u8 = 2;
+pub(crate) const EXIT_ERROR: u8 = 3;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -30,6 +31,10 @@ fn run(args: &[String]) -> u8 {
     if args.len() == 1 && args[0] == "--version" {
         println!("zwei {}", env!("CARGO_PKG_VERSION"));
         return EXIT_OK;
+    }
+
+    if args.first().map(String::as_str) == Some("coding-agents") {
+        return coding_agents::run(&args[1..]);
     }
 
     let code = match parse_code(args) {
@@ -107,7 +112,7 @@ fn run(args: &[String]) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     Text,
     Json,
 }
@@ -239,16 +244,7 @@ fn render_text(report: &Report) -> String {
         ));
     }
 
-    let counts = counts(&report.findings);
-    lines.push(format!(
-        "fail: {} (critical {}, high {}, medium {}, low {}, info {})",
-        counts.status.fail,
-        counts.failed.critical,
-        counts.failed.high,
-        counts.failed.medium,
-        counts.failed.low,
-        counts.failed.info,
-    ));
+    lines.push(counts_line(&report.findings));
     lines.push(format!("suppressed: {}", report.suppressed.len()));
     for applied in &report.applied_context {
         lines.push(format!("applied context: {applied}"));
@@ -257,7 +253,22 @@ fn render_text(report: &Report) -> String {
     lines.join("\n") + "\n"
 }
 
-fn severity_name(severity: Severity) -> &'static str {
+/// The `fail: N (critical …)` summary line shared by `zwei code` and
+/// `zwei coding-agents`.
+pub(crate) fn counts_line(findings: &[Finding]) -> String {
+    let counts = counts(findings);
+    format!(
+        "fail: {} (critical {}, high {}, medium {}, low {}, info {})",
+        counts.status.fail,
+        counts.failed.critical,
+        counts.failed.high,
+        counts.failed.medium,
+        counts.failed.low,
+        counts.failed.info,
+    )
+}
+
+pub(crate) fn severity_name(severity: Severity) -> &'static str {
     match severity {
         Severity::Info => "info",
         Severity::Low => "low",
@@ -267,7 +278,7 @@ fn severity_name(severity: Severity) -> &'static str {
     }
 }
 
-fn exposure_name(exposure: Exposure) -> &'static str {
+pub(crate) fn exposure_name(exposure: Exposure) -> &'static str {
     match exposure {
         Exposure::Internet => "internet",
         Exposure::Repo => "repo",
