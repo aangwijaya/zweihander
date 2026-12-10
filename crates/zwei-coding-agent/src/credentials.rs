@@ -64,8 +64,9 @@ const FIXED: &[&str] = &[
     ".git-credentials",
 ];
 
-/// Files that hold a credential even though their name does not say so.
-const HOLDS_CREDENTIAL: &[&str] = &[".npmrc", ".docker/config.json", ".kube/config"];
+/// Files that may or may not hold a credential. Their contents are never
+/// read, so the Finding carries an Assumption and is only Low.
+const MAY_HOLD_CREDENTIAL: &[&str] = &[".npmrc", ".docker/config.json", ".kube/config"];
 
 /// Names of `.ssh/id_*` (not `.pub`) as paths relative to home, sorted.
 /// Reads entry names only; at most 100 entries of the folder are looked at.
@@ -138,8 +139,9 @@ pub fn check(home: &Home, ctx: &Ctx<'_>, _installed: &[Tool]) -> (Vec<Finding>, 
             continue;
         }
         present.push(rel.clone());
-        let mut b = LOOSE_PERMISSIONS.finding(ctx, None, rel);
-        if HOLDS_CREDENTIAL.contains(&rel.as_str()) {
+        let unsure = MAY_HOLD_CREDENTIAL.contains(&rel.as_str());
+        let mut b = LOOSE_PERMISSIONS.finding(ctx, unsure.then_some(Severity::Low), rel);
+        if unsure {
             b = b.assume("the file holds a credential");
         }
         if stat.is_symlink {

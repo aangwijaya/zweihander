@@ -200,3 +200,24 @@ fn every_group_and_other_bit_counts() {
         assert_eq!(f.status, Status::Fail, "{bit:o}");
     }
 }
+
+/// Docker, npm and Kubernetes config often holds no secret, and Zweihander
+/// does not look, so a loose mode there is only Low.
+#[test]
+fn files_that_may_hold_no_credential_are_low() {
+    use zwei_core::{Confidence, Severity};
+    let unsure = [".docker/config.json", ".npmrc", ".kube/config"];
+    for path in all_paths() {
+        let home = FakeHome::new(&[(path.as_str(), FAKE)]);
+        chmod(&home, &path, 0o644);
+        let report = scan(&home);
+        let f = perm_of(&report, &path).unwrap_or_else(|| panic!("no finding {path}"));
+        assert_eq!(f.status, Status::Fail, "{path}");
+        let (severity, confidence) = if unsure.contains(&path.as_str()) {
+            (Severity::Low, Confidence::Medium)
+        } else {
+            (Severity::Medium, Confidence::High)
+        };
+        assert_eq!((f.severity, f.confidence), (severity, confidence), "{path}");
+    }
+}

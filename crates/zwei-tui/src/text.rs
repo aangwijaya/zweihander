@@ -59,14 +59,16 @@ pub fn render_code(report: &Report) -> String {
             None => String::from("-"),
         };
         let evidence = finding.evidence.join(" ");
-        lines.push(format!(
-            "{} {} {} {} {}",
-            severity_name(finding.severity),
-            exposure_name(finding.exposure),
-            finding.rule_id,
-            place,
-            evidence,
-        ));
+        lines.push(
+            format!(
+                "{} {} {} {} {}",
+                severity_name(finding.severity),
+                exposure_name(finding.exposure),
+                finding.rule_id,
+                place,
+                evidence,
+            ) + &assumptions(finding),
+        );
     }
 
     lines.push(counts_line(&report.findings));
@@ -104,14 +106,16 @@ pub fn render_coding_agents(report: &Report, lang: Lang) -> String {
         .collect();
     failed.sort_by_key(|f| std::cmp::Reverse(f.severity));
     for f in failed {
-        lines.push(format!(
-            "{} {} {} {} {}",
-            severity_name(f.severity),
-            exposure_name(f.exposure),
-            f.rule_id,
-            f.title,
-            evidence(f),
-        ));
+        lines.push(
+            format!(
+                "{} {} {} {} {}",
+                severity_name(f.severity),
+                exposure_name(f.exposure),
+                f.rule_id,
+                f.title,
+                evidence(f),
+            ) + &assumptions(f),
+        );
     }
     for f in &report.findings {
         let label = match f.status {
@@ -132,6 +136,14 @@ pub fn render_coding_agents(report: &Report, lang: Lang) -> String {
 /// The evidence on one line.
 fn evidence(f: &Finding) -> String {
     f.evidence.join("; ")
+}
+
+/// What the Finding takes for granted, so a guess does not read as a fact.
+fn assumptions(f: &Finding) -> String {
+    match f.assumptions.as_slice() {
+        [] => String::new(),
+        list => format!(" (Assumption: {})", list.join("; ")),
+    }
 }
 
 /// Join the lines. Paths, names and evidence come from the Target, so control
