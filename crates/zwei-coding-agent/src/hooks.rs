@@ -145,30 +145,53 @@ fn is_downloader(word: &str) -> bool {
     matches!(word_base(word), "curl" | "wget")
 }
 
-fn has_downloader(segment: &str) -> bool {
-    segment
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '(' | ')' | '"' | '\'' | '`'))
-        .any(is_downloader)
+/// Words that start a command without being the command.
+const PREFIXES: [&str; 11] = [
+    "sudo", "env", "exec", "command", "nohup", "time", "then", "do", "else", "if", "!",
+];
+/// Flags of `sudo` and `env` that take a value.
+const VALUE_FLAGS: [&str; 6] = ["-u", "-g", "-h", "-p", "-C", "-D"];
+
+/// The command word of a pipeline segment, skipping [`PREFIXES`], their flags,
+/// and `NAME=value` assignments.
+fn command_word(segment: &str) -> Option<&str> {
+    let mut words = segment.split_whitespace();
+    while let Some(w) = words.next() {
+        let w = w.trim_start_matches(['(', '{']);
+        if VALUE_FLAGS.contains(&w) {
+            words.next();
+        } else if !w.is_empty()
+            && !PREFIXES.contains(&word_base(w))
+            && !w.starts_with('-')
+            && !w.contains('=')
+        {
+            return Some(w);
+        }
+    }
+    None
 }
 
-/// The command word of a pipeline segment, skipping `sudo`, `env`, flags, and
-/// `NAME=value` assignments.
-fn command_word(segment: &str) -> Option<&str> {
-    segment
-        .split_whitespace()
-        .map(|w| w.trim_start_matches(['(', '{']))
-        .find(|w| {
-            !matches!(word_base(w), "sudo" | "env" | "exec" | "command")
-                && !w.starts_with('-')
-                && !w.contains('=')
+/// The segment runs `curl` or `wget`: as its command, or right after a quote
+/// or parenthesis, as in `sh -c "curl ...`.
+fn downloads(segment: &str) -> bool {
+    command_word(segment).is_some_and(is_downloader)
+        || segment.split_whitespace().any(|w| {
+            let bare = w.trim_start_matches(['"', '\'', '(', '`', '$', '{']);
+            bare.len() < w.len() && is_downloader(bare)
         })
 }
 
 /// How a command downloads then runs code, if it does.
 fn download_and_run(cmd: &str) -> Option<&'static str> {
-    // `curl ... | sh`
-    for pair in split_pipes(cmd).windows(2) {
-        if has_downloader(pair[0]) && command_word(pair[1]).is_some_and(is_interpreter) {
+    let joined = cmd.replace("\\\n", " ");
+    let cmd = joined.as_str();
+    // `curl ... | sh`, also with filters in between
+    for pipeline in pipelines(cmd) {
+        let mut segments = pipeline
+            .split('|')
+            .map(|s| s.strip_prefix('&').unwrap_or(s));
+        if segments.any(downloads) && segments.any(|s| command_word(s).is_some_and(is_interpreter))
+        {
             return Some("pipes a download into an interpreter");
         }
     }
@@ -197,24 +220,12 @@ fn download_and_run(cmd: &str) -> Option<&'static str> {
     None
 }
 
-fn split_pipes(cmd: &str) -> Vec<&str> {
-    let bytes = cmd.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'|' {
-            if bytes.get(i + 1) == Some(&b'|') {
-                i += 2;
-                continue;
-            }
-            out.push(&cmd[start..i]);
-            start = i + 1;
-        }
-        i += 1;
-    }
-    out.push(&cmd[start..]);
-    out
+/// The pipelines of a command list. A single `&` does not split: it is more
+/// often part of a URL.
+fn pipelines(cmd: &str) -> impl Iterator<Item = &str> {
+    cmd.split("&&")
+        .flat_map(|s| s.split("||"))
+        .flat_map(|s| s.split([';', '\n']))
 }
 
 fn last_word(prefix: &str) -> &str {

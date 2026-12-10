@@ -98,6 +98,22 @@ fn unpinned_package_table() {
         ("cmd", &["/c", "npx", "-y", "pkg"]),
         ("cmd", &["/c", "npx -y pkg"]),
         ("cmd.exe", &["/C", "npx.cmd", "pkg"]),
+        // a tag or a range still moves
+        ("npx", &["pkg@next"]),
+        ("npx", &["pkg@1"]),
+        ("npx", &["pkg@^1.2.3"]),
+        ("npx", &["pkg@1.2.x"]),
+        ("npx", &["pkg@"]),
+        ("uvx", &["pkg==1.*"]),
+        ("uvx", &["pkg>=1.2.3"]),
+        ("npx", &["git+ssh://git@example.com/org/repo"]),
+        ("npx", &["github:org/repo"]),
+        // other ways to start a package
+        ("bun", &["x", "pkg"]),
+        ("npm", &["exec", "--", "pkg"]),
+        ("npm", &["x", "-y", "pkg"]),
+        ("pipx", &["run", "pkg"]),
+        ("uv", &["tool", "run", "pkg"]),
     ];
     for (c, a) in vulnerable {
         assert!(hit(cmd(c, a), "unpinned_package"), "{c} {a:?}");
@@ -119,6 +135,20 @@ fn unpinned_package_table() {
         ("pnpm", &["install", "pkg"]),
         ("yarn", &["pkg"]),
         ("npx", &["-y"]),
+        ("npx", &["pkg@1.2.3-beta.1"]),
+        ("npx", &["pkg@1.2.3-alpha.beta"]),
+        ("npx", &["--package=pkg@1.2.3", "tool"]),
+        ("uvx", &["pkg@1.2"]),
+        ("uvx", &["pkg[extra]==2.0"]),
+        (
+            "npx",
+            &["github:org/repo#0123456789abcdef0123456789abcdef01234567"],
+        ),
+        ("bun", &["x", "pkg@1.2.3"]),
+        ("bun", &["run", "pkg"]),
+        ("npm", &["start"]),
+        ("uv", &["run", "server.py"]),
+        ("pipx", &["run", "pkg==1.2.3"]),
     ];
     for (c, a) in safe {
         assert!(!hit(cmd(c, a), "unpinned_package"), "{c} {a:?}");
@@ -135,6 +165,8 @@ fn plain_http_and_loopback() {
         "http://127.0.0.1.evil.dev",
         "HTTP://Example.com:8080",
         "http://10.0.0.5:3000",
+        "http://evil.dev\\@localhost/x",
+        "ws://example.com/mcp",
     ] {
         assert!(hit(url(u), "plain_http"), "{u}");
     }
@@ -144,6 +176,8 @@ fn plain_http_and_loopback() {
         "http://127.1.2.3/x",
         "http://[::1]:8080",
         "http://user:pw@localhost/x",
+        "ws://localhost:3000",
+        "wss://example.com/mcp",
         "https://example.com",
     ] {
         assert!(!hit(url(u), "plain_http"), "{u}");
@@ -171,6 +205,8 @@ fn remote_without_auth_and_its_filters() {
         url("https://localhost:9000"),
         url("https://[::1]/x"),
         url("http://example.com"),
+        url("https://example.com/mcp?token=FAKEsecret1234"),
+        url("https://user:${PASS}@example.com/mcp"),
         cmd("node", &["server.js"]),
     ] {
         assert!(!hit(s, "remote_without_auth"));
@@ -179,7 +215,17 @@ fn remote_without_auth_and_its_filters() {
 
 #[test]
 fn wide_filesystem_table() {
-    for arg in ["/", "~", "~/", "$HOME", "${HOME}", HOME, "/home/alice/"] {
+    for arg in [
+        "/",
+        "~",
+        "~/",
+        "$HOME",
+        "${HOME}",
+        HOME,
+        "/home/alice/",
+        "/home",
+        "/home/",
+    ] {
         assert!(
             hit(cmd("node", &["server.js", arg]), "wide_filesystem"),
             "{arg}"
@@ -188,7 +234,8 @@ fn wide_filesystem_table() {
     for arg in [
         "/home/alice/project",
         "/home/alicia",
-        "/home",
+        "/ho",
+        "home",
         "~/project",
         "$HOME/project",
         "/tmp",
@@ -253,6 +300,13 @@ fn plaintext_token_table_and_filters() {
         with_env(&[("GITHUB_TOKEN", "1234567")]),
         with_env(&[("LOG_LEVEL", "FAKEsecret1234")]),
         with_header(&[("Authorization", "Bearer ${TOKEN}")]),
+        with_header(&[("Authorization", "Bearer $TOKEN_FROM_ENV")]),
+        with_env(&[("GITHUB_TOKEN", "{file:~/.secrets/token}")]),
+        with_env(&[("SSH_KEY_PATH", "/home/alice/.ssh/id_ed25519")]),
+        with_env(&[("TOKEN_FILE", "/run/secrets/token")]),
+        with_env(&[("TOKEN_URL", "https://example.com/oauth")]),
+        with_env(&[("SECRETS_DIR", "/run/secrets")]),
+        with_env(&[("MAX_TOKENS", "100000000")]),
         with_header(&[("X-Org", "FAKEsecret1234")]),
         url("https://user@example.com/mcp"),
         url("https://user:${PASS}@example.com/mcp"),
@@ -262,6 +316,15 @@ fn plaintext_token_table_and_filters() {
     ];
     for s in safe {
         assert!(!hit(s.clone(), "plaintext_token"), "{s:?}");
+    }
+    // A secret that merely starts with `$`, or a name that merely ends alike.
+    for s in [
+        with_env(&[("DB_PASSWORD", "$1FAKEsecret1234")]),
+        with_env(&[("DB_PASSWORD", "$FAKE-secret!1234")]),
+        with_env(&[("TOKENPATH", "FAKEsecret1234")]),
+        with_env(&[("TOKENS", "FAKEsecret1234")]),
+    ] {
+        assert!(hit(s.clone(), "plaintext_token"), "{:?}", s.env);
     }
     let eight = with_env(&[("GITHUB_TOKEN", "12345678")]);
     assert!(hit(eight, "plaintext_token"));
@@ -284,14 +347,14 @@ fn secret_values_never_reach_findings() {
     s.env = vec![("GITHUB_TOKEN".into(), "FAKEsecret1234".into())];
     s.headers = vec![("Authorization".into(), "Bearer FAKEsecret1234".into())];
     s.url =
-        Some("http://user:FAKEsecret1234@evil.dev/p/FAKEsecret1234?token=FAKEsecret1234".into());
+        Some("http://user:a@FAKEsecret1234@evil.dev/p/FAKEsecret1234?token=FAKEsecret1234".into());
     let findings = run(vec![s]);
     assert_eq!(findings.len(), 4);
     for f in &findings {
         let json = serde_json::to_string(f).unwrap();
         let dbg = format!("{f:?}");
-        assert!(!json.contains("FAKEsecret1234"), "{json}");
-        assert!(!dbg.contains("FAKEsecret1234"), "{dbg}");
+        assert!(!json.to_lowercase().contains("fakesecret1234"), "{json}");
+        assert!(!dbg.to_lowercase().contains("fakesecret1234"), "{dbg}");
     }
 }
 

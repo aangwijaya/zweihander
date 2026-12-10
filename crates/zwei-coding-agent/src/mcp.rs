@@ -170,18 +170,25 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
             if let Some(u) = &url
                 && !u.loopback()
             {
-                if u.scheme == "http" {
+                if matches!(u.scheme.as_str(), "http" | "ws") {
                     out.push(
                         PLAIN_HTTP
                             .finding(ctx, None, &key)
-                            .evidence(&format!("{}: http to host {}", s.name, u.host))
+                            .evidence(&format!("{}: {} to host {}", s.name, u.scheme, u.host))
                             .fail(),
                     );
-                } else if u.scheme == "https" && s.headers.is_empty() && !s.has_auth_key {
+                } else if matches!(u.scheme.as_str(), "https" | "wss")
+                    && s.headers.is_empty()
+                    && !s.has_auth_key
+                    && !u.has_credential()
+                {
                     out.push(
                         REMOTE_WITHOUT_AUTH
                             .finding(ctx, None, &key)
-                            .evidence(&format!("{}: https to host {}, no headers", s.name, u.host))
+                            .evidence(&format!(
+                                "{}: {} to host {}, no headers",
+                                s.name, u.scheme, u.host
+                            ))
                             .assume("the server does not ask for OAuth")
                             .fail(),
                     );
@@ -235,7 +242,8 @@ impl<'a> Url<'a> {
             Some((s, r)) => (s.to_ascii_lowercase(), r),
             None => (String::new(), url),
         };
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        // URL parsers in browsers and Node treat `\` like `/`.
+        let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..end];
         let tail = &rest[end..];
         let query = tail
@@ -260,6 +268,26 @@ impl<'a> Url<'a> {
             userinfo,
             query,
         }
+    }
+
+    /// Keys of the query that name a credential, with their values.
+    fn credential_query(&self) -> Vec<(String, &'a str)> {
+        let pairs = self.query.unwrap_or("").split('&');
+        pairs
+            .filter_map(|p| p.split_once('='))
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .filter(|(k, v)| QUERY_KEYS.contains(&k.as_str()) && !v.is_empty())
+            .collect()
+    }
+
+    /// The password in the userinfo, if there is one.
+    fn password(&self) -> Option<&'a str> {
+        let (_, pass) = self.userinfo?.split_once(':')?;
+        (!pass.is_empty()).then_some(pass)
+    }
+
+    fn has_credential(&self) -> bool {
+        self.password().is_some() || !self.credential_query().is_empty()
     }
 
     /// `localhost`, `127.0.0.0/8`, or `[::1]`.
@@ -301,17 +329,22 @@ fn unpinned(s: &McpServer) -> Option<String> {
     }
     let runner = base(words.first()?);
     let rest = &words[1..];
-    let (rest, from_flags): (&[String], &[&str]) = match runner.as_str() {
-        "npx" | "bunx" | "pnpx" => (rest, &["-p", "--package"]),
-        // `-p` is the Python version for uvx.
-        "uvx" => (rest, &["--from"]),
-        "pnpm" | "yarn" if rest.first().is_some_and(|a| a == "dlx") => {
-            (&rest[1..], &["-p", "--package"])
+    let sub = rest.first().map_or("", String::as_str);
+    // Python runners: `-p` is the Python version, not the package.
+    let (rest, from_flags, python): (&[String], &[&str], bool) = match (runner.as_str(), sub) {
+        ("npx" | "bunx" | "pnpx", _) => (rest, &["-p", "--package"], false),
+        ("pnpm" | "yarn", "dlx") | ("bun", "x") | ("npm", "exec" | "x") => {
+            (&rest[1..], &["-p", "--package"], false)
         }
+        ("uvx", _) => (rest, &["--from"], true),
+        ("uv", "tool") if rest.get(1).is_some_and(|a| a == "run") => {
+            (&rest[2..], &["--from"], true)
+        }
+        ("pipx", "run") => (&rest[1..], &["--spec"], true),
         _ => return None,
     };
-    let package = package_of(rest, from_flags, runner == "uvx")?;
-    (!is_pinned(&package)).then_some(runner)
+    let package = package_of(rest, from_flags, python)?;
+    (!is_pinned(&package, python)).then_some(runner)
 }
 
 fn base(s: &str) -> String {
@@ -328,7 +361,7 @@ fn base(s: &str) -> String {
     name
 }
 
-fn package_of(args: &[String], flags: &[&str], uvx: bool) -> Option<String> {
+fn package_of(args: &[String], flags: &[&str], python: bool) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -340,7 +373,7 @@ fn package_of(args: &[String], flags: &[&str], uvx: bool) -> Option<String> {
                 return Some(v.to_string());
             }
         }
-        if uvx && (a == "-p" || a == "--python") {
+        if python && (a == "-p" || a == "--python") {
             i += 2;
             continue;
         }
@@ -352,21 +385,36 @@ fn package_of(args: &[String], flags: &[&str], uvx: bool) -> Option<String> {
     None
 }
 
-fn is_pinned(spec: &str) -> bool {
+/// A local path, an exact version, or a commit. A tag (`next`) or a range
+/// (`^1.2`, `1.x`) still moves.
+fn is_pinned(spec: &str, python: bool) -> bool {
     if spec.starts_with('.') || spec.starts_with('/') || spec.starts_with('~') {
         return true;
     }
     if let Some((_, v)) = spec.split_once("==") {
-        return !v.is_empty() && !v.eq_ignore_ascii_case("latest");
+        return python && exact_version(v, 1);
     }
-    // A scope's leading `@` is not a version separator.
-    match spec.get(1..).and_then(|r| r.find('@')) {
-        Some(i) => {
-            let v = &spec[i + 2..];
-            !v.is_empty() && !v.eq_ignore_ascii_case("latest")
-        }
+    let is_commit = |v: &str| v.len() == 40 && v.chars().all(|c| c.is_ascii_hexdigit());
+    if spec.rsplit(['#', '@']).next().is_some_and(is_commit) {
+        return true;
+    }
+    // A scope's leading `@` is not a version separator. npm reads `1` and
+    // `1.2` as ranges.
+    match spec.get(1..).and_then(|r| r.rfind('@')) {
+        Some(i) => exact_version(&spec[i + 2..], if python { 1 } else { 3 }),
         None => false,
     }
+}
+
+/// At least `parts` dot-separated numbers, then an optional pre-release or
+/// build suffix.
+fn exact_version(v: &str, parts: usize) -> bool {
+    let core = v.split(['-', '+']).next().unwrap_or(v);
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() >= parts
+        && numbers
+            .iter()
+            .all(|n| n.starts_with(|c: char| c.is_ascii_digit()) && !n.contains('*'))
 }
 
 // ---- wide_filesystem ----
@@ -379,7 +427,11 @@ fn wide_kind(arg: &str, home_path: &str) -> Option<&'static str> {
     let home = home_path.trim_end_matches('/');
     let is_home =
         matches!(arg, "~" | "~/" | "$HOME" | "${HOME}") || (!home.is_empty() && trimmed == home);
-    is_home.then_some("the whole home directory")
+    if is_home {
+        return Some("the whole home directory");
+    }
+    let above_home = arg.starts_with('/') && home.starts_with(&format!("{trimmed}/"));
+    above_home.then_some("a directory that contains home")
 }
 
 // ---- plaintext_token ----
@@ -387,8 +439,24 @@ fn wide_kind(arg: &str, home_path: &str) -> Option<&'static str> {
 const SENSITIVE: [&str; 5] = ["TOKEN", "KEY", "SECRET", "PASSWORD", "AUTHORIZATION"];
 const QUERY_KEYS: [&str; 5] = ["token", "key", "api_key", "apikey", "access_token"];
 
+/// Names that hold a place or a number, not a secret.
+const NOT_SECRET: [&str; 6] = ["_PATH", "_FILE", "_DIR", "_URL", "_URI", "MAX_TOKENS"];
+
+/// The value names a variable or file instead of holding the secret. The last
+/// word decides, so `Bearer $TOKEN` counts and a password that merely starts
+/// with `$` does not.
 fn is_reference(value: &str) -> bool {
-    value.contains("${") || value.contains("{env:") || value.starts_with('$')
+    if ["${", "{env:", "{file:"].iter().any(|m| value.contains(m)) {
+        return true;
+    }
+    value
+        .split_whitespace()
+        .next_back()
+        .and_then(|w| w.strip_prefix('$'))
+        .is_some_and(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
 }
 
 fn plaintext(s: &McpServer, url: Option<&Url<'_>>) -> Vec<String> {
@@ -401,27 +469,19 @@ fn plaintext(s: &McpServer, url: Option<&Url<'_>>) -> Vec<String> {
     for (what, name, value) in pairs {
         let upper = name.to_ascii_uppercase();
         let len = value.chars().count();
-        if SENSITIVE.iter().any(|w| upper.contains(w)) && len >= 8 && !is_reference(value) {
+        let sensitive = SENSITIVE.iter().any(|w| upper.contains(w))
+            && !NOT_SECRET.iter().any(|w| upper.ends_with(w));
+        if sensitive && len >= 8 && !is_reference(value) {
             out.push(format!("{}: {what} {name} ({len} chars)", s.name));
         }
     }
     if let Some(u) = url {
-        if let Some(info) = u.userinfo
-            && let Some((_, pass)) = info.split_once(':')
-            && !pass.is_empty()
-            && !is_reference(pass)
-        {
+        if u.password().is_some_and(|p| !is_reference(p)) {
             out.push(format!("{}: url userinfo", s.name));
         }
-        if let Some(q) = u.query {
-            for pair in q.split('&') {
-                let Some((k, v)) = pair.split_once('=') else {
-                    continue;
-                };
-                let k = k.to_ascii_lowercase();
-                if QUERY_KEYS.contains(&k.as_str()) && !v.is_empty() && !is_reference(v) {
-                    out.push(format!("{}: url query {k}", s.name));
-                }
+        for (k, v) in u.credential_query() {
+            if !is_reference(v) {
+                out.push(format!("{}: url query {k}", s.name));
             }
         }
     }
