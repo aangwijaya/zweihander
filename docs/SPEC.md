@@ -572,12 +572,12 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 │     …                 ││ CRITICAL · internet · Code / Client exposure · confidence high    │
 │   Coding Agents  7 62 ││ src/lib/supabase.ts:4  SUPABASE_SERVICE_ROLE_KEY ends up in bundle │
 ╰───────────────────────╯╰───────────────────────────────── Assumption: repo is public ─╯
- ↑↓ move  Tab pane  1/2/3 view  Enter detail  / search  s sev  c conf  p passed  o sort  x edit  e/m export  ? help  q quit
+ ↑↓ move  Enter detail  ← view  r rescan  e export  / search  f filter  ? help  q quit
 ```
 
 **Panel dan perilakunya**
 
-- **Header:** Target (path repo + commit + user + platform, atau hostname + OS + kernel + status privilese untuk `zwei host`), jumlah Finding gagal per severity untuk Outside dan Inside, dan Hardening Score per Area yang punya (merah < 50, kuning < 80, hijau ≥ 80). Tidak ada gauge skor total. Untuk `zwei host` tanpa root, status privilese berbunyi `unprivileged — press R` (kuning).
+- **Header:** Target (path repo + commit + user + platform, atau hostname + OS + kernel + status privilese untuk `zwei host`), jumlah Finding gagal per severity untuk Outside dan Inside, dan Hardening Score per Area yang punya (merah < 50, kuning < 80, warna teks biasa ≥ 80). Tidak ada gauge skor total. Untuk `zwei host` tanpa root, status privilese berbunyi `unprivileged — press R` (kuning).
 - **Progress (saat scan):** `Gauge` dengan rasio Rule selesai, spinner, Rule yang sedang berjalan, dan waktu berlalu. Finding langsung masuk ke tabel selama scan berjalan.
 - **View:** `All`, `Outside`, `Inside`, lalu daftar Area dengan kategori bertingkat (bisa dibuka-tutup). Setiap baris menampilkan jumlah Finding gagal; Area yang punya Hardening Score menampilkan skornya. Memilih baris langsung memfilter tabel.
 - **Findings:** tabel severity (badge berwarna; Critical = teks putih di latar merah), Exposure, Area, judul. Ada scrollbar. Judul panel menampilkan filter aktif di kanan. Kalau kosong, tampilkan pesan yang menjelaskan sebabnya (menunggu hasil, belum ada laporan, atau semua tersaring beserta tombol untuk membukanya).
@@ -591,22 +591,21 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 
 | Tombol | Aksi |
 | --- | --- |
-| `↑` `↓` / `j` `k`, `PgUp` `PgDn`, `g` `G` | Pindah pilihan di panel aktif |
-| `Tab`, `←` `→` / `h` `l` | Pindah fokus View ↔ Findings |
+| `↑` `↓` / `j` `k`, `PgUp` `PgDn`, `g` `G` | Pindah pilihan di View atau Findings; menggulir di Detail |
+| `←` `→` / `h` `l`, `Tab` | Pindah panel: View, Findings, Detail. `Tab` berputar |
+| `Enter` | Masuk lebih dalam. Di View: buka-tutup Area atau pindah ke Findings; di Findings dan Detail: popup detail |
+| `Esc` | Kembali satu langkah: tutup popup, lalu hapus pencarian, lalu pindah ke panel di kirinya |
 | `1` `2` `3` | Langsung pilih All / Outside / Inside |
-| `Enter` | Di View: buka-tutup Area atau pindah ke Findings; di Findings: popup detail |
-| `[` `]` | Scroll panel detail |
 | `/` | Mode cari live (rule id, judul, deskripsi, evidence); `Enter` terapkan, `Esc` hapus |
-| `s` | Ganti severity minimum: Info → Low → Medium → High → Critical |
-| `c` | Ganti confidence minimum: Low → Medium → High → Confirmed |
-| `p` | Tampilkan/sembunyikan Finding yang lulus (default: disembunyikan) |
-| `o` | Ganti urutan: per severity atau per Area |
+| `f` | Menu filter: severity minimum, confidence minimum, tampilkan Finding yang lulus (default: disembunyikan), urutan (severity atau Area), dan reset. `↑` `↓` pilih, `←` `→` ubah |
 | `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo). Tanpa shell, dijalankan dari folder home supaya config editor di repo tidak ikut termuat, dan hanya untuk file biasa di dalam repo |
 | `r` | Scan ulang dengan mode yang sama |
 | `R` | Hanya di `zwei host`: scan ulang dengan sudo (suspend TUI → `sudo -v` → kembali) |
-| `e` / `m` | Ekspor laporan ke JSON / Markdown di direktori kerja (file baru bermode 0600, tidak pernah menimpa) |
+| `e` | Menu ekspor: Markdown atau JSON, di direktori kerja (file baru bermode 0600, tidak pernah menimpa) |
 | `?` | Popup bantuan, konteks yang diterapkan, dan supresi |
 | `q`, `Ctrl+C` | Keluar |
+
+Baris tombol di bawah hanya menampilkan tombol yang berlaku di panel yang sedang fokus.
 
 **Urutan default tabel:** Outside dulu, lalu Inside; di dalam tiap kelompok: status (Fail, Error, Skipped, Info, Pass), severity menurun, confidence menurun, Area, rule id.
 
@@ -614,7 +613,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 
 **Suspend (sudo, `$EDITOR`):** keluar dari raw mode dan alternate screen (serta mouse capture), jalankan perintahnya, lalu masuk lagi dan panggil `terminal.clear()`. Jangan memanggil `ratatui::init()` dua kali karena panic hook akan menumpuk.
 
-**Warna:** truecolor dengan palet gelap (accent biru `#7AA2F7`, muted `#737AA2`, border `#3B4261`, baris terpilih `#282F4A`). Simpan di `theme.rs` supaya mudah diganti.
+**Warna:** truecolor dengan palet gelap "baja dan ungu": netral, supaya hanya severity dan fokus yang berwarna. Teks `#DADADA`, muted `#97989A`, border `#424346`, accent ungu `#B5A0FA` (fokus, penanda baris, judul), baris terpilih `#2B2740`; Critical teks putih di latar `#CF2030`, High `#F2935C`, Medium `#DCB957`, Low hijau `#5FCF9F`, Info muted. Hijau hanya untuk Low. Latar mengikuti terminal. Simpan di `theme.rs` supaya mudah diganti.
 
 ## CLI `zwei`
 
@@ -851,12 +850,12 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 - [ ] `zwei` tanpa argumen menjalankan Code (folder saat ini) dan Coding Agents, lalu menampilkan progress live dan tabel yang terisi selama scan; di folder yang bukan repo hanya Coding Agents yang diperiksa.
 - [ ] Layout sesuai bagian Desain TUI; semua keybinding bekerja; resize terminal tidak merusak layout (minimal 100×30).
-- [ ] Cari, filter severity, filter confidence, toggle passed, dan pilihan View bisa dikombinasikan; pilihan baris tetap valid (di-clamp) setelah filter berubah.
+- [ ] Cari, menu filter (severity, confidence, passed), dan pilihan View bisa dikombinasikan; pilihan baris tetap valid (di-clamp) setelah filter berubah.
 - [ ] `--format text|json|md|sarif`, `-o`, `--fail-on`, `--baseline`, `--lang`, dan exit code sesuai bagian CLI.
 - [ ] SARIF lolos validasi, bisa di-upload ke GitHub Code Scanning, dan berisi `partialFingerprints`.
 - [ ] `--baseline` hanya melaporkan Fingerprint baru; `--fail-on` hanya berlaku untuk Finding baru.
 - [ ] Markdown punya ringkasan eksekutif: matriks Exposure × Severity, 5 Outside Finding teratas, Hardening Score per Area, konteks yang diterapkan, dan supresi; Markdown tidak memuat Fingerprint (test).
-- [ ] `e` dan `m` menulis file; JSON bisa dibuka lagi dengan `zwei --report`. `x` membuka `$EDITOR`.
+- [ ] Menu ekspor (`e`) menulis file; JSON bisa dibuka lagi dengan `zwei --report`. `x` membuka `$EDITOR`.
 - [ ] Panic di TUI memulihkan terminal (panic hook dari `ratatui::init`).
 
 **M6 — Rilis v0.1**
