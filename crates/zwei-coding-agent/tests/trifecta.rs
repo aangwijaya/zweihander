@@ -4,10 +4,12 @@
 mod common;
 
 use common::FakeHome;
-use zwei_coding_agent::profile::{Approval, Sandbox};
-use zwei_coding_agent::trifecta::severity;
+use zwei_coding_agent::profile::{AgentProfile, Approval, Sandbox};
+use zwei_coding_agent::ruledef::Ctx;
+use zwei_coding_agent::tools::Tool;
+use zwei_coding_agent::trifecta::{check, severity};
 use zwei_coding_agent::{ScanOpts, scan_home_with};
-use zwei_core::{Confidence, Finding, Severity, Status};
+use zwei_core::{Confidence, Finding, Lang, Severity, Status};
 
 const RULE: &str = "coding_agents.lethal_trifecta";
 
@@ -92,20 +94,9 @@ fn scan(files: &[(&str, &str)], container: bool) -> Vec<Finding> {
         .collect()
 }
 
-/// A Finding carries no subject field; the per-tool remediation names it.
-fn tool_of(f: &Finding) -> &'static str {
-    let r = &f.remediation;
-    [
-        ("sandbox.enabled", "claude_code"),
-        ("workspace-write", "codex"),
-        ("tools.sandbox", "gemini"),
-        ("OpenCode", "opencode"),
-        ("Jcode", "jcode"),
-    ]
-    .iter()
-    .find(|(marker, _)| r.contains(marker))
-    .map(|(_, tool)| *tool)
-    .unwrap_or("?")
+/// The Coding Agent a Finding is about, from its title.
+fn tool_of(f: &Finding) -> &str {
+    f.title.strip_prefix("Lethal Trifecta: ").unwrap_or("?")
 }
 
 fn sev(findings: &[Finding], tool: &str) -> Severity {
@@ -129,21 +120,21 @@ fn end_to_end_without_config() {
     files.push(SSH);
     let f = scan(&files, false);
     assert_eq!(f.len(), 5);
-    assert_eq!(sev(&f, "claude_code"), Severity::High);
-    assert_eq!(sev(&f, "codex"), Severity::Low);
-    assert_eq!(sev(&f, "gemini"), Severity::Medium);
-    assert_eq!(sev(&f, "opencode"), Severity::Critical);
-    assert_eq!(sev(&f, "jcode"), Severity::Critical);
+    assert_eq!(sev(&f, "Claude Code"), Severity::High);
+    assert_eq!(sev(&f, "Codex CLI"), Severity::Low);
+    assert_eq!(sev(&f, "Gemini CLI"), Severity::Medium);
+    assert_eq!(sev(&f, "OpenCode"), Severity::Critical);
+    assert_eq!(sev(&f, "Jcode"), Severity::Critical);
 }
 
 #[test]
 fn without_sensitive_files_each_drops_one_level() {
     let f = scan(&ALL_TOOLS, false);
-    assert_eq!(sev(&f, "claude_code"), Severity::Medium);
-    assert_eq!(sev(&f, "codex"), Severity::Low);
-    assert_eq!(sev(&f, "gemini"), Severity::Low);
-    assert_eq!(sev(&f, "opencode"), Severity::High);
-    assert_eq!(sev(&f, "jcode"), Severity::High);
+    assert_eq!(sev(&f, "Claude Code"), Severity::Medium);
+    assert_eq!(sev(&f, "Codex CLI"), Severity::Low);
+    assert_eq!(sev(&f, "Gemini CLI"), Severity::Low);
+    assert_eq!(sev(&f, "OpenCode"), Severity::High);
+    assert_eq!(sev(&f, "Jcode"), Severity::High);
 }
 
 #[test]
@@ -159,7 +150,7 @@ fn bypass_permissions_is_critical() {
         false,
     );
     assert_eq!(f.len(), 1);
-    assert_eq!(sev(&f, "claude_code"), Severity::Critical);
+    assert_eq!(sev(&f, "Claude Code"), Severity::Critical);
 }
 
 #[test]
@@ -175,7 +166,7 @@ fn skip_permissions_alias_makes_claude_critical() {
         ],
         false,
     );
-    assert_eq!(sev(&f, "claude_code"), Severity::Critical);
+    assert_eq!(sev(&f, "Claude Code"), Severity::Critical);
 }
 
 #[test]
@@ -183,10 +174,11 @@ fn container_lowers_one_level() {
     let mut files = ALL_TOOLS.to_vec();
     files.push(SSH);
     let f = scan(&files, true);
-    assert_eq!(sev(&f, "claude_code"), Severity::Medium);
-    assert_eq!(sev(&f, "gemini"), Severity::Low);
-    assert_eq!(sev(&f, "opencode"), Severity::High);
-    assert_eq!(sev(&f, "jcode"), Severity::High);
+    assert_eq!(sev(&f, "Claude Code"), Severity::Medium);
+    assert_eq!(sev(&f, "Codex CLI"), Severity::Low);
+    assert_eq!(sev(&f, "Gemini CLI"), Severity::Low);
+    assert_eq!(sev(&f, "OpenCode"), Severity::High);
+    assert_eq!(sev(&f, "Jcode"), Severity::High);
     assert!(
         f.iter()
             .all(|f| f.evidence.contains(&"isolation: container".to_string()))
@@ -201,7 +193,7 @@ fn confidence_assumption_evidence_and_metadata() {
     );
     assert_eq!(f.len(), 1);
     let f = &f[0];
-    assert!(f.confidence <= Confidence::Medium);
+    assert_eq!(f.confidence, Confidence::Medium);
     assert!(
         f.assumptions
             .contains(&"the Coding Agent reads untrusted content".to_string())
@@ -224,9 +216,101 @@ fn confidence_assumption_evidence_and_metadata() {
 }
 
 #[test]
+fn every_coding_agent_is_named_and_assumes_untrusted_content() {
+    let f = scan(&ALL_TOOLS, false);
+    let mut names: Vec<&str> = f.iter().map(tool_of).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Claude Code",
+            "Codex CLI",
+            "Gemini CLI",
+            "Jcode",
+            "OpenCode"
+        ]
+    );
+    for f in &f {
+        assert_eq!(f.confidence, Confidence::Medium, "{}", f.title);
+        assert_eq!(
+            f.assumptions[0], "the Coding Agent reads untrusted content",
+            "{}",
+            f.title
+        );
+        assert_eq!(f.evidence[0], "1 sensitive data: none");
+    }
+    let prints: std::collections::HashSet<_> = f.iter().map(|f| &f.fingerprint).collect();
+    assert_eq!(prints.len(), 5);
+}
+
+fn one(
+    approval: Approval,
+    sandbox: Sandbox,
+    shell: bool,
+    sensitive: &[String],
+    lang: Lang,
+) -> Finding {
+    let mut p = AgentProfile::new(Tool::Jcode);
+    p.approval = approval;
+    p.sandbox = sandbox;
+    p.can_run_shell = shell;
+    p.assumptions = vec!["from the profile".into()];
+    let ctx = Ctx { user: None, lang };
+    let mut f = check(&[p], sensitive, &ScanOpts::default(), &ctx);
+    assert_eq!(f.len(), 1);
+    f.remove(0)
+}
+
+#[test]
+fn unknown_values_are_assumptions_and_shown() {
+    let has = |f: &Finding, text: &str| f.assumptions.iter().any(|a| a == text);
+    for (a, a_text) in [
+        (Approval::Human, "human"),
+        (Approval::Reviewed, "reviewed"),
+        (Approval::None, "none"),
+        (Approval::Unknown, "unknown"),
+    ] {
+        for (s, s_text) in [
+            (Sandbox::On, "on"),
+            (Sandbox::Off, "off"),
+            (Sandbox::Unknown, "unknown"),
+        ] {
+            let f = one(a, s, true, &[], Lang::En);
+            assert_eq!(has(&f, "approval mode is unknown"), a == Approval::Unknown);
+            assert_eq!(has(&f, "sandbox is unknown"), s == Sandbox::Unknown);
+            assert!(has(&f, "from the profile"));
+            assert_eq!(f.confidence, Confidence::Medium);
+            assert!(f.evidence.contains(&format!("approval: {a_text}")));
+            assert!(f.evidence.contains(&format!("sandbox: {s_text}")));
+        }
+    }
+    let f = one(Approval::None, Sandbox::Off, false, &[], Lang::En);
+    assert!(f.evidence.contains(&"3 can act: no shell".to_string()));
+}
+
+#[test]
+fn at_most_five_sensitive_paths_are_listed() {
+    let paths: Vec<String> = (1..=7).map(|i| format!(".ssh/id_{i}")).collect();
+    let line = |n: usize| {
+        one(Approval::None, Sandbox::Off, true, &paths[..n], Lang::En).evidence[0].clone()
+    };
+    assert_eq!(line(1), "1 sensitive data: ~/.ssh/id_1");
+    assert!(line(5).ends_with("~/.ssh/id_5"));
+    assert!(line(7).ends_with("~/.ssh/id_5 +2"));
+}
+
+#[test]
+fn remediation_follows_the_language() {
+    let en = one(Approval::None, Sandbox::Off, true, &[], Lang::En);
+    let id = one(Approval::None, Sandbox::Off, true, &[], Lang::Id);
+    assert_ne!(en.remediation, id.remediation);
+    assert_ne!(en.description, id.description);
+}
+
+#[test]
 fn uninstalled_tools_get_no_finding() {
     let f = scan(&[(".codex/keep", ""), SSH], false);
     assert_eq!(f.len(), 1);
-    assert_eq!(tool_of(&f[0]), "codex");
+    assert_eq!(tool_of(&f[0]), "Codex CLI");
     assert!(scan(&[SSH], false).is_empty());
 }

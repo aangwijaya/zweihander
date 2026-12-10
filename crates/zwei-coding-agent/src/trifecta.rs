@@ -72,10 +72,10 @@ const MAX_PATHS: usize = 5;
 fn remediation(tool: Tool, lang: Lang) -> &'static str {
     match (tool, lang) {
         (Tool::ClaudeCode, Lang::En) => {
-            "Set `sandbox.enabled` to true in the Claude Code settings, or keep permission prompts on."
+            "Set `sandbox.enabled` to true in the Claude Code settings, or set `permissions.defaultMode` to \"default\" so that a person approves each step."
         }
         (Tool::ClaudeCode, Lang::Id) => {
-            "Setel `sandbox.enabled` ke true di pengaturan Claude Code, atau biarkan prompt izin aktif."
+            "Setel `sandbox.enabled` ke true di pengaturan Claude Code, atau setel `permissions.defaultMode` ke \"default\" supaya setiap langkah disetujui manusia."
         }
         (Tool::Codex, Lang::En) => "Set `sandbox_mode = \"workspace-write\"` in the Codex config.",
         (Tool::Codex, Lang::Id) => "Setel `sandbox_mode = \"workspace-write\"` di config Codex.",
@@ -174,7 +174,11 @@ pub fn check(
             for a in &p.assumptions {
                 b = b.assume(a);
             }
-            b.fail()
+            let mut f = b.fail();
+            // One Finding per Coding Agent: without the name, a report shows
+            // rows that cannot be told apart.
+            f.title = format!("Lethal Trifecta: {}", p.tool.name());
+            f
         })
         .collect()
 }

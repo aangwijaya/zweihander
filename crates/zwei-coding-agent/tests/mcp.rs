@@ -48,7 +48,12 @@ fn run(servers: Vec<McpServer>) -> Vec<Finding> {
         user: Some("alice"),
         lang: Lang::En,
     };
-    mcp::check(&[p], &home, &ctx)
+    let findings = mcp::check(&[p], &home, &ctx);
+    // Every Finding says which Coding Agent it is about.
+    for f in &findings {
+        assert_eq!(f.evidence[0], "Claude Code", "{}", f.rule_id);
+    }
+    findings
 }
 
 fn hits(servers: Vec<McpServer>, rule: &str) -> Vec<Finding> {
@@ -73,7 +78,7 @@ fn inventory_lists_names_once_per_coding_agent() {
         .collect();
     assert_eq!(inv.len(), 1);
     assert_eq!(inv[0].status, Status::Info);
-    assert_eq!(inv[0].evidence, vec!["a", "b"]);
+    assert_eq!(inv[0].evidence, vec!["Claude Code", "a", "b"]);
     let none = run(Vec::new());
     assert!(none.is_empty());
 }
@@ -336,7 +341,10 @@ fn plaintext_token_evidence_and_exposure() {
         vec![with_env(&[("GITHUB_TOKEN", "FAKEsecret1234")])],
         "plaintext_token",
     );
-    assert_eq!(f[0].evidence, vec!["srv: env GITHUB_TOKEN (14 chars)"]);
+    assert_eq!(
+        f[0].evidence,
+        vec!["Claude Code", "srv: env GITHUB_TOKEN (14 chars)"]
+    );
     assert_eq!(f[0].exposure, zwei_core::Exposure::Local);
     assert_eq!(f[0].cwe, vec!["CWE-312"]);
 }

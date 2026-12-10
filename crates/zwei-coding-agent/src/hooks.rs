@@ -88,7 +88,7 @@ pub fn check(profiles: &[AgentProfile], ctx: &Ctx<'_>) -> Vec<Finding> {
         for h in &p.hooks {
             *counts.entry(&h.event).or_default() += 1;
         }
-        let mut inv = INVENTORY.finding(ctx, None, tool);
+        let mut inv = INVENTORY.finding(ctx, None, tool).evidence(p.tool.name());
         for (event, n) in &counts {
             inv = inv.evidence(&format!("{event}: {n}"));
         }
@@ -105,6 +105,7 @@ pub fn check(profiles: &[AgentProfile], ctx: &Ctx<'_>) -> Vec<Finding> {
                         out.push(
                             DOWNLOAD_AND_RUN
                                 .finding(ctx, None, &key)
+                                .evidence(p.tool.name())
                                 .evidence(&format!("{}: command {form}", h.event))
                                 .fail(),
                         );
@@ -116,6 +117,7 @@ pub fn check(profiles: &[AgentProfile], ctx: &Ctx<'_>) -> Vec<Finding> {
                         out.push(
                             SENDS_TO_NETWORK
                                 .finding(ctx, None, &key)
+                                .evidence(p.tool.name())
                                 .evidence(&format!("{}: host {}", h.event, u.host))
                                 .fail(),
                         );
