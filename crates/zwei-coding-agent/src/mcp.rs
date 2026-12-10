@@ -150,7 +150,7 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
             continue;
         }
         let tool = p.tool.id();
-        let mut inv = INVENTORY.finding(ctx, None, tool);
+        let mut inv = INVENTORY.finding(ctx, None, tool).evidence(p.tool.name());
         for s in &p.mcp {
             inv = inv.evidence(&s.name);
         }
@@ -162,6 +162,7 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
                 out.push(
                     UNPINNED_PACKAGE
                         .finding(ctx, None, &key)
+                        .evidence(p.tool.name())
                         .evidence(&format!("{}: {runner} without a pinned version", s.name))
                         .fail(),
                 );
@@ -174,6 +175,7 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
                     out.push(
                         PLAIN_HTTP
                             .finding(ctx, None, &key)
+                            .evidence(p.tool.name())
                             .evidence(&format!("{}: {} to host {}", s.name, u.scheme, u.host))
                             .fail(),
                     );
@@ -185,6 +187,7 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
                     out.push(
                         REMOTE_WITHOUT_AUTH
                             .finding(ctx, None, &key)
+                            .evidence(p.tool.name())
                             .evidence(&format!(
                                 "{}: {} to host {}, no headers",
                                 s.name, u.scheme, u.host
@@ -204,7 +207,9 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
                 })
                 .collect();
             if !wide.is_empty() {
-                let mut b = WIDE_FILESYSTEM.finding(ctx, None, &key);
+                let mut b = WIDE_FILESYSTEM
+                    .finding(ctx, None, &key)
+                    .evidence(p.tool.name());
                 for line in &wide {
                     b = b.evidence(line);
                 }
@@ -212,7 +217,9 @@ pub fn check(profiles: &[AgentProfile], home: &Home, ctx: &Ctx<'_>) -> Vec<Findi
             }
             let tokens = plaintext(s, url.as_ref());
             if !tokens.is_empty() {
-                let mut b = PLAINTEXT_TOKEN.finding(ctx, None, &key);
+                let mut b = PLAINTEXT_TOKEN
+                    .finding(ctx, None, &key)
+                    .evidence(p.tool.name());
                 for line in &tokens {
                     b = b.evidence(line);
                 }

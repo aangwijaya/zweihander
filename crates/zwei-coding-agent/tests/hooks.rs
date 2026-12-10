@@ -31,7 +31,12 @@ fn run(hooks: Vec<Hook>) -> Vec<Finding> {
         user: Some("alice"),
         lang: Lang::En,
     };
-    hooks::check(&[p], &ctx)
+    let findings = hooks::check(&[p], &ctx);
+    // Every Finding says which Coding Agent it is about.
+    for f in &findings {
+        assert_eq!(f.evidence[0], "Claude Code", "{}", f.rule_id);
+    }
+    findings
 }
 
 fn count(hooks: Vec<Hook>, rule: &str) -> usize {
@@ -55,7 +60,10 @@ fn inventory_counts_per_event() {
         .collect();
     assert_eq!(inv.len(), 1);
     assert_eq!(inv[0].status, Status::Info);
-    assert_eq!(inv[0].evidence, vec!["PreToolUse: 2", "Stop: 1"]);
+    assert_eq!(
+        inv[0].evidence,
+        vec!["Claude Code", "PreToolUse: 2", "Stop: 1"]
+    );
     assert!(run(Vec::new()).is_empty());
 }
 
@@ -184,7 +192,7 @@ fn sends_to_network_and_loopback() {
         .find(|f| f.rule_id == "coding_agents.hooks.sends_to_network")
         .unwrap();
     assert_eq!(hit.severity, Severity::Medium);
-    assert_eq!(hit.evidence, vec!["Stop: host example.com"]);
+    assert_eq!(hit.evidence, vec!["Claude Code", "Stop: host example.com"]);
 }
 
 #[test]
