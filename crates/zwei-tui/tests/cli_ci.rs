@@ -1,0 +1,281 @@
+//! Acceptance tests for M5.3: `--fail-on`, `--baseline` and `--format sarif`.
+//!
+//! `apply_baseline` and `fails` are tested through `zwei_tui::ci`; the CLI is
+//! run against the fixture repo `fixtures/code_repo/` (one fake AWS key).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zwei_core::fingerprint::Matched;
+use zwei_core::{
+    Area, Category, Exposure, Finding, Location, REPORT_VERSION, Report, Severity, Target,
+};
+use zwei_tui::ci::{apply_baseline, fails};
+
+fn report(findings: Vec<Finding>) -> Report {
+    Report {
+        version: REPORT_VERSION,
+        zwei_version: "0.0.0".to_string(),
+        targets: vec![Target::Codebase {
+            path: ".".to_string(),
+            git_commit: None,
+            files_scanned: 1,
+        }],
+        started_at: 0,
+        finished_at: 1,
+        findings,
+        attack_paths: vec![],
+        applied_context: vec![],
+        suppressed: vec![],
+    }
+}
+
+fn builder(sev: Severity, file: &str) -> zwei_core::FindingBuilder {
+    Finding::new(
+        "r.x",
+        Area::Code,
+        Category::Secrets,
+        sev,
+        Exposure::Repo,
+        "T",
+    )
+    .place(Location {
+        file: file.to_string(),
+        line: 1,
+        column: 1,
+        snippet: vec![],
+    })
+}
+
+fn plain(sev: Severity, file: &str, matched: &str) -> zwei_core::FindingBuilder {
+    builder(sev, file).matched(Matched::Plain(matched))
+}
+
+#[test]
+fn baseline_hides_old_keeps_new() {
+    let old = plain(Severity::High, "a.js", "old").fail();
+    let new = plain(Severity::High, "b.js", "new").fail();
+    let mut r = report(vec![old.clone(), new.clone()]);
+    let hidden = apply_baseline(&mut r, &report(vec![old]));
+    assert_eq!(hidden, 1);
+    assert_eq!(r.findings, vec![new]);
+}
+
+#[test]
+fn baseline_pass_then_fail_is_still_reported() {
+    let was_pass = plain(Severity::High, "a.js", "same").pass();
+    let now_fail = plain(Severity::High, "a.js", "same").fail();
+    assert_eq!(was_pass.fingerprint, now_fail.fingerprint);
+    let mut r = report(vec![now_fail.clone()]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![was_pass])), 0);
+    assert_eq!(r.findings, vec![now_fail]);
+}
+
+#[test]
+fn baseline_leaves_other_statuses_alone() {
+    let fail = plain(Severity::High, "a.js", "same").fail();
+    let info = plain(Severity::High, "a.js", "same").info();
+    let mut r = report(vec![info.clone()]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![fail])), 0);
+    assert_eq!(r.findings, vec![info]);
+}
+
+#[test]
+fn baseline_renamed_file_counts_as_new() {
+    let before = plain(Severity::High, "old/a.js", "same").fail();
+    let after = plain(Severity::High, "new/a.js", "same").fail();
+    let mut r = report(vec![after.clone()]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![before])), 0);
+    assert_eq!(r.findings, vec![after]);
+}
+
+#[test]
+fn baseline_low_entropy_secret_with_same_prefix_and_length_is_old() {
+    // Same first 4 characters and length, different tail (ADR 0009).
+    let before = builder(Severity::High, "a.env")
+        .matched(Matched::Secret("FAKEaaaaaaaaaaaa"))
+        .fail();
+    let after = builder(Severity::High, "a.env")
+        .matched(Matched::Secret("FAKEbbbbbbbbbbbb"))
+        .fail();
+    assert_eq!(before.fingerprint, after.fingerprint);
+    let mut r = report(vec![after]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![before])), 1);
+    assert!(r.findings.is_empty());
+}
+
+#[test]
+fn fails_compares_severity_of_failed_findings() {
+    let r = report(vec![plain(Severity::Medium, "a.js", "m").fail()]);
+    assert!(fails(&r, Severity::Info));
+    assert!(fails(&r, Severity::Low));
+    assert!(fails(&r, Severity::Medium));
+    assert!(!fails(&r, Severity::High));
+    assert!(!fails(&r, Severity::Critical));
+
+    let not_failed = report(vec![plain(Severity::Critical, "a.js", "m").pass()]);
+    assert!(!fails(&not_failed, Severity::Info));
+    assert!(!fails(&report(vec![]), Severity::Info));
+}
+
+// ---- CLI ----
+
+fn code_repo() -> PathBuf {
+    [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", "code_repo"]
+        .iter()
+        .collect()
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_zwei"))
+        .args(args)
+        .output()
+        .expect("failed to run zwei")
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir() -> TempDir {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "zwei-ci-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    TempDir(dir)
+}
+
+fn s(p: &Path) -> &str {
+    p.to_str().expect("utf-8 path")
+}
+
+fn scan() -> Report {
+    let repo = code_repo();
+    let out = run(&["code", s(&repo), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(0));
+    serde_json::from_slice(&out.stdout).expect("report")
+}
+
+fn top_severity(r: &Report) -> Severity {
+    r.findings
+        .iter()
+        .filter(|f| f.status == zwei_core::Status::Fail)
+        .map(|f| f.severity)
+        .max()
+        .expect("fixture has a failed Finding")
+}
+
+#[test]
+fn fail_on_below_equal_and_above() {
+    let top = top_severity(&scan());
+    let repo = code_repo();
+    let all = [
+        (Severity::Info, "info"),
+        (Severity::Low, "low"),
+        (Severity::Medium, "medium"),
+        (Severity::High, "high"),
+        (Severity::Critical, "critical"),
+    ];
+    for (sev, name) in all {
+        let out = run(&["code", s(&repo), "--format", "json", "--fail-on", name]);
+        let want = if sev <= top { 1 } else { 0 };
+        assert_eq!(
+            out.status.code(),
+            Some(want),
+            "--fail-on {name} with top severity {top:?}"
+        );
+    }
+}
+
+#[test]
+fn fail_on_with_baseline_exits_by_new_findings() {
+    let top = top_severity(&scan());
+    let level = match top {
+        Severity::Critical => "critical",
+        Severity::High => "high",
+        Severity::Medium => "medium",
+        Severity::Low => "low",
+        Severity::Info => "info",
+    };
+    let repo = code_repo();
+    let dir = temp_dir();
+
+    // Baseline holds every current Finding: nothing is new → exit 0.
+    let full = dir.0.join("full.json");
+    std::fs::write(&full, serde_json::to_string(&scan()).unwrap()).unwrap();
+    let out = run(&[
+        "code",
+        s(&repo),
+        "--format",
+        "json",
+        "--fail-on",
+        level,
+        "--baseline",
+        s(&full),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("known Findings hidden"), "stderr: {err}");
+    let shown: Report = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!fails(&shown, Severity::Info));
+
+    // Empty baseline: everything is new → exit 1, output file still written.
+    let empty = dir.0.join("empty.json");
+    let mut base = scan();
+    base.findings.clear();
+    std::fs::write(&empty, serde_json::to_string(&base).unwrap()).unwrap();
+    let outfile = dir.0.join("out.json");
+    let out = run(&[
+        "code",
+        s(&repo),
+        "--format",
+        "json",
+        "--fail-on",
+        level,
+        "--baseline",
+        s(&empty),
+        "-o",
+        s(&outfile),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let written: Report =
+        serde_json::from_slice(&std::fs::read(&outfile).expect("output file written"))
+            .expect("report");
+    assert!(fails(&written, top));
+}
+
+#[test]
+fn sarif_with_fail_on_writes_output_and_exits_1() {
+    let top = top_severity(&scan());
+    let repo = code_repo();
+    let dir = temp_dir();
+    let outfile = dir.0.join("out.sarif");
+    let level = if top >= Severity::High {
+        "high"
+    } else {
+        "info"
+    };
+    let out = run(&[
+        "code",
+        s(&repo),
+        "--format",
+        "sarif",
+        "--fail-on",
+        level,
+        "-o",
+        s(&outfile),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&outfile).expect("sarif written")).expect("json");
+    assert_eq!(v["version"], "2.1.0");
+    assert!(!v["runs"][0]["results"].as_array().unwrap().is_empty());
+}
