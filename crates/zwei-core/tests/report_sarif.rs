@@ -253,6 +253,9 @@ fn uris_are_relative_and_percent_encoded() {
     assert_eq!(f("a#b/c%d?e.js"), "a%23b/c%25d%3Fe.js");
     assert_eq!(f("dir/café.js"), "dir/caf%C3%A9.js");
     assert_eq!(f("ok-._~/x.js"), "ok-._~/x.js");
+    assert_eq!(f("a\\b.js"), "a%5Cb.js", "a backslash is a file name here");
+    assert_eq!(f("./src/x.js"), "src/x.js");
+    assert_eq!(f("/src/x.js"), "src/x.js");
 
     let mut z = code("r.x", Severity::High, "a.js", "m");
     z.location.as_mut().unwrap().line = 0;
@@ -312,4 +315,34 @@ fn evidence_and_snippet_never_appear() {
     let out = to_sarif(&report(vec![code("r.x", Severity::High, "a.js", "m")]));
     assert!(!out.contains("EVIDENCE_LINE_FAKE"));
     assert!(!out.contains("SNIPPET_LINE_FAKE"));
+}
+
+#[test]
+fn rule_text_and_tags_keep_the_github_limits() {
+    let mut f = code("r.x", Severity::High, "a.js", "m");
+    f.title = "é".repeat(3000);
+    f.description = "é".repeat(3000);
+    f.remediation = "é".repeat(3000);
+    f.cwe = (1..=20).map(|n| format!("CWE-{n}")).collect();
+    let v = sarif(&report(vec![f]));
+    let rule = &rules(&v)[0];
+    for key in ["shortDescription", "fullDescription", "help"] {
+        let text = rule[key]["text"].as_str().unwrap();
+        assert_eq!(text.chars().count(), 1024, "{key}");
+    }
+    assert_eq!(rule["properties"]["tags"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn missing_texts_fall_back_and_assumptions_are_kept() {
+    let mut f = code("r.x", Severity::High, "a.js", "m");
+    f.description = String::new();
+    f.remediation = " ".to_string();
+    f.assumptions = vec!["assumed public".to_string()];
+    let v = sarif(&report(vec![f]));
+    assert_eq!(rules(&v)[0]["fullDescription"]["text"], "Title of r.x");
+    assert_eq!(rules(&v)[0]["help"]["text"], "Title of r.x");
+    let r = &results(&v)[0];
+    assert_eq!(r["message"]["text"], "Title of r.x");
+    assert_eq!(r["properties"]["assumptions"][0], "assumed public");
 }

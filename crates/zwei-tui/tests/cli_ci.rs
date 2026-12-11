@@ -223,7 +223,15 @@ fn fail_on_with_baseline_exits_by_new_findings() {
     ]);
     assert_eq!(out.status.code(), Some(0));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("known Findings hidden"), "stderr: {err}");
+    let failed = scan()
+        .findings
+        .iter()
+        .filter(|f| f.status == zwei_core::Status::Fail)
+        .count();
+    assert!(
+        err.contains(&format!("baseline: {failed} known Findings hidden")),
+        "stderr: {err}"
+    );
     let shown: Report = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!fails(&shown, Severity::Info));
 

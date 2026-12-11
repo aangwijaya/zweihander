@@ -152,7 +152,6 @@ fn escape_message(s: &str) -> String {
 
 /// Relative URI with `/`, every byte outside `A-Za-z0-9-._~/` percent-encoded.
 fn encode_uri(path: &str) -> String {
-    let path = path.replace('\\', "/");
     let path = path.trim_start_matches("./").trim_start_matches('/');
     let mut out = String::with_capacity(path.len());
     for b in path.bytes() {
