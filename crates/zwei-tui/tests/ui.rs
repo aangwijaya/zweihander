@@ -775,3 +775,65 @@ fn accent_is_reserved_for_focus_markers_and_titles() {
         "the search '/' is not accent"
     );
 }
+
+#[test]
+fn view_is_full_height_and_findings_sit_above_detail() {
+    let app = loaded(data(20));
+    for (w, h) in [(100, 30), (140, 45)] {
+        let (_term, areas) = render(w, h, &app);
+        let (view, findings, detail) = (
+            areas.view_panel(),
+            areas.findings_panel(),
+            areas.detail_panel(),
+        );
+        assert_eq!(view.top(), findings.top(), "{w}x{h}");
+        assert_eq!(view.bottom(), detail.bottom(), "View spans both");
+        assert_eq!((findings.x, findings.width), (detail.x, detail.width));
+        assert_eq!(findings.bottom(), detail.top());
+        assert_eq!(findings.x, view.right());
+        assert_eq!(findings.right(), w);
+        assert!(
+            findings.height.abs_diff(detail.height) <= 1,
+            "half and half"
+        );
+    }
+}
+
+#[test]
+fn every_severity_badge_has_its_theme_colour() {
+    // The first (Outside) row is selected; the Inside rows below it are not.
+    let app = loaded(vec![
+        code("sel", Severity::Critical, Status::Fail, Exposure::Internet),
+        code("h", Severity::High, Status::Fail, Exposure::Local),
+        code("m", Severity::Medium, Status::Fail, Exposure::Local),
+        code("l", Severity::Low, Status::Fail, Exposure::Local),
+        code("i", Severity::Info, Status::Fail, Exposure::Local),
+    ]);
+    let (term, areas) = render(140, 45, &app);
+    let buf = term.backend().buffer();
+    let panel = areas.findings_panel();
+    let badge = |label: &str| {
+        (panel.top() + 1..panel.bottom())
+            .find_map(|y| {
+                let row = row_of(buf, y);
+                let at = row.find(&format!(" {label} "))?;
+                let x = row[..at + 1].chars().count() as u16;
+                (x >= panel.x).then_some((x, y))
+            })
+            .unwrap_or_else(|| panic!("{label} badge"))
+    };
+    for (label, want) in [
+        ("HIGH", theme::HIGH_FG),
+        ("MEDIUM", theme::MEDIUM_FG),
+        ("LOW", theme::LOW_FG),
+        ("INFO", theme::MUTED),
+    ] {
+        let (x, y) = badge(label);
+        assert_eq!(cell(buf, x, y).0, want, "{label} colour");
+        assert_ne!(
+            cell(buf, x, y).1,
+            theme::SELECTED_BG,
+            "{label} row is not selected"
+        );
+    }
+}

@@ -157,11 +157,11 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         (header, None, main, keys)
     };
 
-    let [top, bottom] =
-        Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(main);
-    let [view_area, findings_area] =
-        Layout::horizontal([Constraint::Length(VIEW_WIDTH), Constraint::Fill(1)]).areas(top);
-    let detail_area = bottom;
+    // View runs the full height on the left; Findings and Detail share the right half and half.
+    let [view_area, right] =
+        Layout::horizontal([Constraint::Length(VIEW_WIDTH), Constraint::Fill(1)]).areas(main);
+    let [findings_area, detail_area] =
+        Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(right);
 
     render_header(frame, header, app);
     if let Some(progress) = progress {
