@@ -132,6 +132,8 @@ pub struct App {
     targets: Vec<Target>,
 
     scanning: bool,
+    /// When the current scan started, for the elapsed-time readout.
+    scan_started: Option<Instant>,
     totals: BTreeMap<Area, usize>,
     done: BTreeMap<Area, usize>,
     label: String,
@@ -172,6 +174,7 @@ impl App {
             report: None,
             targets: Vec::new(),
             scanning: false,
+            scan_started: None,
             totals: BTreeMap::new(),
             done: BTreeMap::new(),
             label: String::new(),
@@ -207,6 +210,7 @@ impl App {
         self.done.clear();
         self.label.clear();
         self.scanning = true;
+        self.scan_started = Some(Instant::now());
         self.mode = Mode::Normal;
         self.refresh();
     }
@@ -244,6 +248,9 @@ impl App {
             } => {
                 let area = target_area(&target);
                 self.scanning = true;
+                if self.scan_started.is_none() {
+                    self.scan_started = Some(Instant::now());
+                }
                 self.totals.insert(area, total_rules);
                 self.done.insert(area, 0);
                 self.targets.push(target);
@@ -281,12 +288,14 @@ impl App {
         self.targets = report.targets.clone();
         self.report = Some(report);
         self.scanning = false;
+        self.scan_started = None;
         self.refresh();
     }
 
     /// A scan failed: show the message and stop scanning.
     pub fn fail(&mut self, message: String) {
         self.scanning = false;
+        self.scan_started = None;
         self.notify(&message);
     }
 
@@ -382,6 +391,10 @@ impl App {
     }
     pub fn selected_finding(&self) -> Option<&Finding> {
         self.selected_index().map(|i| &self.items[i])
+    }
+    /// Elapsed time since the current scan started, if it has.
+    pub fn scan_elapsed(&self) -> Option<Duration> {
+        self.scan_started.map(|s| s.elapsed())
     }
     /// Progress summed over Areas: (done, total).
     pub fn progress(&self) -> (usize, usize) {
@@ -1044,6 +1057,20 @@ impl App {
             out.push(format!("Assumption: {a}"));
         }
         out
+    }
+
+    /// The matched source line of the selected Code Finding, rendered exactly
+    /// as it appears in [`Self::detail_lines`] (two-space indent included),
+    /// for the snippet highlight. `None` when there is no Code location.
+    ///
+    /// The snippet is the ±2 lines around the match, so the matched line is
+    /// the middle one — index `min(line - 1, 2)` once the clamp at the start
+    /// of the file is accounted for.
+    pub fn snippet_match_line(&self) -> Option<String> {
+        let l = self.selected_finding()?.location.as_ref()?;
+        let line0 = l.line.saturating_sub(1) as usize;
+        let idx = line0.min(2);
+        l.snippet.get(idx).map(|s| format!("  {s}"))
     }
 }
 

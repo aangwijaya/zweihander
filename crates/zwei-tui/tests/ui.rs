@@ -1,16 +1,19 @@
 //! `ui::draw`: every panel, mode and size renders; `Areas::hit` maps clicks.
 
+use std::time::Duration;
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use zwei_core::score::hardening_score;
 use zwei_core::summary::area_name;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, Report, ScanEvent, Severity, Status,
-    Suppression, Target,
+    Area, Category, Confidence, Exposure, Finding, HostInfo, Location, Report, ScanEvent, Severity,
+    Status, Suppression, Target,
 };
 use zwei_tui::app::{App, Mode};
 use zwei_tui::theme;
@@ -186,6 +189,34 @@ fn cell(buf: &Buffer, x: u16, y: u16) -> (Color, Color) {
     (buf[(x, y)].fg, buf[(x, y)].bg)
 }
 
+/// Whether `text` contains an elapsed-time token like `0.0s` or `3.4s`.
+fn has_elapsed(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.windows(4)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit() && w[3] == b's')
+}
+
+/// Every border cell of `rect` must still be a border glyph: the four corners
+/// and, on every content row, the left and right edge.
+fn assert_panel_borders(buf: &Buffer, rect: Rect) {
+    let l = rect.x;
+    let r = rect.x + rect.width - 1;
+    let t = rect.y;
+    let b = rect.y + rect.height - 1;
+    assert_eq!(buf[(l, t)].symbol(), "╭", "top-left of {rect:?}");
+    assert_eq!(buf[(r, t)].symbol(), "╮", "top-right of {rect:?}");
+    assert_eq!(buf[(l, b)].symbol(), "╰", "bottom-left of {rect:?}");
+    assert_eq!(buf[(r, b)].symbol(), "╯", "bottom-right of {rect:?}");
+    for y in (t + 1)..b {
+        assert_eq!(buf[(l, y)].symbol(), "│", "left border row {y} of {rect:?}");
+        assert_eq!(
+            buf[(r, y)].symbol(),
+            "│",
+            "right border row {y} of {rect:?}"
+        );
+    }
+}
+
 // ------------------------------------------------------------ 1: layout
 
 #[test]
@@ -328,6 +359,13 @@ fn progress_panel_only_while_scanning() {
         text.contains("live.f0 title"),
         "finding arrives during scan"
     );
+    // Spinner and elapsed time are part of the Progress label.
+    let spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+    assert!(
+        text.chars().any(|c| spinner.contains(c)),
+        "a spinner frame is shown: {text:?}"
+    );
+    assert!(has_elapsed(&text), "elapsed time is shown: {text:?}");
 
     app.finish(report(vec![code(
         "done.f0",
@@ -483,25 +521,17 @@ fn long_titles_cjk_emoji_and_200_lines_keep_borders() {
     let app = loaded(vec![f]);
 
     for (w, h) in [(60u16, 15u16), (100u16, 30u16), (140u16, 45u16)] {
-        let (term, _a) = render(w, h, &app);
+        let (term, areas) = render(w, h, &app);
         let buf = term.backend().buffer();
         let text = screen(&term);
         assert!(text.contains("…"), "long titles introduce an ellipsis");
 
-        let last = w - 1;
-        // Header top and bottom borders.
-        assert_eq!(buf[(0, 0)].symbol(), "╭");
-        assert_eq!(buf[(last, 0)].symbol(), "╮");
-        assert_eq!(buf[(0, 2)].symbol(), "╰");
-        assert_eq!(buf[(last, 2)].symbol(), "╯");
-        // View / Findings top corners (row 3).
-        assert_eq!(buf[(26, 3)].symbol(), "╮", "View right edge intact");
-        assert_eq!(buf[(27, 3)].symbol(), "╭", "Findings left edge intact");
-        assert_eq!(buf[(last, 3)].symbol(), "╮", "Findings right edge intact");
-        // Detail bottom corners (bottom border is H-2).
-        let db = h - 2;
-        assert_eq!(buf[(0, db)].symbol(), "╰", "Detail left edge intact");
-        assert_eq!(buf[(last, db)].symbol(), "╯", "Detail right edge intact");
+        // The leftmost and rightmost column of every panel stays a border
+        // glyph on every row, not just the corners.
+        assert_panel_borders(buf, areas.header());
+        assert_panel_borders(buf, areas.view_panel());
+        assert_panel_borders(buf, areas.findings_panel());
+        assert_panel_borders(buf, areas.detail_panel());
     }
 }
 
@@ -586,4 +616,162 @@ fn context_suppression_marker_and_help() {
     let head = row_of(term.backend().buffer(), 1);
     assert!(!head.contains("ctx"), "no marker when empty: {head:?}");
     assert!(!head.contains("supp"));
+}
+
+// --------------------------------------------------- 9: verifier findings
+
+fn report_with_targets(targets: Vec<Target>) -> Report {
+    Report {
+        version: zwei_core::REPORT_VERSION,
+        zwei_version: "0".into(),
+        targets,
+        started_at: 1,
+        finished_at: 2,
+        findings: vec![],
+        attack_paths: vec![],
+        applied_context: vec![],
+        suppressed: vec![],
+    }
+}
+
+#[test]
+fn spinner_and_elapsed_are_time_derived() {
+    let frames: Vec<char> = (0..20)
+        .map(|i| ui::spinner_char(Duration::from_millis(i * 100)))
+        .collect();
+    let set = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+    assert!(
+        frames.iter().all(|c| set.contains(*c)),
+        "every frame is a spinner glyph"
+    );
+    assert!(
+        frames.windows(2).all(|w| w[0] != w[1]),
+        "the spinner advances every 100 ms"
+    );
+    assert_eq!(ui::elapsed_label(Duration::from_millis(0)), "0.0s");
+    assert_eq!(ui::elapsed_label(Duration::from_millis(3400)), "3.4s");
+}
+
+#[test]
+fn truncate_counts_cjk_and_emoji_as_two_columns() {
+    let cjk = "煎".repeat(10);
+    assert_eq!(ui::width_of(&cjk), 20, "each CJK char is two cells");
+    assert_eq!(ui::width_of("🧪"), 2, "an emoji is two cells");
+    let cut = ui::truncate(&cjk, 7);
+    assert_eq!(cut, "煎煎煎…", "3 CJK (6 cells) + ellipsis (1)");
+    assert_eq!(ui::width_of(&cut), 7);
+    assert_eq!(ui::truncate("abcd", 4), "abcd", "no ellipsis when it fits");
+}
+
+#[test]
+fn score_colors_match_thresholds() {
+    for score in [0, 10, 49] {
+        assert_eq!(
+            theme::score_style(score).fg,
+            Some(theme::CRITICAL_BG),
+            "red at {score}"
+        );
+    }
+    for score in [50, 79] {
+        assert_eq!(
+            theme::score_style(score).fg,
+            Some(theme::MEDIUM_FG),
+            "yellow at {score}"
+        );
+    }
+    for score in [80, 100] {
+        assert_eq!(
+            theme::score_style(score).fg,
+            Some(theme::TEXT),
+            "plain at {score}"
+        );
+    }
+}
+
+#[test]
+fn target_strings_are_escaped_in_header() {
+    let mut app = App::new();
+    app.finish(report_with_targets(vec![Target::Host(HostInfo {
+        hostname: "web\u{202E}01".into(),
+        os: "linux".into(),
+        kernel: "6.1".into(),
+        euid: 0,
+    })]));
+    let (term, _a) = render(100, 30, &app);
+    let text = screen(&term);
+    assert!(
+        !text.contains('\u{202E}'),
+        "raw bidi char must not reach the header"
+    );
+    assert!(text.contains("\\u{202E}"), "bidi char is escaped: {text:?}");
+}
+
+#[test]
+fn only_the_matched_snippet_line_is_highlighted() {
+    let mut f = code(
+        "snippet.f0",
+        Severity::Critical,
+        Status::Fail,
+        Exposure::Internet,
+    );
+    // Evidence repeats the matched snippet line's text: it must stay plain.
+    f.evidence = vec!["secret-line".into()];
+    f.location = Some(Location {
+        file: "src/a.ts".into(),
+        line: 3,
+        column: 1,
+        snippet: vec![
+            "before-2".into(),
+            "before-1".into(),
+            "secret-line".into(),
+            "after-1".into(),
+            "after-2".into(),
+        ],
+    });
+    let app = loaded(vec![f]);
+    let (term, areas) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+
+    let highlighted: Vec<u16> = (0..buf.area.height)
+        .filter(|&y| (0..buf.area.width).any(|x| buf[(x, y)].bg == theme::SNIPPET_BG))
+        .collect();
+
+    assert_eq!(
+        highlighted.len(),
+        1,
+        "only the matched snippet line is highlighted, not context or evidence"
+    );
+
+    let y = highlighted[0];
+    let detail = areas.detail_panel();
+    assert!(
+        y > detail.y && y < detail.y + detail.height - 1,
+        "the highlight is inside the Detail panel"
+    );
+    assert!(row_of(buf, y).contains("secret-line"));
+}
+
+#[test]
+fn accent_is_reserved_for_focus_markers_and_titles() {
+    let app = loaded(data(3));
+    let (term, _a) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+    let key_y = buf.area.height - 1;
+    for x in 0..buf.area.width {
+        assert_ne!(
+            buf[(x, key_y)].fg,
+            theme::ACCENT,
+            "the key bar is neutral at column {x}"
+        );
+    }
+
+    let mut search = loaded(data(3));
+    ch(&mut search, '/');
+    let (term, _a) = render(100, 30, &search);
+    let buf = term.backend().buffer();
+    assert_eq!(
+        buf[(0, buf.area.height - 1)].fg,
+        theme::TEXT,
+        "the search '/' is not accent"
+    );
 }

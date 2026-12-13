@@ -5,7 +5,7 @@
 //! key press lives in `app.rs`; everything the screen shows as text comes from
 //! there too, so this module just lays it out and colours it.
 
-use std::collections::BTreeSet;
+use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
@@ -52,18 +52,45 @@ pub enum Hit {
     Outside,
 }
 
-/// The `Rect`s the last [`draw`] produced, for mouse hit-testing.
+/// The `Rect`s the last [`draw`] produced, for mouse hit-testing and border
+/// checks. The panel rects include their border; `detail_inner` is the Detail
+/// panel's content area.
 #[derive(Debug, Clone, Default)]
 pub struct Areas {
+    header: Rect,
+    view: Rect,
+    findings: Rect,
+    detail: Rect,
+    detail_inner: Rect,
     view_offset: usize,
     view_rows: Vec<Rect>,
     findings_offset: usize,
     findings_rows: Vec<Rect>,
-    detail: Rect,
     popup: Option<Rect>,
 }
 
 impl Areas {
+    /// The Header panel, border included.
+    pub fn header(&self) -> Rect {
+        self.header
+    }
+    /// The View panel, border included.
+    pub fn view_panel(&self) -> Rect {
+        self.view
+    }
+    /// The Findings panel, border included.
+    pub fn findings_panel(&self) -> Rect {
+        self.findings
+    }
+    /// The Detail panel, border included.
+    pub fn detail_panel(&self) -> Rect {
+        self.detail
+    }
+    /// The Detail panel's content area (no border).
+    pub fn detail_inner(&self) -> Rect {
+        self.detail_inner
+    }
+
     /// What the mouse at `(col, row)` points at, accounting for table scroll.
     ///
     /// While a popup is open only the popup matters: a click inside it is
@@ -87,7 +114,7 @@ impl Areas {
                 return Some(Hit::Finding(self.findings_offset + i));
             }
         }
-        if self.detail.contains(pos) {
+        if self.detail_inner.contains(pos) {
             return Some(Hit::Detail);
         }
         Some(Hit::Outside)
@@ -152,11 +179,15 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
     render_toast(frame, size, app);
 
     Areas {
+        header,
+        view: view_area,
+        findings: findings_area,
+        detail: detail_area,
+        detail_inner: detail_rect,
         view_offset,
         view_rows: view_row_rects,
         findings_offset,
         findings_rows: findings_row_rects,
-        detail: detail_rect,
         popup,
     }
 }
@@ -184,7 +215,7 @@ fn panel_block(title: &str, focused: bool) -> Block<'static> {
 }
 
 /// Display width in terminal cells.
-fn width_of(s: &str) -> usize {
+pub fn width_of(s: &str) -> usize {
     s.cell_width() as usize
 }
 
@@ -194,7 +225,8 @@ fn char_width(c: char) -> usize {
 }
 
 /// `s` cut to at most `max` cells, with a trailing `…` when anything was cut.
-fn truncate(s: &str, max: usize) -> String {
+/// Wide characters (CJK, emoji) count as two cells.
+pub fn truncate(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
@@ -213,6 +245,18 @@ fn truncate(s: &str, max: usize) -> String {
     }
     out.push('…');
     out
+}
+
+const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// Spinner frame for an elapsed time, advancing every 100 ms.
+pub fn spinner_char(elapsed: Duration) -> char {
+    SPINNER_FRAMES[(elapsed.as_millis() / 100) as usize % SPINNER_FRAMES.len()]
+}
+
+/// `3.4s`: elapsed time with one decimal, for the Progress label.
+pub fn elapsed_label(elapsed: Duration) -> String {
+    format!("{:.1}s", elapsed.as_secs_f64())
 }
 
 fn centered(area: Rect, width_pct: u16, height_pct: u16) -> Rect {
@@ -251,19 +295,19 @@ fn target_summary(targets: &[Target]) -> String {
             Target::Codebase {
                 path, git_commit, ..
             } => {
-                let mut s = path.clone();
+                let mut s = escape_invisible(path);
                 if let Some(commit) = git_commit {
-                    let short: String = commit.chars().take(7).collect();
+                    let short: String = escape_invisible(commit).chars().take(7).collect();
                     s.push_str(&format!(" · git {short}"));
                 }
                 parts.push(s);
             }
             Target::CodingAgents { users, platform } => {
                 if !users.is_empty() {
-                    parts.push(users.join(", "));
+                    parts.push(escape_invisible(&users.join(", ")));
                 }
                 if !platform.is_empty() {
-                    parts.push(platform.clone());
+                    parts.push(escape_invisible(platform));
                 }
             }
             Target::Host(info) => {
@@ -274,14 +318,21 @@ fn target_summary(targets: &[Target]) -> String {
                 };
                 parts.push(format!(
                     "{} · {} · {} · {}",
-                    info.hostname, info.os, info.kernel, privs
+                    escape_invisible(&info.hostname),
+                    escape_invisible(&info.os),
+                    escape_invisible(&info.kernel),
+                    privs
                 ));
             }
             Target::Web { targets, .. } => {
                 parts.push(format!("{} web target(s)", targets.len()));
             }
             Target::CloudAccount { provider, account } => {
-                parts.push(format!("{provider} · {account}"));
+                parts.push(format!(
+                    "{} · {}",
+                    escape_invisible(provider),
+                    escape_invisible(account)
+                ));
             }
         }
     }
@@ -391,7 +442,13 @@ fn render_progress(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         (done.min(total) as f64 / total as f64).clamp(0.0, 1.0)
     };
-    let label = format!("⠋ {done}/{total} · {}", app.progress_label());
+    let elapsed = app.scan_elapsed().unwrap_or_default();
+    let label = format!(
+        "{} {done}/{total} · {} · {}",
+        spinner_char(elapsed),
+        app.progress_label(),
+        elapsed_label(elapsed),
+    );
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::BORDER))
@@ -400,7 +457,7 @@ fn render_progress(frame: &mut Frame, area: Rect, app: &App) {
         Gauge::default()
             .block(block)
             .ratio(ratio)
-            .gauge_style(Style::new().fg(theme::ACCENT))
+            .gauge_style(Style::new().fg(theme::TEXT))
             .label(Span::styled(label, Style::new().fg(theme::TEXT))),
         area,
     );
@@ -614,27 +671,36 @@ fn finding_row(f: &Finding, show_area: bool, title_width: usize) -> Row<'static>
 
 fn detail_text(app: &App) -> Vec<Line<'static>> {
     let lines = app.detail_lines();
-    let snippets: BTreeSet<String> = app
+    let location_line = app
         .selected_finding()
         .and_then(|f| f.location.as_ref())
-        .map(|l| l.snippet.iter().map(|s| format!("  {s}")).collect())
-        .unwrap_or_default();
+        .map(|l| format!("{}:{}", l.file, l.line));
+    let matched = app.snippet_match_line();
 
-    lines
-        .into_iter()
-        .map(|s| {
-            let style = if s == "Evidence" || s == "Remediation" {
-                Style::new().fg(theme::ACCENT)
-            } else if snippets.contains(&s) {
-                Style::new().bg(theme::SNIPPET_BG)
-            } else if s.starts_with("Assumption:") {
-                Style::new().fg(theme::MUTED)
-            } else {
-                Style::default()
-            };
-            Line::styled(s, style)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(lines.len());
+    // The snippet block is the run of indented lines right after the
+    // `file:line` line, until the next blank separator. Only the matched line
+    // inside that run gets the snippet background; Evidence lines look alike
+    // but come earlier, so they are never highlighted.
+    let mut in_snippet = false;
+    for s in lines {
+        let style = if s == "Evidence" || s == "Remediation" {
+            Style::new().fg(theme::ACCENT)
+        } else if s.starts_with("Assumption:") {
+            Style::new().fg(theme::MUTED)
+        } else if in_snippet && matched.as_deref() == Some(s.as_str()) {
+            Style::new().bg(theme::SNIPPET_BG)
+        } else {
+            Style::default()
+        };
+        if location_line.as_deref() == Some(s.as_str()) {
+            in_snippet = true;
+        } else if in_snippet && s.is_empty() {
+            in_snippet = false;
+        }
+        out.push(Line::styled(s, style));
+    }
+    out
 }
 
 #[allow(clippy::too_many_lines)]
@@ -666,7 +732,7 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
         let query = escape_invisible(app.query());
         frame.render_widget(
             Line::from(vec![
-                Span::styled("/", Style::new().fg(theme::ACCENT)),
+                Span::styled("/", Style::new().fg(theme::TEXT)),
                 Span::raw(query.clone()),
                 Span::raw(" "),
             ]),
@@ -684,7 +750,7 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
         }
         spans.push(Span::styled(
             format!("{key} "),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::TEXT),
         ));
         spans.push(Span::styled(
             desc.to_string(),
@@ -740,7 +806,7 @@ fn render_help(frame: &mut Frame, size: Rect, app: &App) -> Rect {
 
 fn help_lines(app: &App) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let head = |s: &str| Line::styled(s.to_string(), Style::new().fg(theme::ACCENT));
+    let head = |s: &str| Line::styled(s.to_string(), Style::new().fg(theme::TEXT));
     lines.push(head("Keys"));
     let keys: [(&str, &str); 7] = [
         ("↑↓/jk · PgUp PgDn · g G", "move selection"),
@@ -753,7 +819,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
     ];
     for (key, desc) in keys {
         lines.push(Line::from(vec![
-            Span::styled(format!("  {key}"), Style::new().fg(theme::ACCENT)),
+            Span::styled(format!("  {key}"), Style::new().fg(theme::TEXT)),
             Span::styled(format!("  {desc}"), Style::new().fg(theme::MUTED)),
         ]));
     }
@@ -859,11 +925,7 @@ fn menu_line(label: &str, value: Option<&str>, width: u16, selected: bool) -> Li
     if !value_text.is_empty() {
         spans.push(Span::styled(
             value_text.to_string(),
-            Style::new().fg(if selected {
-                theme::ACCENT
-            } else {
-                theme::MUTED
-            }),
+            Style::new().fg(if selected { theme::TEXT } else { theme::MUTED }),
         ));
     }
     Line::from(spans).style(if selected {
