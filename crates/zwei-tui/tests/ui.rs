@@ -1,0 +1,589 @@
+//! `ui::draw`: every panel, mode and size renders; `Areas::hit` maps clicks.
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
+
+use zwei_core::score::hardening_score;
+use zwei_core::summary::area_name;
+use zwei_core::{
+    Area, Category, Confidence, Exposure, Finding, Report, ScanEvent, Severity, Status,
+    Suppression, Target,
+};
+use zwei_tui::app::{App, Mode};
+use zwei_tui::theme;
+use zwei_tui::ui::{self, Areas, Hit};
+
+const SEVERITIES: [Severity; 5] = [
+    Severity::Critical,
+    Severity::High,
+    Severity::Medium,
+    Severity::Low,
+    Severity::Info,
+];
+
+fn mk(
+    rule: &str,
+    area: Area,
+    category: Category,
+    severity: Severity,
+    status: Status,
+    exposure: Exposure,
+    title: &str,
+) -> Finding {
+    Finding {
+        rule_id: rule.to_string(),
+        fingerprint: rule.to_string(),
+        area,
+        category,
+        severity,
+        status,
+        confidence: Confidence::High,
+        exposure,
+        assumptions: vec![],
+        title: title.to_string(),
+        description: String::new(),
+        evidence: vec![],
+        remediation: String::new(),
+        location: None,
+        http: None,
+        cwe: vec![],
+        owasp: vec![],
+        cvss: None,
+        needs_root: false,
+    }
+}
+
+fn code(rule: &str, severity: Severity, status: Status, exposure: Exposure) -> Finding {
+    mk(
+        rule,
+        Area::Code,
+        Category::Secrets,
+        severity,
+        status,
+        exposure,
+        &format!("{rule} title"),
+    )
+}
+
+fn report(findings: Vec<Finding>) -> Report {
+    report_with(findings, Vec::new(), Vec::new())
+}
+
+fn report_with(
+    findings: Vec<Finding>,
+    applied: Vec<String>,
+    suppressed: Vec<Suppression>,
+) -> Report {
+    Report {
+        version: zwei_core::REPORT_VERSION,
+        zwei_version: "0".into(),
+        targets: vec![
+            Target::Codebase {
+                path: "~/projects/toko".into(),
+                git_commit: Some("a1b2c3d4e5f6".into()),
+                files_scanned: 10,
+            },
+            Target::CodingAgents {
+                users: vec!["agni".into()],
+                platform: "macOS".into(),
+            },
+        ],
+        started_at: 1,
+        finished_at: 2,
+        findings,
+        attack_paths: vec![],
+        applied_context: applied,
+        suppressed,
+    }
+}
+
+fn loaded(findings: Vec<Finding>) -> App {
+    let mut app = App::new();
+    app.finish(report(findings));
+    app
+}
+
+fn data(n: usize) -> Vec<Finding> {
+    (0..n)
+        .map(|i| {
+            code(
+                &format!("rule.f{i}"),
+                SEVERITIES[i % 5],
+                Status::Fail,
+                [Exposure::Internet, Exposure::Local][i % 2],
+            )
+        })
+        .collect()
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    app.on_key(key(code));
+}
+
+fn ch(app: &mut App, c: char) {
+    app.on_key(key(KeyCode::Char(c)));
+}
+
+fn force_mode(app: &mut App, mode: Mode) {
+    match mode {
+        Mode::Normal => {}
+        Mode::Search => ch(app, '/'),
+        Mode::FilterMenu => ch(app, 'f'),
+        Mode::ExportMenu => ch(app, 'e'),
+        Mode::Help => ch(app, '?'),
+        Mode::DetailPopup => press(app, KeyCode::Enter),
+    }
+}
+
+fn render(width: u16, height: u16, app: &App) -> (Terminal<TestBackend>, Areas) {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut areas = Areas::default();
+    terminal
+        .draw(|f| areas = ui::draw(f, app))
+        .expect("frame draws");
+    (terminal, areas)
+}
+
+fn row_of(buf: &Buffer, y: u16) -> String {
+    let mut s = String::new();
+    for x in 0..buf.area.width {
+        s.push(buf[(x, y)].symbol().chars().next().unwrap_or(' '));
+    }
+    s
+}
+
+fn screen(term: &Terminal<TestBackend>) -> String {
+    let buf = term.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        out.push_str(&row_of(buf, y));
+        out.push('\n');
+    }
+    out
+}
+
+/// Find an ASCII needle in the buffer; returns its cell position.
+fn find(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    for y in 0..buf.area.height {
+        let line = row_of(buf, y);
+        if let Some(byte) = line.find(needle) {
+            let x = line[..byte].chars().count() as u16;
+            return Some((x, y));
+        }
+    }
+    None
+}
+
+fn cell(buf: &Buffer, x: u16, y: u16) -> (Color, Color) {
+    (buf[(x, y)].fg, buf[(x, y)].bg)
+}
+
+// ------------------------------------------------------------ 1: layout
+
+#[test]
+fn layout_panels_titles_counts_filter_and_score() {
+    let mut fs = vec![
+        code("f0", Severity::Critical, Status::Fail, Exposure::Internet),
+        code("f1", Severity::High, Status::Fail, Exposure::Internet),
+        code("f2", Severity::High, Status::Fail, Exposure::Internet),
+        code("f3", Severity::Medium, Status::Fail, Exposure::Internet),
+        code("f4", Severity::Medium, Status::Fail, Exposure::Internet),
+        code("f5", Severity::Medium, Status::Fail, Exposure::Internet),
+        code("f6", Severity::High, Status::Fail, Exposure::Local),
+        code("f7", Severity::Low, Status::Fail, Exposure::Local),
+        code("f8", Severity::Low, Status::Fail, Exposure::Local),
+        code("f9", Severity::Low, Status::Fail, Exposure::Local),
+        code("fa", Severity::Low, Status::Fail, Exposure::Local),
+    ];
+    fs.push(mk(
+        "ca.fail",
+        Area::CodingAgents,
+        Category::Sandbox,
+        Severity::High,
+        Status::Fail,
+        Exposure::Local,
+        "ca fail",
+    ));
+    fs.push(mk(
+        "ca.pass",
+        Area::CodingAgents,
+        Category::Sandbox,
+        Severity::Medium,
+        Status::Pass,
+        Exposure::Local,
+        "ca pass",
+    ));
+
+    let expects = ["Outside ■1 crit ■2 high ■3 med", "Inside ■2 high ■4 low"];
+    let ca_score = hardening_score(&fs, Area::CodingAgents).unwrap();
+    let score_text = format!("{} hardening {ca_score}", area_name(Area::CodingAgents));
+
+    for (w, h) in [(100u16, 30u16), (140u16, 45u16)] {
+        let mut app = loaded(fs.clone());
+        let (term, _areas) = render(w, h, &app);
+        let buf = term.backend().buffer();
+        let text = screen(&term);
+
+        assert!(text.contains("◆ ZWEIHANDER"), "header name at {w}x{h}");
+        assert!(text.contains("~/projects/toko"), "target path at {w}x{h}");
+        assert!(text.contains("View"), "View panel at {w}x{h}");
+        assert!(text.contains("Detail"), "Detail panel at {w}x{h}");
+        assert!(text.contains("Findings 12/13"), "Findings title at {w}x{h}");
+        assert!(text.contains("All"), "default filter label at {w}x{h}");
+
+        let head = row_of(buf, 1);
+        for e in expects {
+            assert!(head.contains(e), "{e:?} not in {head:?}");
+        }
+        assert!(head.contains(&score_text), "{score_text:?} not in {head:?}");
+
+        ch(&mut app, 'f');
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Esc);
+        let (_t, _a) = render(w, h, &app);
+        assert!(
+            screen(&_t).contains("sev≥MEDIUM"),
+            "active filter shown at {w}x{h}"
+        );
+    }
+}
+
+#[test]
+fn severity_and_selection_colors_match_theme() {
+    // Outside High first (selected), then Inside Critical (not selected).
+    let app = loaded(vec![
+        code("high", Severity::High, Status::Fail, Exposure::Internet),
+        code("crit", Severity::Critical, Status::Fail, Exposure::Local),
+    ]);
+    let (term, _areas) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+
+    let (cx, cy) = find(buf, "CRITICAL").expect("Critical badge");
+    let (fg, bg) = cell(buf, cx, cy);
+    assert_eq!(fg, Color::White, "Critical text colour");
+    assert_eq!(bg, theme::CRITICAL_BG, "Critical background");
+
+    let (hx, hy) = find(buf, "HIGH").expect("High badge");
+    let (_fg, bg) = cell(buf, hx, hy);
+    assert_eq!(bg, theme::SELECTED_BG, "selected row background");
+    let _ = (cy, hy);
+}
+
+#[test]
+fn non_fail_status_shows_muted_status() {
+    let app = loaded(vec![code(
+        "skip",
+        Severity::High,
+        Status::Skipped,
+        Exposure::Internet,
+    )]);
+    let (term, _a) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+    let (sx, sy) = find(buf, "SKIPPED").expect("skipped status cell");
+    let (fg, bg) = cell(buf, sx, sy);
+    assert_eq!(fg, theme::MUTED, "non-fail status is muted");
+    assert_eq!(bg, theme::SELECTED_BG, "row is selected, so its backdrop");
+}
+
+// ---------------------------------------------------------- 2: progress
+
+#[test]
+fn progress_panel_only_while_scanning() {
+    let mut app = App::new();
+    app.start_scan();
+    app.on_event(ScanEvent::Started {
+        target: Target::Codebase {
+            path: ".".into(),
+            git_commit: None,
+            files_scanned: 0,
+        },
+        total_rules: 10,
+        started_at: 1,
+        zwei_version: "0".into(),
+    });
+    app.on_event(ScanEvent::Progress {
+        index: 4,
+        rule_id: "code.file".into(),
+        rule_name: "src/a.ts".into(),
+    });
+    app.on_event(ScanEvent::Finding {
+        finding: code("live.f0", Severity::High, Status::Fail, Exposure::Internet),
+    });
+
+    let (term, _a) = render(100, 30, &app);
+    let text = screen(&term);
+    assert!(text.contains("Scanning"));
+    assert!(text.contains("4/10"));
+    assert!(text.contains("src/a.ts"));
+    assert!(
+        text.contains("live.f0 title"),
+        "finding arrives during scan"
+    );
+
+    app.finish(report(vec![code(
+        "done.f0",
+        Severity::High,
+        Status::Fail,
+        Exposure::Internet,
+    )]));
+    let (term, _a) = render(100, 30, &app);
+    let text = screen(&term);
+    assert!(
+        !text.contains("Scanning"),
+        "progress panel gone after finish"
+    );
+    assert!(text.contains("done.f0 title"));
+}
+
+// --------------------------------------------------------- 3: modes etc.
+
+#[test]
+fn every_mode_toast_and_empty_reason_draw() {
+    let data = data(6);
+
+    let normal = loaded(data.clone());
+    let (term, _a) = render(100, 30, &normal);
+    assert!(screen(&term).contains("Findings"));
+
+    let mut search = loaded(data.clone());
+    ch(&mut search, '/');
+    for c in "rule.f1".chars() {
+        ch(&mut search, c);
+    }
+    let (term, _a) = render(100, 30, &search);
+    assert!(
+        screen(&term).contains("/rule.f1"),
+        "search field with cursor"
+    );
+
+    let mut popup = loaded(data.clone());
+    press(&mut popup, KeyCode::Enter);
+    let (_term, areas) = render(100, 30, &popup);
+    assert_eq!(areas.hit(50, 15), None, "click inside Detail popup");
+
+    let mut filter = loaded(data.clone());
+    ch(&mut filter, 'f');
+    let (term, _a) = render(100, 30, &filter);
+    let text = screen(&term);
+    assert!(text.contains("Minimum severity"));
+    assert!(text.contains("‹ INFO ›"));
+
+    let mut export = loaded(data.clone());
+    ch(&mut export, 'e');
+    let (term, _a) = render(100, 30, &export);
+    let text = screen(&term);
+    assert!(text.contains("Markdown") && text.contains("JSON"));
+
+    let mut help = loaded(data.clone());
+    ch(&mut help, '?');
+    let (term, _a) = render(100, 30, &help);
+    assert!(screen(&term).contains("Keys"));
+
+    let mut toast = loaded(data.clone());
+    toast.notify("Saved ./zwei-toko-1764655260.md");
+    let (term, _a) = render(100, 30, &toast);
+    assert!(screen(&term).contains("Saved ./zwei-toko-1764655260.md"));
+
+    let empty = loaded(vec![]);
+    let (term, _a) = render(100, 30, &empty);
+    assert!(screen(&term).contains("No Findings"));
+}
+
+// ---------------------------------------------------- 4: no panic sizes
+
+#[test]
+fn no_panic_across_sizes_and_modes() {
+    let big = data(500);
+    let mut apps: Vec<App> = vec![App::new()];
+    let mut scanning = App::new();
+    scanning.start_scan();
+    apps.push(scanning);
+
+    let modes = [
+        Mode::Normal,
+        Mode::Search,
+        Mode::DetailPopup,
+        Mode::FilterMenu,
+        Mode::ExportMenu,
+        Mode::Help,
+    ];
+    for mode in modes {
+        let mut a = loaded(big.clone());
+        force_mode(&mut a, mode);
+        apps.push(a);
+        let mut e = App::new();
+        force_mode(&mut e, mode);
+        apps.push(e);
+    }
+
+    let mut sizes: Vec<(u16, u16)> = vec![
+        (1, 1),
+        (59, 14),
+        (59, 15),
+        (60, 14),
+        (60, 15),
+        (61, 15),
+        (99, 29),
+        (99, 30),
+        (100, 29),
+        (100, 30),
+        (139, 45),
+        (140, 45),
+        (159, 50),
+        (160, 50),
+    ];
+    for w in (1..=160u16).step_by(2) {
+        for h in (1..=50u16).step_by(4) {
+            sizes.push((w, h));
+        }
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(1, 1)).unwrap();
+    for (w, h) in sizes {
+        terminal.backend_mut().resize(w, h);
+        for app in &apps {
+            terminal
+                .draw(|f| {
+                    let _ = ui::draw(f, app);
+                })
+                .expect("draw at any size");
+        }
+    }
+}
+
+// ------------------------------------------------------ 5: borders safe
+
+#[test]
+fn long_titles_cjk_emoji_and_200_lines_keep_borders() {
+    let mut f = code(
+        "long.f0",
+        Severity::Critical,
+        Status::Fail,
+        Exposure::Internet,
+    );
+    f.title = "LONG_".repeat(200) + "煎🧪";
+    f.evidence = (0..200)
+        .map(|i| format!("evidence line {i} with 煎 and 🧪"))
+        .collect();
+    f.location = Some(zwei_core::Location {
+        file: "煎/file🧪.ts".into(),
+        line: 7,
+        column: 1,
+        snippet: vec!["煎 secret 🧪".into()],
+    });
+    let app = loaded(vec![f]);
+
+    for (w, h) in [(60u16, 15u16), (100u16, 30u16), (140u16, 45u16)] {
+        let (term, _a) = render(w, h, &app);
+        let buf = term.backend().buffer();
+        let text = screen(&term);
+        assert!(text.contains("…"), "long titles introduce an ellipsis");
+
+        let last = w - 1;
+        // Header top and bottom borders.
+        assert_eq!(buf[(0, 0)].symbol(), "╭");
+        assert_eq!(buf[(last, 0)].symbol(), "╮");
+        assert_eq!(buf[(0, 2)].symbol(), "╰");
+        assert_eq!(buf[(last, 2)].symbol(), "╯");
+        // View / Findings top corners (row 3).
+        assert_eq!(buf[(26, 3)].symbol(), "╮", "View right edge intact");
+        assert_eq!(buf[(27, 3)].symbol(), "╭", "Findings left edge intact");
+        assert_eq!(buf[(last, 3)].symbol(), "╮", "Findings right edge intact");
+        // Detail bottom corners (bottom border is H-2).
+        let db = h - 2;
+        assert_eq!(buf[(0, db)].symbol(), "╰", "Detail left edge intact");
+        assert_eq!(buf[(last, db)].symbol(), "╯", "Detail right edge intact");
+    }
+}
+
+// ------------------------------------------------- 6: scroll and hit
+
+#[test]
+fn scroll_to_400_from_500_is_visible_and_hits() {
+    let mut app = loaded(data(500));
+    assert_eq!(app.selected(), Some(0));
+    ch(&mut app, 'G');
+    assert_eq!(app.selected(), Some(499));
+    for _ in 0..99 {
+        ch(&mut app, 'k');
+    }
+    assert_eq!(app.selected(), Some(400));
+
+    let (term, areas) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+    let marker = (27..buf.area.width)
+        .flat_map(|x| (0..buf.area.height).map(move |y| (x, y)))
+        .find(|&(x, y)| buf[(x, y)].symbol() == "▶");
+    let (mx, my) = marker.expect("selected row marker is on screen");
+    assert_eq!(areas.hit(mx, my), Some(Hit::Finding(400)));
+}
+
+// ---------------------------------------------------- 7: hit each area
+
+#[test]
+fn hit_each_panel_border_and_popup() {
+    let mut app = loaded(data(3));
+    let (_t, areas) = render(100, 30, &app);
+
+    assert_eq!(areas.hit(5, 4), Some(Hit::View(0)), "View row");
+    assert_eq!(areas.hit(40, 5), Some(Hit::Finding(0)), "Findings data row");
+    assert_eq!(areas.hit(50, 20), Some(Hit::Detail), "Detail panel");
+    assert_eq!(areas.hit(5, 0), Some(Hit::Outside), "header is not a panel");
+    assert_eq!(
+        areas.hit(40, 3),
+        Some(Hit::Outside),
+        "Findings border selects nothing"
+    );
+
+    // With a popup open, only inside/outside the popup matters.
+    press(&mut app, KeyCode::Enter);
+    let (_t, areas) = render(100, 30, &app);
+    assert_eq!(areas.hit(50, 15), None, "inside popup");
+    assert_eq!(areas.hit(1, 1), Some(Hit::Outside), "outside popup");
+}
+
+// -------------------------------------------------- 8: ctx / supp marker
+
+#[test]
+fn context_suppression_marker_and_help() {
+    let findings = data(2);
+    let applied = vec!["repo_visibility = private (zwei.toml)".to_string()];
+    let suppressed = vec![Suppression {
+        fingerprint: "fp".into(),
+        rule_id: "rule.f0".into(),
+        source: ".zweiignore: fixtures/**".into(),
+        reason: "test fixture".into(),
+    }];
+    let mut app = App::new();
+    app.finish(report_with(findings, applied.clone(), suppressed.clone()));
+
+    let (term, _a) = render(100, 30, &app);
+    let head = row_of(term.backend().buffer(), 1);
+    assert!(
+        head.contains("ctx 1 · supp 1"),
+        "marker in header: {head:?}"
+    );
+
+    ch(&mut app, '?');
+    let (term, _a) = render(100, 30, &app);
+    let text = screen(&term);
+    assert!(text.contains("Applied context"));
+    assert!(text.contains("repo_visibility = private (zwei.toml)"));
+    assert!(text.contains("Suppressed"));
+    assert!(text.contains(".zweiignore: fixtures/**: test fixture"));
+
+    let no_ctx = loaded(data(2));
+    let (term, _a) = render(100, 30, &no_ctx);
+    let head = row_of(term.backend().buffer(), 1);
+    assert!(!head.contains("ctx"), "no marker when empty: {head:?}");
+    assert!(!head.contains("supp"));
+}
