@@ -44,6 +44,18 @@ file = "agent_token_in_web_root_allow.json"
 path = "public/.mcp.json"
 
 [[case]]
+rule = "crypto.pq_tls_groups_without_hybrid"
+filter = "allow"
+file = "pq_tls_groups_allow_auto.py"
+path = "app.py"
+
+[[case]]
+rule = "crypto.pq_tls_groups_without_hybrid"
+filter = "allow"
+file = "pq_tls_groups_allow_mlkem.ts"
+path = "tls.ts"
+
+[[case]]
 rule = "client_exposure.supabase_table_without_rls"
 filter = "not_pattern"
 file = "supabase_table_without_rls_not_pattern.sql"

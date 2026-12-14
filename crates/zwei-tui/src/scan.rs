@@ -66,7 +66,8 @@ fn prepare_code(
 ) -> Result<(Context, ScanOpts), Failure> {
     let context = context::load(path).map_err(|err| {
         let exit = match &err {
-            context::ContextError::InvalidVisibility(_) => EXIT_ARG,
+            context::ContextError::InvalidVisibility(_)
+            | context::ContextError::InvalidLifetime(_) => EXIT_ARG,
             _ => EXIT_ERROR,
         };
         Failure::new(exit, err.to_string())
@@ -269,7 +270,7 @@ impl Job {
 
     /// Coding Agents scan of `$HOME`.
     pub fn coding_agents(lang: Lang, shell_history: bool, allow_root: bool) -> Job {
-        Job::new(Area::CodingAgents, Context::None, move |emit| {
+        Job::new(Area::CodingAgents, Context::default(), move |emit| {
             scan_coding_agents_with(lang, shell_history, allow_root, emit).map_err(|f| f.message)
         })
     }
@@ -415,7 +416,7 @@ impl Scans {
 
 /// [`context::apply`] for one Finding, as it arrives during a scan.
 fn apply_to_finding(finding: &mut Finding, context: Context) {
-    if context == Context::None {
+    if context.is_none() {
         return;
     }
     let mut one = merge(Vec::new());
