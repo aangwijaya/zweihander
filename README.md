@@ -7,12 +7,14 @@
 
 # Zweihander
 
-A security auditor for developers who build with AI. Zweihander answers one question: **what could someone outside get into?** It looks at your code, the Coding Agents on your machine, and later your servers and running apps, and sorts every Finding by how reachable it is.
+**Zweihander is a private, offline security auditor for developers.** It scans your repo and your dev machine for leaked secrets, exposed keys and risky config, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
+
+**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag (ADR 0007).
 
 > **Status:** early development. Nothing to install yet. The first release (v0.1) covers your repo and your own machine.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
-- **Read-only and quiet.** No telemetry, no update checks, and no network unless you ask (ADR 0007).
+- **Read-only.** It never changes the code or machines it audits (ADR 0006).
 - **No LLM inside.** Results are deterministic and repeatable (ADR 0008).
 - **Findings grouped by Exposure:** what the internet, a repo contributor, or a malicious document could reach, before what needs a foothold inside.
 
@@ -41,7 +43,7 @@ The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md
 
 ## Bahasa Indonesia
 
-Zweihander adalah auditor keamanan untuk developer yang membangun aplikasi dengan bantuan AI. Ia menunjukkan bagian mana yang bisa ditembus dari luar. Rilis pertama (v0.1) memeriksa secret yang bocor di repo, konfigurasi yang terbuka, LLM App yang Anda buat, kesiapan post-quantum pada key exchange TLS dan SSH, serta Coding Agent di mesin Anda yang jalan tanpa sandbox. Setelah itu menyusul audit server Linux (Host Scanner) dan aplikasi web milik sendiri. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Setelah itu menyusul audit server Linux (Host Scanner) dan aplikasi web milik sendiri. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
 
 ## License
 
