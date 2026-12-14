@@ -151,12 +151,15 @@ message = { en = "Injection phrase in a Coding Agent instruction file", id = "Fr
 remediation = { en = "Review the line and remove it if you did not write it; instruction files should never pipe downloads into a shell or send secrets anywhere.", id = "Periksa baris itu dan hapus bila bukan Anda yang menulisnya; file instruksi tidak boleh mem-pipe unduhan ke shell atau mengirim secret ke mana pun." }
 description = { en = "Phrases that override earlier instructions, pipe a download into a shell, or send secrets out are typical prompt injection payloads.", id = "Frasa yang menimpa instruksi sebelumnya, mem-pipe unduhan ke shell, atau mengirim secret keluar adalah payload prompt injection yang umum." }
 
-# File Coding Agent di folder web yang dipublikasikan (M6.2). Walk tidak
-# memangkas `public/`, `static/`, `www/`, `wwwroot/`, `htdocs/`, jadi file di
-# dalamnya ikut terpindai; `dist/` dan `build/` dipangkas dan tidak termasuk.
-# Exposure `internet` dengan Assumption tentang situs, bukan repo: kebocorannya
-# lewat web server, sehingga `repo_visibility = "private"` tidak menurunkannya.
-# Source: https://github.com/ThreatDefence/agentic-attack-detections (ide).
+# Coding Agent files inside a published web folder (M6.2). The walk does not
+# prune `public/`, `static/`, `www/`, `wwwroot/` or `htdocs/`, so files in them
+# are scanned; `dist/` and `build/` are pruned and out of scope.
+# Exposure `internet` with an Assumption about the site, not the repo: the leak
+# is through the web server, so `repo_visibility = "private"` does not lower it.
+# A config with a literal token gives both the Critical token Finding and the
+# High config Finding: the file is exposed either way, and a `not_pattern`
+# cannot apply the token Rule's `allow`, so a placeholder would hide both.
+# Source: https://github.com/ThreatDefence/agentic-attack-detections (idea).
 
 [[rule]]
 id = "ai_leak.agent_credentials_in_web_root"
@@ -172,8 +175,12 @@ files = [
   "**/wwwroot/**/.claude/.credentials.json",
   "**/htdocs/**/.claude/.credentials.json",
 ]
-# Satu Finding per file; evidence tidak membawa isi file.
-pattern = '''(?s)\A[\s\S]'''
+# One Finding per file. The whole file is the secret, so evidence, snippet,
+# JSON and Markdown show only its mask, never a token in it.
+# The group stops at the last non-space character, so it ends inside the
+# snippet's last line and the mask covers the whole snippet.
+pattern = '''(?s)\A([\s\S]*\S)'''
+secret_group = 1
 cwe = ["CWE-538"]
 owasp = ["A01:2021"]
 source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent credentials committed inside a published web folder are downloadable"
@@ -215,7 +222,7 @@ files = [
   "**/htdocs/**/.cursor/mcp.json",
   "**/htdocs/**/.vscode/mcp.json",
 ]
-# Sama dengan ai_leak.mcp_plaintext_token: nilai token dimask di evidence.
+# Same pattern, secret_group and allow as ai_leak.mcp_plaintext_token; the token is masked.
 pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
 secret_group = 2
 allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*)$''']
@@ -260,12 +267,9 @@ files = [
   "**/htdocs/**/.cursor/mcp.json",
   "**/htdocs/**/.vscode/mcp.json",
 ]
-# Satu Finding per file; evidence tidak membawa isi file.
+# One Finding per file; evidence carries no file content. Secrets in the
+# file are masked in the snippet by the other Rules that match them.
 pattern = '''(?s)\A[\s\S]'''
-# Token pattern dengan kelas nilai tanpa `/`, jadi URL (mis. endpoint token)
-# tidak dianggap token dan file itu tetap memberi Finding High. Token di dekat
-# awal file memberi satu Finding Critical dari Rule token di atas.
-not_pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s/]{7,})"'''
 cwe = ["CWE-538"]
 owasp = ["A01:2021"]
 source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent config committed inside a published web folder is downloadable"

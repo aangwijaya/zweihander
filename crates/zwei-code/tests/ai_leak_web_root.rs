@@ -192,10 +192,10 @@ fn no_rule_fires_outside_a_web_folder_or_on_look_alikes() {
     }
 }
 
-/// A token file is reported once, as Critical: the token Rule fires and the
-/// config Rule's `not_pattern` drops the High.
+/// A token file gives the Critical token Finding and the High config Finding
+/// (the file is exposed either way); the token is masked everywhere.
 #[test]
-fn token_file_is_one_critical_finding_and_masked_everywhere() {
+fn token_file_is_critical_plus_high_and_masked_everywhere() {
     let found = scan_fixture(
         TOKEN,
         "vulnerable.json",
@@ -204,7 +204,9 @@ fn token_file_is_one_critical_finding_and_masked_everywhere() {
     let hits = of_rule(&found, TOKEN);
     assert_eq!(hits.len(), 1, "{found:#?}");
     assert_eq!(hits[0].severity, Severity::Critical);
-    assert!(of_rule(&found, CONFIG).is_empty(), "{found:#?}");
+    let cfg = of_rule(&found, CONFIG);
+    assert_eq!(cfg.len(), 1, "{found:#?}");
+    assert_eq!(cfg[0].severity, Severity::High);
     assert!(of_rule(&found, CREDS).is_empty(), "{found:#?}");
 
     let evidence = hits[0].evidence.join("\n");
@@ -218,16 +220,64 @@ fn token_file_is_one_critical_finding_and_masked_everywhere() {
     assert!(!md.contains(TOKEN_SUFFIX), "markdown leaks: {md}");
 }
 
-/// A `${VAR}` value or a URL is not a token, so only the High config Rule
-/// fires.
+/// A `${VAR}` value, a URL or a placeholder is not a token, so only the High
+/// config Rule fires; a placeholder must never hide the exposed file.
 #[test]
 fn placeholder_and_url_values_give_the_high_finding_only() {
-    for name in ["safe_env.json", "safe_url.json"] {
-        let found = scan_fixture(TOKEN, name, "public/.mcp.json");
+    let placeholder =
+        r#"{ "mcpServers": { "x": { "env": { "API_TOKEN": "your-token-EXAMPLE" } } } }"#;
+    let cases = [
+        ("safe_env.json", fixture(TOKEN, "safe_env.json")),
+        ("safe_url.json", fixture(TOKEN, "safe_url.json")),
+        ("placeholder", placeholder.to_string()),
+    ];
+    for (name, text) in cases {
+        let found = scan_text(
+            &embedded_rules().expect("embedded rules load"),
+            "public/.mcp.json",
+            &text,
+            Lang::En,
+        );
         assert!(of_rule(&found, TOKEN).is_empty(), "{name}: {found:#?}");
         let cfg = of_rule(&found, CONFIG);
         assert_eq!(cfg.len(), 1, "{name}: {found:#?}");
         assert_eq!(cfg[0].severity, Severity::High, "{name}");
+    }
+}
+
+/// The credentials file is masked whole: no token in it reaches evidence,
+/// snippet, JSON or Markdown, pretty-printed or minified, even when no other
+/// Rule matches the token.
+#[test]
+fn credentials_file_never_leaks_its_content() {
+    let pretty = fixture(CREDS, "vulnerable.json");
+    let minified: String = pretty.split_whitespace().collect();
+    // Low-entropy values no secrets Rule picks up on its own.
+    let plain = r#"{"claudeAiOauth":{"accessToken":"FAKEplainaccessvalue","refreshToken":"FAKEplainrefreshvalue"}}"#;
+    for (name, text) in [
+        ("pretty", pretty),
+        ("minified", minified),
+        ("plain", plain.to_string()),
+    ] {
+        let found = scan_text(
+            &embedded_rules().expect("embedded rules load"),
+            "public/.claude/.credentials.json",
+            &text,
+            Lang::En,
+        );
+        assert_eq!(of_rule(&found, CREDS).len(), 1, "{name}: {found:#?}");
+        let json = serde_json::to_string(&found).unwrap();
+        let md = to_markdown(&report_of(found), Lang::En);
+        for leak in [
+            "FAKEACCESS",
+            "FAKEREFRESH",
+            "FAKEplain",
+            "accessToken",
+            "refreshToken",
+        ] {
+            assert!(!json.contains(leak), "{name}: json leaks {leak}: {json}");
+            assert!(!md.contains(leak), "{name}: markdown leaks {leak}: {md}");
+        }
     }
 }
 
@@ -249,5 +299,36 @@ fn private_repo_context_does_not_lower_exposure() {
             "{rule}: private repo would lower it"
         );
         assert_eq!(f.assumptions, vec![ASSUMPTION.to_string()], "{rule}");
+    }
+}
+
+/// Every web folder × every listed file, at the root and nested, for each
+/// Rule: no folder or file name can drop out of a `files` list unnoticed.
+#[test]
+fn every_web_folder_and_file_is_covered() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let creds = fixture(CREDS, "vulnerable.json");
+    let token = fixture(TOKEN, "vulnerable.json");
+    let scan = |path: &str, text: &str| scan_text(&rules, path, text, Lang::En);
+    let folders = ["public", "static", "www", "wwwroot", "htdocs"];
+    let configs = [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".cursor/mcp.json",
+        ".vscode/mcp.json",
+    ];
+    for folder in folders {
+        for prefix in ["", "apps/web/"] {
+            let path = format!("{prefix}{folder}/.claude/.credentials.json");
+            let found = scan(&path, &creds);
+            assert_eq!(of_rule(&found, CREDS).len(), 1, "{path}");
+            for file in configs {
+                let path = format!("{prefix}{folder}/{file}");
+                let found = scan(&path, &token);
+                assert_eq!(of_rule(&found, TOKEN).len(), 1, "{TOKEN} {path}");
+                assert_eq!(of_rule(&found, CONFIG).len(), 1, "{CONFIG} {path}");
+            }
+        }
     }
 }
