@@ -175,10 +175,7 @@ fn build(
     }
     b = if let Some(secret) = secret {
         b.matched(Matched::Secret(secret))
-            .evidence(&escape_invisible(&format!(
-                "{rel_path}:{line_no} {}",
-                mask(secret)
-            )))
+            .evidence(&escape_invisible(&mask(secret)))
     } else {
         b.matched(Matched::Plain(whole.as_str()))
             .evidence(&truncate(

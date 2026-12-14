@@ -110,7 +110,7 @@ fn one_secret_gives_one_finding_with_location_and_fingerprint() {
             "other: 1".to_string(),
         ]
     );
-    assert_eq!(f.evidence, vec![format!("basic.txt:3 {masked}")]);
+    assert_eq!(f.evidence, vec![masked]);
 }
 
 #[test]
@@ -248,10 +248,7 @@ fn secret_group_selects_that_group() {
     let loc = f.location.as_ref().expect("location");
     // Location is the start of the whole match, not of the group.
     assert_eq!((loc.line, loc.column), (2, 1));
-    assert_eq!(
-        f.evidence,
-        vec![format!("secret_group.txt:2 {}", mask("FAKEgroupvalue99"))]
-    );
+    assert_eq!(f.evidence, vec![mask("FAKEgroupvalue99")]);
 }
 
 #[test]
@@ -305,10 +302,7 @@ fn multi_line_private_key_is_found_at_its_first_line_and_masked() {
     ] {
         assert!(!json.contains(body), "key body leaked: {json}");
     }
-    assert_eq!(
-        f.evidence,
-        vec![format!("private_key.txt:3 {}", mask(secret))]
-    );
+    assert_eq!(f.evidence, vec![mask(secret)]);
 }
 
 #[test]
@@ -402,10 +396,7 @@ fn secret_group_of_a_non_secrets_rule_is_a_secret() {
         secret,
     );
     assert_eq!(f.category, Category::ClientExposure);
-    assert_eq!(
-        f.evidence,
-        vec![format!("client_secret.txt:2 {}", mask(secret))]
-    );
+    assert_eq!(f.evidence, vec![mask(secret)]);
     let loc = f.location.as_ref().expect("location");
     assert_eq!((loc.line, loc.column), (2, 1));
     assert_eq!(

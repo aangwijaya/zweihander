@@ -47,6 +47,12 @@ fn check(md: &str) {
     let secret = aws_secret();
     assert!(!secret.is_empty());
     assert!(!md.contains(&secret), "secret leaked:\n{md}");
+    // The evidence is the mask only; the location line carries the path once.
+    assert!(md.contains("AKIA…(20)"), "mask missing:\n{md}");
+    assert!(
+        !md.contains("app.js:1 AKIA…(20)"),
+        "evidence must not repeat the path:\n{md}"
+    );
     // No Fingerprint (64 hex characters).
     let mut run = 0;
     for c in md.chars() {
