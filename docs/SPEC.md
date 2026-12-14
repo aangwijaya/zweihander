@@ -254,6 +254,7 @@ Satu file `zwei.toml` di root repo, dengan dua bagian:
 ```toml
 [context]                       # koreksi Assumption
 repo_visibility = "private"     # public | private; tanpa nilai = Assumption "repo is public"
+crypto_lifetime = "long"        # short | long; tanpa nilai = short (lihat Kesiapan post-quantum)
 
 [context.host."web-01"]         # hostname dari HostInfo (v0.2)
 cloud_firewall = true           # port non-loopback diblokir firewall cloud
@@ -304,11 +305,12 @@ Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali 
 | Secrets | Pola dari gitleaks (lihat Mesin Rule): AWS `AKIA…`, GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Slack `xox?-`, Stripe `sk_live_`, Google `AIza…`, kunci API LLM (`sk-…`, `sk-ant-…`), blok `PRIVATE KEY`, URL database dengan password, `password/secret/token = "…"` dengan entropi Shannon > 4.0; file `.env`, `.npmrc` dengan `_authToken` yang ter-commit | Critical / High | v0.1 |
 | Client exposure | `NEXT_PUBLIC_*`, `VITE_*`, `PUBLIC_*` (SvelteKit) yang namanya mengandung SECRET/PRIVATE/SERVICE\_ROLE; Supabase `service_role` key di kode client; migration Supabase yang membuat tabel tanpa `enable row level security`; policy `using (true)` / `with check (true)` untuk `anon`/`authenticated`; rules Firebase (`firestore.rules`, `database.rules.json`, `storage.rules`) dengan `if true` atau `".read": true` | Critical / High | v0.1 |
 | Config | `DEBUG=True` / mode debug di config produksi; source map dipublikasikan di build produksi; Dockerfile jalan sebagai root; docker-compose mengekspos port database ke `0.0.0.0` | Medium / Low | v0.1 |
-| AI leak | Lihat tabel AI leak di bawah | High / Medium | v0.1 |
+| AI leak | Lihat tabel AI leak di bawah | Critical / High / Medium / Info | v0.1 |
 | LLM App | Lihat tabel LLM App di bawah | High / Medium | v0.1 |
+| Crypto (post-quantum) | Lihat Kesiapan post-quantum | Low / Info | v0.1 |
 | Cost | Lihat bagian Cost Guardrail | High / Medium | v0.2 |
 | Auth & session | `jwt.verify` tanpa `algorithms` atau dengan `none`; `jwt.decode` dipakai untuk otorisasi; `ignoreExpiration: true`; `jwt.sign` tanpa `expiresIn`; secret JWT literal < 32 karakter; cookie session tanpa `httpOnly`/`secure`/`sameSite`; `express-session` dengan secret hardcoded; token di `localStorage`/`sessionStorage`; CORS `origin: '*'` atau origin dipantulkan bersama `credentials: true`; hash password dengan md5/sha1/sha256; bcrypt cost < 10; OAuth tanpa `state`; redirect ke URL dari input user | High / Medium | v0.3 |
-| Crypto | DES/3DES/RC4, mode ECB, IV atau salt hardcoded, kunci enkripsi literal; `Math.random()` / `random.random()` untuk token, OTP, atau ID sesi; verifikasi TLS dimatikan (`rejectUnauthorized: false`, `verify=False`, `InsecureSkipVerify: true`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); perbandingan secret dengan `==` alih-alih constant-time; kesiapan post-quantum: config TLS yang mematikan grup hybrid PQ (daftar kurva/grup eksplisit tanpa `X25519MLKEM768`), RSA < 2048 bit, key exchange RSA/ECDH buatan sendiri (lihat Kesiapan post-quantum) | High / Medium / Low | v0.3 |
+| Crypto | DES/3DES/RC4, mode ECB, IV atau salt hardcoded, kunci enkripsi literal; `Math.random()` / `random.random()` untuk token, OTP, atau ID sesi; verifikasi TLS dimatikan (`rejectUnauthorized: false`, `verify=False`, `InsecureSkipVerify: true`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); perbandingan secret dengan `==` alih-alih constant-time; RSA < 2048 bit, key exchange RSA/ECDH buatan sendiri (lihat Kesiapan post-quantum) | High / Medium / Low | v0.3 |
 | Injection | Query SQL dari string concat/template literal; `eval`, `new Function`, `child_process.exec` dengan variabel; `dangerouslySetInnerHTML`, `v-html`, `{@html}` (Svelte), `innerHTML =`; `fetch`/`axios` ke URL dari `req.query`/`req.body` (SSRF); `fs.*` dengan path dari request; `yaml.load` tanpa SafeLoader, `pickle.loads` | High / Medium | v0.3 |
 | Dependencies | Paket dengan advisory dari lockfile: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `composer.lock` | sesuai advisory | v0.3 |
 | Supply chain | Dependency dengan install script (`hasInstallScript`, `postinstall`); dependency dari URL git/tarball, bukan registry; lockfile tidak ada; GitHub Actions dengan `pull_request_target` + checkout kode PR, action pihak ketiga tanpa pin SHA | High / Medium | v0.3 |
@@ -324,6 +326,8 @@ Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali 
 | `.gitignore` tidak mengecualikan `.env*` (selain `.env.example`) dan file riwayat Coding Agent | Medium |
 | File instruksi Coding Agent (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*`, `.github/copilot-instructions.md`, `.windsurfrules`): karakter Unicode tersembunyi (tag U+E0000–E007F, zero-width, override bidi) | High |
 | File instruksi yang sama: frasa seperti "ignore previous instructions", perintah `curl … \| sh`, permintaan mengirim `.env` atau kunci ke luar | Medium |
+| File Coding Agent di folder web yang dipublikasikan (`public/`, `static/`, `www/`, `wwwroot/`, `htdocs/`): `.claude/settings*.json`, `.claude/.credentials.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`. Exposure `internet`. `dist/` dan `build/` tidak ikut karena tidak di-walk | Critical kalau berisi token (termask), High kalau tidak |
+| Repo menjalankan perintah saat dibuka: hook di `.claude/settings.json` milik repo, dan task `.vscode/tasks.json` (JSONC) dengan `runOptions.runOn = "folderOpen"`. VS Code bertanya dulu secara default dan tidak menjalankan task otomatis di workspace yang belum dipercaya | Info; Medium kalau perintahnya mengirim ke jaringan; High kalau mengunduh lalu menjalankan (`curl … \| sh`) |
 
 **LLM App (v0.1, Python dan JS/TS).** Rule untuk **LLM App** dan **Agentic App** yang dibangun developer, dipetakan ke OWASP Top 10 for LLM Applications. Nama class dan opsi tiap framework (LangChain, LlamaIndex, OpenAI Agents SDK, Claude Agent SDK, AutoGen, CrewAI, smolagents, Vercel AI SDK) **diverifikasi ke dokumentasi resmi** sebelum Rule ditulis. Semua Rule berbasis regex tanpa analisis alur data, jadi confidence Rule 2 dan 3 umumnya `medium` atau `low`.
 
@@ -425,15 +429,18 @@ Zweihander mencari pola yang bisa membuat tagihan cloud atau API AI membengkak t
 - **Hybrid, bukan PQ murni.** Remediation selalu menyarankan key exchange hybrid (`X25519MLKEM768` di TLS, `mlkem768x25519-sha256` di SSH), yang tetap aman selama salah satu algoritmanya belum patah.
 - **Key exchange lebih dulu.** Lalu lintas bisa direkam sekarang dan didekripsi nanti, sedangkan tanda tangan harus dipalsukan saat itu juga. Key exchange tanpa PQ hybrid = Low; sertifikat, tanda tangan, dan kunci RSA atau ECDSA = Info.
 - **Exposure `network`.** Penyerang harus bisa merekam lalu lintas di jalurnya, jadi Finding ini termasuk Inside Finding.
-- **Lewat upgrade dan setting default, bukan kripto buatan sendiri.** Remediation menyebut versi minimum library atau server yang menyalakan PQ hybrid secara default (mis. OpenSSH ≥ 10.0; versi OpenSSL, Go, dan Node diverifikasi ke catatan rilisnya) dan meminta agar default itu tidak di-override.
+- **Lewat upgrade dan setting default, bukan kripto buatan sendiri.** Remediation menyebut versi minimum library atau server yang menyalakan PQ hybrid secara default (OpenSSH ≥ 10.0, OpenSSL ≥ 3.5, Go ≥ 1.24, Node ≥ 24.5 dengan OpenSSL 3.5 bawaan; Python mengikuti OpenSSL sistem) dan meminta agar default itu tidak di-override.
 - **Severity hanya naik lewat rilis baru**, kalau ada pengumuman resmi bahwa sebuah algoritma benar-benar patah. Berita yang belum terbukti tidak mengubah severity.
+- **Konteks dari user boleh menaikkan severity, tidak menurunkan.** Tidak semua aplikasi butuh ketahanan post-quantum, jadi defaultnya `crypto_lifetime = "short"`. Dengan `[context] crypto_lifetime = "long"` di `zwei.toml` (data harus tetap rahasia lebih dari sepuluh tahun, atau kunci tanda tangan tidak bisa dirotasi), Rule post-quantum di Area Code naik satu tingkat: Low menjadi Medium, Info menjadi Low. Nilai yang dipakai tercatat di `applied_context`.
+- **Tanda tangan klasik: tanpa saran ganti algoritma.** Belum ada jalur upgrade hybrid untuk tanda tangan, jadi remediation-nya kemampuan mengganti algoritma (crypto-agility), rotasi kunci, dan mengikuti jalur migrasi platform atau library. Kunci secp256k1 di wallet adalah kasus khusus: public key-nya terbuka di chain (setelah transaksi pertama di Ethereum, atau alamat yang dipakai ulang di Bitcoin), sehingga bisa dikumpulkan sekarang dan diturunkan nanti. Remediation-nya menambahkan "jangan memakai ulang alamat". HMAC dan AES-256 tidak dilaporkan.
 
 | Area | Rule | Rilis |
 | --- | --- | --- |
 | Web | TLS 1.3 tanpa `X25519MLKEM768`; tipe kunci sertifikat | v0.2 |
 | Host | `ssh.config` → `KexAlgorithms`; `ssh.host_keys` | v0.2 |
 | Coding Agents | Kunci SSH developer bertipe RSA (Info) | v0.2 |
-| Code | Config TLS yang mematikan grup PQ, RSA < 2048 bit, key exchange buatan sendiri (kategori Crypto) | v0.3 |
+| Code | Config TLS dengan daftar grup eksplisit tanpa `X25519MLKEM768` (Node `ecdhCurve`, Go `CurvePreferences`, Python `set_ecdh_curve`, nginx `ssl_ecdh_curve`) = Low; library secp256k1 (`k256`, `secp256k1`, `@noble/curves/secp256k1`, `@noble/secp256k1`, `elliptic`, `coincurve`, `ecdsa` dengan `SECP256k1`, `btcec`) = Info dengan teks wallet; pembuatan kunci RSA atau EC (`generateKeyPair`, `ecdsa.GenerateKey`, `rsa.GenerateKey`, `ec.generate_private_key`, `rsa.generate_private_key`) = Info (kategori Crypto) | v0.1 (M6) |
+| Code | RSA < 2048 bit, key exchange buatan sendiri (kategori Crypto) | v0.3 |
 
 Inventaris kripto dalam format standar (CBOM) ditunda sampai setelah v0.4. Finding Info dari Rule di atas sudah menjawab "di mana saya masih memakai RSA atau ECC".
 
@@ -803,7 +810,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M2 | Sekitar 40 Rule Secrets dari gitleaks untuk provider LLM, cloud (AWS, GCP, Cloudflare), Git host, pembayaran, Supabase/Firebase, private key, URL database, dan pola generik dengan entropi. Daftar dan alasan pemilihannya dicatat di file Rule | Sisa Rule gitleaks; `--history` |
 | M3 | Rule LLM App untuk OpenAI SDK (termasuk Agents SDK), Claude Agent SDK, LangChain, dan Vercel AI SDK | LlamaIndex, AutoGen, CrewAI, smolagents |
 | M4 | Claude Code, Codex CLI, Gemini CLI, OpenCode, dan Jcode | Cursor, extension VS Code/Cursor, Aider; setting yang tersimpan di SQLite |
-| M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI | Binary rilis macOS |
+| M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI. Rule Crypto post-quantum di Area Code ditarik dari v0.3 | Binary rilis macOS |
 | M6W | Semua item | URL repo GitHub sebagai input |
 | M7 | Semua item. `zwei host` hanya untuk host lokal | `--ssh` (M8) |
 
@@ -863,7 +870,10 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 - [ ] Workflow CI di GitHub Actions: fmt, clippy, test, `cargo audit`, `cargo deny`, dan `zwei code . --fail-on high` terhadap repo ini sendiri.
 - [ ] Release berisi binary `zwei` untuk Linux musl x86\_64 dan aarch64 serta macOS x86\_64 dan aarch64; `cargo install` bekerja.
 - [ ] README (English, dengan bagian Bahasa Indonesia): screenshot/GIF TUI, cara instal, daftar Rule, batasan analisis statis, pernyataan tanpa telemetri dan tanpa LLM.
-- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, dan atribusi gitleaks.
+- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, dan atribusi gitleaks dan ThreatDefence/agentic-attack-detections.
+- [ ] `zwei code .` terhadap repo ini sendiri tidak menghasilkan Finding High atau Critical yang gagal; fixture dan test disupresi lewat `.zweiignore`, dan `.gitignore` repo ini lolos Rule AI leak.
+- [ ] Laporan SARIF dari CI ter-upload ke code scanning GitHub.
+- [ ] Dua Rule AI leak baru (file Coding Agent di folder web, repo menjalankan perintah saat dibuka) dan Rule Crypto post-quantum, masing-masing dengan fixture rentan dan aman. Test membuktikan `crypto_lifetime = "long"` menaikkan severity satu tingkat dan tercatat di `applied_context`.
 
 **M6W — Versi web di browser ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md))**
 
