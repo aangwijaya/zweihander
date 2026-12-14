@@ -231,3 +231,25 @@ fn deny_toml_denies_and_ignores_no_advisory() {
         "deny.toml must not ignore advisories"
     );
 }
+
+/// The macOS job runs on pushes to dev and main, not on pull requests, so a
+/// full macOS queue cannot fail a pull request's CI.
+#[test]
+fn macos_job_skips_pull_requests() {
+    let text = ci();
+    let js = jobs(&text);
+    let (_, body) = js
+        .iter()
+        .find(|(_, b)| b.contains("runs-on: macos-"))
+        .expect("macos job");
+    assert!(
+        body.lines()
+            .any(|l| code(l).trim() == "if: github.event_name != 'pull_request'"),
+        "the macOS job must skip pull requests"
+    );
+    assert!(
+        text.lines()
+            .any(|l| code(l).trim() == "branches: [dev, main]"),
+        "pushes to dev and main must still run CI"
+    );
+}

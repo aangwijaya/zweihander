@@ -68,7 +68,10 @@ jobs:
             echo "::error::zwei code exited with ${SCAN_CODE:-no exit code}"
             exit 1
           fi
+  # Not on pull requests: GitHub's macOS arm64 runners are often out of capacity, and a job
+  # cancelled in the queue would fail every node's CI. Every push to dev and main still runs it.
   macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
