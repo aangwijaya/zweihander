@@ -1,1 +1,959 @@
-//! TUI drawing (filled in by a later M5 node).
+//! Draws the `App` with ratatui and records the panel and row `Rect`s so the
+//! caller can hit-test mouse clicks ([`Areas::hit`]).
+//!
+//! Only drawing: `App` state is left untouched. Everything that changes on a
+//! key press lives in `app.rs`; everything the screen shows as text comes from
+//! there too, so this module just lays it out and colours it.
+
+use std::time::Duration;
+
+use ratatui::Frame;
+use ratatui::buffer::CellWidth;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, BorderType, Cell, Clear, Gauge, HighlightSpacing, Paragraph, Row, Scrollbar,
+    ScrollbarState, Table, TableState,
+};
+
+use zwei_core::summary::{area_name, scores};
+use zwei_core::text::escape_invisible;
+use zwei_core::{Finding, Severity, Status, Target};
+
+use crate::app::{
+    App, Mode, Panel, SortMode, ViewRow, confidence_label, exposure_label, severity_label,
+    status_label,
+};
+use crate::theme;
+
+/// Smallest terminal the panels are drawn for.
+const MIN_WIDTH: u16 = 60;
+const MIN_HEIGHT: u16 = 15;
+/// Width of the View column.
+const VIEW_WIDTH: u16 = 27;
+/// Height of the Header block (border + one line + border).
+const HEADER_HEIGHT: u16 = 3;
+/// Height of the Progress block while scanning.
+const PROGRESS_HEIGHT: u16 = 3;
+/// Width of the Findings table scrollbar column.
+const SCROLLBAR_WIDTH: u16 = 1;
+
+/// Where a click landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// A row of the View panel, index into `App::view_rows()`.
+    View(usize),
+    /// A data row of the Findings table, index into `App::visible()`.
+    Finding(usize),
+    /// The Detail panel.
+    Detail,
+    /// Anywhere else: borders, header, gutters, the button bar.
+    Outside,
+}
+
+/// The `Rect`s the last [`draw`] produced, for mouse hit-testing and border
+/// checks. The panel rects include their border; `detail_inner` is the Detail
+/// panel's content area.
+#[derive(Debug, Clone, Default)]
+pub struct Areas {
+    header: Rect,
+    view: Rect,
+    findings: Rect,
+    detail: Rect,
+    detail_inner: Rect,
+    view_offset: usize,
+    view_rows: Vec<Rect>,
+    findings_offset: usize,
+    findings_rows: Vec<Rect>,
+    popup: Option<Rect>,
+}
+
+impl Areas {
+    /// The Header panel, border included.
+    pub fn header(&self) -> Rect {
+        self.header
+    }
+    /// The View panel, border included.
+    pub fn view_panel(&self) -> Rect {
+        self.view
+    }
+    /// The Findings panel, border included.
+    pub fn findings_panel(&self) -> Rect {
+        self.findings
+    }
+    /// The Detail panel, border included.
+    pub fn detail_panel(&self) -> Rect {
+        self.detail
+    }
+    /// The Detail panel's content area (no border).
+    pub fn detail_inner(&self) -> Rect {
+        self.detail_inner
+    }
+
+    /// What the mouse at `(col, row)` points at, accounting for table scroll.
+    ///
+    /// While a popup is open only the popup matters: a click inside it is
+    /// `None`, outside it is [`Hit::Outside`].
+    pub fn hit(&self, col: u16, row: u16) -> Option<Hit> {
+        let pos = Position::new(col, row);
+        if let Some(popup) = self.popup {
+            return if popup.contains(pos) {
+                None
+            } else {
+                Some(Hit::Outside)
+            };
+        }
+        for (i, rect) in self.view_rows.iter().enumerate() {
+            if rect.contains(pos) {
+                return Some(Hit::View(self.view_offset + i));
+            }
+        }
+        for (i, rect) in self.findings_rows.iter().enumerate() {
+            if rect.contains(pos) {
+                return Some(Hit::Finding(self.findings_offset + i));
+            }
+        }
+        if self.detail_inner.contains(pos) {
+            return Some(Hit::Detail);
+        }
+        Some(Hit::Outside)
+    }
+}
+
+/// Render the whole screen into `frame` and return the areas for hit-testing.
+pub fn draw(frame: &mut Frame, app: &App) -> Areas {
+    let size = frame.area();
+    if size.width < MIN_WIDTH || size.height < MIN_HEIGHT {
+        let msg = format!(
+            "Terminal too small ({}x{}, need {}x{})",
+            size.width, size.height, MIN_WIDTH, MIN_HEIGHT
+        );
+        let line = Rect::new(size.x, size.y + size.height / 2, size.width, 1);
+        frame.render_widget(
+            Paragraph::new(msg).style(theme::muted_style()).centered(),
+            line,
+        );
+        return Areas::default();
+    }
+
+    let header_h = HEADER_HEIGHT;
+    let (header, progress, main, keys) = if app.is_scanning() {
+        let [header, progress, main, keys] = Layout::vertical([
+            Constraint::Length(header_h),
+            Constraint::Length(PROGRESS_HEIGHT),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(size);
+        (header, Some(progress), main, keys)
+    } else {
+        let [header, main, keys] = Layout::vertical([
+            Constraint::Length(header_h),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(size);
+        (header, None, main, keys)
+    };
+
+    // View runs the full height on the left; Findings and Detail share the right half and half.
+    let [view_area, right] =
+        Layout::horizontal([Constraint::Length(VIEW_WIDTH), Constraint::Fill(1)]).areas(main);
+    let [findings_area, detail_area] =
+        Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(right);
+
+    render_header(frame, header, app);
+    if let Some(progress) = progress {
+        render_progress(frame, progress, app);
+    }
+
+    let show_area = size.width >= 100;
+    let (view_offset, view_row_rects) = render_view(frame, view_area, app);
+    let (findings_offset, findings_row_rects) =
+        render_findings(frame, findings_area, app, show_area);
+    let detail_rect = render_detail(frame, detail_area, app);
+    render_key_bar(frame, keys, app);
+
+    let popup = render_popup(frame, size, app);
+    render_toast(frame, size, app);
+
+    Areas {
+        header,
+        view: view_area,
+        findings: findings_area,
+        detail: detail_area,
+        detail_inner: detail_rect,
+        view_offset,
+        view_rows: view_row_rects,
+        findings_offset,
+        findings_rows: findings_row_rects,
+        popup,
+    }
+}
+
+// -------------------------------------------------------------- helpers
+
+fn border_style(focused: bool) -> Style {
+    Style::new().fg(if focused {
+        theme::ACCENT
+    } else {
+        theme::BORDER
+    })
+}
+
+fn title_style(focused: bool) -> Style {
+    Style::new().fg(if focused { theme::ACCENT } else { theme::TEXT })
+}
+
+/// A border title block with the shared look, plus the focus colour.
+fn panel_block(title: &str, focused: bool) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style(focused))
+        .title_top(Line::styled(title.to_string(), title_style(focused)))
+}
+
+/// Display width in terminal cells.
+pub fn width_of(s: &str) -> usize {
+    s.cell_width() as usize
+}
+
+fn char_width(c: char) -> usize {
+    let mut buf = [0u8; 4];
+    c.encode_utf8(&mut buf).cell_width() as usize
+}
+
+/// `s` cut to at most `max` cells, with a trailing `…` when anything was cut.
+/// Wide characters (CJK, emoji) count as two cells.
+pub fn truncate(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if width_of(s) <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = char_width(c);
+        if used + w + 1 > max {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// Spinner frame for an elapsed time, advancing every 100 ms.
+pub fn spinner_char(elapsed: Duration) -> char {
+    SPINNER_FRAMES[(elapsed.as_millis() / 100) as usize % SPINNER_FRAMES.len()]
+}
+
+/// `3.4s`: elapsed time with one decimal, for the Progress label.
+pub fn elapsed_label(elapsed: Duration) -> String {
+    format!("{:.1}s", elapsed.as_secs_f64())
+}
+
+fn centered(area: Rect, width_pct: u16, height_pct: u16) -> Rect {
+    let [_, mid, _] = Layout::vertical([
+        Constraint::Percentage((100 - height_pct) / 2),
+        Constraint::Percentage(height_pct),
+        Constraint::Percentage((100 - height_pct) / 2),
+    ])
+    .areas::<3>(area);
+    let [_, center, _] = Layout::horizontal([
+        Constraint::Percentage((100 - width_pct) / 2),
+        Constraint::Percentage(width_pct),
+        Constraint::Percentage((100 - width_pct) / 2),
+    ])
+    .areas::<3>(mid);
+    center
+}
+
+fn centered_fixed(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+/// The target summary `Header` shows after the name: repo path + commit, or
+/// host + OS + privilege, and so on.
+fn target_summary(targets: &[Target]) -> String {
+    let mut parts = Vec::new();
+    for target in targets {
+        match target {
+            Target::Codebase {
+                path, git_commit, ..
+            } => {
+                let mut s = escape_invisible(path);
+                if let Some(commit) = git_commit {
+                    let short: String = escape_invisible(commit).chars().take(7).collect();
+                    s.push_str(&format!(" · git {short}"));
+                }
+                parts.push(s);
+            }
+            Target::CodingAgents { users, platform } => {
+                if !users.is_empty() {
+                    parts.push(escape_invisible(&users.join(", ")));
+                }
+                if !platform.is_empty() {
+                    parts.push(escape_invisible(platform));
+                }
+            }
+            Target::Host(info) => {
+                let privs = if info.euid == 0 {
+                    "root"
+                } else {
+                    "unprivileged"
+                };
+                parts.push(format!(
+                    "{} · {} · {} · {}",
+                    escape_invisible(&info.hostname),
+                    escape_invisible(&info.os),
+                    escape_invisible(&info.kernel),
+                    privs
+                ));
+            }
+            Target::Web { targets, .. } => {
+                parts.push(format!("{} web target(s)", targets.len()));
+            }
+            Target::CloudAccount { provider, account } => {
+                parts.push(format!(
+                    "{} · {}",
+                    escape_invisible(provider),
+                    escape_invisible(account)
+                ));
+            }
+        }
+    }
+    parts.join(" · ")
+}
+
+const SEV_ORDER: [Severity; 5] = [
+    Severity::Critical,
+    Severity::High,
+    Severity::Medium,
+    Severity::Low,
+    Severity::Info,
+];
+
+fn sev_short(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "crit",
+        Severity::High => "high",
+        Severity::Medium => "med",
+        Severity::Low => "low",
+        Severity::Info => "info",
+    }
+}
+
+/// The Header content: Outside/Inside fail counts per Severity, Hardening
+/// Scores, and the `ctx`/`supp` marker when context or suppression is applied.
+fn header_content(app: &App) -> Line<'static> {
+    let findings = app.findings();
+    let mut segments: Vec<Vec<Span<'static>>> = Vec::new();
+
+    for outside in [true, false] {
+        let mut counts = [0usize; 5];
+        for f in findings
+            .iter()
+            .filter(|f| f.status == Status::Fail && f.exposure.is_outside() == outside)
+        {
+            if let Some(i) = SEV_ORDER.iter().position(|&s| s == f.severity) {
+                counts[i] += 1;
+            }
+        }
+        let mut seg = vec![Span::styled(
+            if outside { "Outside" } else { "Inside" },
+            Style::new().fg(theme::TEXT),
+        )];
+        for (i, &severity) in SEV_ORDER.iter().enumerate() {
+            if counts[i] > 0 {
+                seg.push(Span::styled(
+                    format!(" ■{} {}", counts[i], sev_short(severity)),
+                    Style::new().fg(theme::severity_fg(severity)),
+                ));
+            }
+        }
+        segments.push(seg);
+    }
+
+    for (area, score) in scores(findings) {
+        segments.push(vec![
+            Span::styled(area_name(area), Style::new().fg(theme::TEXT)),
+            Span::styled(" hardening", Style::new().fg(theme::MUTED)),
+            Span::raw(" "),
+            Span::styled(score.to_string(), theme::score_style(score)),
+        ]);
+    }
+
+    let (ctx, supp) = app
+        .report()
+        .map_or((0, 0), |r| (r.applied_context.len(), r.suppressed.len()));
+    if ctx > 0 || supp > 0 {
+        let mut parts = Vec::new();
+        if ctx > 0 {
+            parts.push(format!("ctx {ctx}"));
+        }
+        if supp > 0 {
+            parts.push(format!("supp {supp}"));
+        }
+        segments.push(vec![Span::styled(parts.join(" · "), theme::muted_style())]);
+    }
+
+    let mut spans = Vec::new();
+    for (i, seg) in segments.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.extend(seg);
+    }
+    Line::from(spans)
+}
+
+fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::BORDER))
+        .title_top(Line::from(vec![
+            Span::styled("◆ ZWEIHANDER", Style::new().fg(theme::ACCENT)),
+            Span::styled(" ─ ", Style::new().fg(theme::MUTED)),
+            Span::styled(target_summary(app.targets()), Style::new().fg(theme::TEXT)),
+        ]));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(header_content(app), inner);
+}
+
+fn render_progress(frame: &mut Frame, area: Rect, app: &App) {
+    let (done, total) = app.progress();
+    let ratio = if total == 0 {
+        0.0
+    } else {
+        (done.min(total) as f64 / total as f64).clamp(0.0, 1.0)
+    };
+    let elapsed = app.scan_elapsed().unwrap_or_default();
+    let label = format!(
+        "{} {done}/{total} · {} · {}",
+        spinner_char(elapsed),
+        app.progress_label(),
+        elapsed_label(elapsed),
+    );
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::BORDER))
+        .title_top(Line::styled("Scanning", Style::new().fg(theme::TEXT)));
+    frame.render_widget(
+        Gauge::default()
+            .block(block)
+            .ratio(ratio)
+            .gauge_style(Style::new().fg(theme::TEXT))
+            .label(Span::styled(label, Style::new().fg(theme::TEXT))),
+        area,
+    );
+}
+
+fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
+    let focused = app.panel() == Panel::View;
+    let rows = app.view_rows();
+    let selected = rows.iter().position(|r| r.kind == app.view()).unwrap_or(0);
+    let block = panel_block("View", focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let height = inner.height as usize;
+    let offset = if height == 0 {
+        0
+    } else {
+        selected.saturating_sub(height - 1)
+    };
+    let shown = rows.len().saturating_sub(offset).min(height);
+    let mut rects = Vec::with_capacity(shown);
+    for i in 0..shown {
+        let y = inner.y + i as u16;
+        let rect = Rect::new(inner.x, y, inner.width, 1);
+        frame.render_widget(
+            view_row_line(&rows[offset + i], offset + i == selected, inner.width),
+            rect,
+        );
+        rects.push(rect);
+    }
+    (offset, rects)
+}
+
+fn view_row_line(row: &ViewRow, selected: bool, width: u16) -> Line<'static> {
+    let marker = if selected { "▶" } else { " " };
+    let indent = if row.depth > 0 { "  " } else { "" };
+    let count = row.fail.to_string();
+    let score = row.score.map(|s| s.to_string());
+
+    let right_width = width_of(&count) + score.as_ref().map_or(0, |s| 1 + width_of(s));
+    let label_max = (width as usize)
+        .saturating_sub(right_width)
+        .saturating_sub(1);
+    let label = truncate(&format!("{indent}{}", row.label), label_max);
+    let label_width = width_of(&label);
+    let pad = (width as usize).saturating_sub(1 + label_width + right_width);
+
+    let mut spans = vec![Span::styled(
+        marker,
+        Style::new().fg(if selected {
+            theme::ACCENT
+        } else {
+            theme::MUTED
+        }),
+    )];
+    spans.push(Span::raw(label));
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(count, Style::new().fg(theme::TEXT)));
+    if let Some(score) = score {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            score,
+            theme::score_style(row.score.unwrap_or(0)),
+        ));
+    }
+    Line::from(spans).style(if selected {
+        theme::selected_style()
+    } else {
+        Style::default()
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_findings(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    show_area: bool,
+) -> (usize, Vec<Rect>) {
+    let focused = app.panel() == Panel::Findings;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style(focused))
+        .title_top(Line::styled(app.findings_title(), title_style(focused)))
+        .title_top(Line::styled(app.filter_label(), Style::new().fg(theme::MUTED)).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if let Some(reason) = app.empty_reason() {
+        frame.render_widget(
+            Paragraph::new(reason).style(Style::new().fg(theme::MUTED)),
+            inner,
+        );
+        return (0, Vec::new());
+    }
+
+    let visible: Vec<&Finding> = app.visible().collect();
+    let mut rects = Vec::new();
+    let mut offset = 0;
+    if visible.is_empty() {
+        return (offset, rects);
+    }
+
+    let table_width = inner.width.saturating_sub(SCROLLBAR_WIDTH);
+    let selection_width = 1u16;
+    let spacing = 1u16;
+    let sev_width = 10u16;
+    let exp_width = 9u16;
+    let area_width = if show_area { 13u16 } else { 0u16 };
+    let spacings = if show_area { 3u16 } else { 2u16 };
+    let fixed = sev_width + exp_width + area_width + spacings * spacing;
+    let title_width = table_width
+        .saturating_sub(selection_width)
+        .saturating_sub(fixed) as usize;
+
+    let rows: Vec<Row> = visible
+        .iter()
+        .map(|f| finding_row(f, show_area, title_width))
+        .collect();
+
+    let head_style = Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD);
+    let header_cells: Vec<Cell> = if show_area {
+        vec![
+            Cell::from("SEVERITY"),
+            Cell::from("EXPOSURE"),
+            Cell::from("AREA"),
+            Cell::from("TITLE"),
+        ]
+    } else {
+        vec![
+            Cell::from("SEVERITY"),
+            Cell::from("EXPOSURE"),
+            Cell::from("TITLE"),
+        ]
+    };
+    let widths: Vec<Constraint> = if show_area {
+        vec![
+            Constraint::Length(sev_width),
+            Constraint::Length(exp_width),
+            Constraint::Length(area_width),
+            Constraint::Fill(1),
+        ]
+    } else {
+        vec![
+            Constraint::Length(sev_width),
+            Constraint::Length(exp_width),
+            Constraint::Fill(1),
+        ]
+    };
+
+    let table = Table::new(rows, widths)
+        .header(Row::new(header_cells).style(head_style))
+        .highlight_symbol("▶")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(theme::selected_style())
+        .column_spacing(spacing);
+
+    let table_area = Rect::new(inner.x, inner.y, table_width, inner.height);
+    let mut state = TableState::new().with_selected(app.selected());
+    frame.render_stateful_widget(table, table_area, &mut state);
+    offset = state.offset();
+
+    let rows_height = inner.height.saturating_sub(1) as usize;
+    let count = visible.len().saturating_sub(offset).min(rows_height);
+    rects.reserve(count);
+    let rows_y = inner.y + 1;
+    for i in 0..count {
+        rects.push(Rect::new(inner.x, rows_y + i as u16, table_width, 1));
+    }
+
+    let scroll_area = Rect::new(
+        inner.x + table_width,
+        inner.y,
+        SCROLLBAR_WIDTH,
+        inner.height,
+    );
+    frame.render_stateful_widget(
+        Scrollbar::default().thumb_style(Style::new().fg(theme::BORDER)),
+        scroll_area,
+        &mut ScrollbarState::new(visible.len())
+            .position(offset)
+            .viewport_content_length(rows_height),
+    );
+
+    (offset, rects)
+}
+
+fn finding_row(f: &Finding, show_area: bool, title_width: usize) -> Row<'static> {
+    let (text, style) = if f.status == Status::Fail {
+        (
+            severity_label(f.severity),
+            theme::severity_style(f.severity),
+        )
+    } else {
+        (status_label(f.status), theme::status_style())
+    };
+    let severity = Cell::from(Span::styled(text.to_uppercase(), style));
+    let exposure = Cell::from(exposure_label(f.exposure));
+    let title = Cell::from(truncate(&f.title, title_width));
+    if show_area {
+        Row::new(vec![
+            severity,
+            exposure,
+            Cell::from(area_name(f.area)),
+            title,
+        ])
+    } else {
+        Row::new(vec![severity, exposure, title])
+    }
+}
+
+fn detail_text(app: &App) -> Vec<Line<'static>> {
+    let lines = app.detail_lines();
+    let location_line = app
+        .selected_finding()
+        .and_then(|f| f.location.as_ref())
+        .map(|l| format!("{}:{}", l.file, l.line));
+    let matched = app.snippet_match_line();
+
+    let mut out = Vec::with_capacity(lines.len());
+    // The snippet block is the run of indented lines right after the
+    // `file:line` line, until the next blank separator. Only the matched line
+    // inside that run gets the snippet background; Evidence lines look alike
+    // but come earlier, so they are never highlighted.
+    let mut in_snippet = false;
+    for s in lines {
+        let style = if s == "Evidence" || s == "Remediation" {
+            Style::new().fg(theme::ACCENT)
+        } else if s.starts_with("Assumption:") {
+            Style::new().fg(theme::MUTED)
+        } else if in_snippet && matched.as_deref() == Some(s.as_str()) {
+            Style::new().bg(theme::SNIPPET_BG)
+        } else {
+            Style::default()
+        };
+        if location_line.as_deref() == Some(s.as_str()) {
+            in_snippet = true;
+        } else if in_snippet && s.is_empty() {
+            in_snippet = false;
+        }
+        out.push(Line::styled(s, style));
+    }
+    out
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+    let focused = app.panel() == Panel::Detail;
+    let mut block = panel_block("Detail", focused);
+    if let Some(assumption) = app.selected_finding().and_then(|f| f.assumptions.first()) {
+        block = block.title_bottom(
+            Line::styled(
+                format!("Assumption: {assumption}"),
+                Style::new().fg(theme::MUTED),
+            )
+            .right_aligned(),
+        );
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(detail_text(app))
+            .style(Style::new().fg(theme::TEXT))
+            .scroll((app.detail_scroll() as u16, 0)),
+        inner,
+    );
+    inner
+}
+
+fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
+    if app.mode() == Mode::Search {
+        let query = escape_invisible(app.query());
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled("/", Style::new().fg(theme::TEXT)),
+                Span::raw(query.clone()),
+                Span::raw(" "),
+            ]),
+            area,
+        );
+        let cursor_x = area.x + 1 + width_of(&query) as u16;
+        frame.set_cursor_position((cursor_x, area.y));
+        return;
+    }
+
+    let mut spans = Vec::new();
+    for (i, (key, desc)) in app.key_hints().into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(
+            format!("{key} "),
+            Style::new().fg(theme::TEXT),
+        ));
+        spans.push(Span::styled(
+            desc.to_string(),
+            Style::new().fg(theme::MUTED),
+        ));
+    }
+    frame.render_widget(Line::from(spans), area);
+}
+
+fn render_popup(frame: &mut Frame, size: Rect, app: &App) -> Option<Rect> {
+    match app.mode() {
+        Mode::DetailPopup => Some(render_detail_popup(frame, size, app)),
+        Mode::Help => Some(render_help(frame, size, app)),
+        Mode::FilterMenu => Some(render_filter_menu(frame, size, app)),
+        Mode::ExportMenu => Some(render_export_menu(frame, size, app)),
+        Mode::Normal | Mode::Search => None,
+    }
+}
+
+fn render_detail_popup(frame: &mut Frame, size: Rect, app: &App) -> Rect {
+    let area = centered(size, 80, 85);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .title_top(Line::styled("Detail", Style::new().fg(theme::ACCENT)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(detail_text(app))
+            .style(Style::new().fg(theme::TEXT))
+            .scroll((app.detail_scroll() as u16, 0)),
+        inner,
+    );
+    area
+}
+
+fn render_help(frame: &mut Frame, size: Rect, app: &App) -> Rect {
+    let area = centered(size, 70, 80);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .title_top(Line::styled("Help", Style::new().fg(theme::ACCENT)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(help_lines(app)).style(Style::new().fg(theme::TEXT)),
+        inner,
+    );
+    area
+}
+
+fn help_lines(app: &App) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let head = |s: &str| Line::styled(s.to_string(), Style::new().fg(theme::TEXT));
+    lines.push(head("Keys"));
+    let keys: [(&str, &str); 7] = [
+        ("↑↓/jk · PgUp PgDn · g G", "move selection"),
+        ("←→/hl · Tab", "switch panel"),
+        ("Enter", "detail / toggle area"),
+        ("Esc", "back"),
+        ("1 2 3", "All / Outside / Inside"),
+        ("/  f  e  x  r", "search · filter · export · edit · rescan"),
+        ("? · q / Ctrl+C", "help · quit"),
+    ];
+    for (key, desc) in keys {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {key}"), Style::new().fg(theme::TEXT)),
+            Span::styled(format!("  {desc}"), Style::new().fg(theme::MUTED)),
+        ]));
+    }
+    if let Some(report) = app.report() {
+        if !report.applied_context.is_empty() {
+            lines.push(head("Applied context"));
+            for c in &report.applied_context {
+                lines.push(Line::styled(
+                    format!("  {}", escape_invisible(c)),
+                    Style::new().fg(theme::TEXT),
+                ));
+            }
+        }
+        if !report.suppressed.is_empty() {
+            lines.push(head("Suppressed"));
+            for s in &report.suppressed {
+                lines.push(Line::styled(
+                    format!(
+                        "  {}: {}",
+                        escape_invisible(&s.source),
+                        escape_invisible(&s.reason)
+                    ),
+                    Style::new().fg(theme::MUTED),
+                ));
+            }
+        }
+    }
+    lines
+}
+
+fn render_filter_menu(frame: &mut Frame, size: Rect, app: &App) -> Rect {
+    let labels = [
+        "Minimum severity",
+        "Minimum confidence",
+        "Show passed",
+        "Sort",
+        "Reset filters",
+    ];
+    let values: [Option<String>; 5] = [
+        Some(format!("‹ {} ›", severity_label(app.min_severity()))),
+        Some(format!("‹ {} ›", confidence_label(app.min_confidence()))),
+        Some(if app.show_pass() {
+            "on".to_string()
+        } else {
+            "off".to_string()
+        }),
+        Some(match app.sort() {
+            SortMode::Severity => "Severity".to_string(),
+            SortMode::Area => "by Area".to_string(),
+        }),
+        None,
+    ];
+    let area = centered_fixed(size, 40, 7);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .title_top(Line::styled("Filter", Style::new().fg(theme::ACCENT)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    for i in 0..5 {
+        let rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+        frame.render_widget(
+            menu_line(
+                labels[i],
+                values[i].as_deref(),
+                inner.width,
+                i == app.menu_row(),
+            ),
+            rect,
+        );
+    }
+    area
+}
+
+fn render_export_menu(frame: &mut Frame, size: Rect, app: &App) -> Rect {
+    let area = centered_fixed(size, 30, 4);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .title_top(Line::styled("Export", Style::new().fg(theme::ACCENT)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    for (i, label) in ["Markdown", "JSON"].into_iter().enumerate() {
+        let rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+        frame.render_widget(
+            menu_line(label, None, inner.width, i == app.export_row()),
+            rect,
+        );
+    }
+    area
+}
+
+fn menu_line(label: &str, value: Option<&str>, width: u16, selected: bool) -> Line<'static> {
+    let value_text = value.unwrap_or("");
+    let value_width = width_of(value_text);
+    let label = truncate(label, width as usize);
+    let label_width = width_of(&label);
+    let pad = (width as usize).saturating_sub(label_width + value_width);
+    let mut spans = vec![Span::styled(label, Style::new().fg(theme::TEXT))];
+    spans.push(Span::raw(" ".repeat(pad)));
+    if !value_text.is_empty() {
+        spans.push(Span::styled(
+            value_text.to_string(),
+            Style::new().fg(if selected { theme::TEXT } else { theme::MUTED }),
+        ));
+    }
+    Line::from(spans).style(if selected {
+        theme::selected_style()
+    } else {
+        Style::default()
+    })
+}
+
+fn render_toast(frame: &mut Frame, size: Rect, app: &App) {
+    let Some(text) = app.toast() else {
+        return;
+    };
+    let width = (width_of(text) as u16 + 2).min(size.width);
+    let area = Rect::new(
+        size.x + size.width.saturating_sub(width),
+        size.y + size.height.saturating_sub(4),
+        width,
+        3,
+    );
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::BORDER));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(text.to_string()).style(Style::new().fg(theme::TEXT)),
+        inner,
+    );
+}
