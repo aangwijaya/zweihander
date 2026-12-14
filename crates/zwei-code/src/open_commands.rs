@@ -33,6 +33,9 @@ pub const OPEN_COMMAND_RULE_IDS: [&str; 3] =
 const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 const VSCODE_TASKS: &str = ".vscode/tasks.json";
 
+/// The two files this check reads, at the repo root only.
+pub const OPEN_COMMAND_PATHS: [&str; 2] = [CLAUDE_SETTINGS, VSCODE_TASKS];
+
 struct Def {
     id: &'static str,
     severity: Severity,
@@ -152,15 +155,13 @@ fn check_claude(text: &str, lang: Lang) -> Vec<Finding> {
             for hook in hooks {
                 let action = match hook.get("type").and_then(Value::as_str) {
                     Some("command") => {
-                        let Some(cmd) = hook.get("command").and_then(Value::as_str) else {
+                        let Some(cmd) = command_value(hook) else {
                             continue;
                         };
-                        let mut line = cmd.to_string();
-                        for arg in string_list(hook.get("args")) {
-                            line.push(' ');
-                            line.push_str(arg);
-                        }
-                        Some(Action::Command(line))
+                        Some(Action::Command(join_command(
+                            cmd,
+                            &arg_values(hook.get("args")),
+                        )))
                     }
                     Some("http") => {
                         let Some(url) = hook.get("url").and_then(Value::as_str) else {
@@ -213,17 +214,23 @@ fn check_vscode(text: &str, lang: Lang) -> Vec<Finding> {
                 commands.push(cmd);
             }
         }
-        for cmd in commands {
-            if zwei_core::command::runs_downloader(&cmd) {
-                out.push(base(&OPEN_NETWORK, &key, lang, VSCODE_TASKS).fail());
-            }
-            if let Some(form) = zwei_core::command::download_and_run(&cmd) {
-                out.push(
-                    base(&OPEN_DOWNLOAD_RUN, &key, lang, VSCODE_TASKS)
-                        .evidence(form)
-                        .fail(),
-                );
-            }
+        // One Finding per Rule and per task: the base and an override share
+        // one key, so duplicates would collide on one Fingerprint.
+        if commands
+            .iter()
+            .any(|c| zwei_core::command::runs_downloader(c))
+        {
+            out.push(base(&OPEN_NETWORK, &key, lang, VSCODE_TASKS).fail());
+        }
+        if let Some(form) = commands
+            .iter()
+            .find_map(|c| zwei_core::command::download_and_run(c))
+        {
+            out.push(
+                base(&OPEN_DOWNLOAD_RUN, &key, lang, VSCODE_TASKS)
+                    .evidence(form)
+                    .fail(),
+            );
         }
     }
     out
@@ -250,11 +257,19 @@ fn classify(action: &Action, key: &str, lang: Lang, file: &str, out: &mut Vec<Fi
             }
         }
         Action::Http(url) => {
-            let mut b = base(&OPEN_NETWORK, key, lang, file);
-            if let Some(host) = url_host(url) {
-                b = b.evidence(&format!("host {host}"));
+            let Some(host) = url_host(url) else {
+                return;
+            };
+            // Loopback hosts never leave the machine: no network Finding, the
+            // same call `coding_agents.hooks.sends_to_network` makes.
+            if is_loopback_host(&host) {
+                return;
             }
-            out.push(b.fail());
+            out.push(
+                base(&OPEN_NETWORK, key, lang, file)
+                    .evidence(&format!("host {host}"))
+                    .fail(),
+            );
         }
     }
 }
@@ -273,6 +288,13 @@ fn parse(text: &str) -> Result<Value, &'static str> {
 /// fixed phrase, never file contents.
 fn skipped(file: &str, lang: Lang, reason: &str) -> Finding {
     base(&OPEN_COMMAND, file, lang, file).skipped(reason)
+}
+
+/// A `skipped` Finding for one of the two files that could not be read (not
+/// UTF-8, too large, or skipped by the walk). `reason` is a fixed phrase,
+/// never file contents.
+pub fn skipped_file(path: &str, reason: &str, lang: Lang) -> Finding {
+    skipped(path, lang, reason)
 }
 
 fn base(def: &Def, key: &str, lang: Lang, file: &str) -> FindingBuilder {
@@ -315,19 +337,56 @@ fn task_command(task: &Value, platform: Option<&str>) -> Option<String> {
         None => task,
         Some(p) => task.get(p)?,
     };
-    let command = obj.get("command").and_then(Value::as_str)?;
-    let mut line = command.to_string();
-    for arg in string_list(obj.get("args")) {
-        line.push(' ');
-        line.push_str(arg);
-    }
-    Some(line)
+    let command = command_value(obj)?;
+    Some(join_command(command, &arg_values(obj.get("args"))))
 }
 
-fn string_list(v: Option<&Value>) -> Vec<&str> {
+/// A command's `command` field: a string, or VS Code's object form
+/// `{ "value": …, "quoting": … }`.
+fn command_value(obj: &Value) -> Option<&str> {
+    value_str(obj.get("command")?)
+}
+
+/// The `value` of a string or of an object `{ "value": …, "quoting": … }`.
+fn value_str(v: &Value) -> Option<&str> {
+    match v {
+        Value::String(s) => Some(s),
+        Value::Object(o) => o.get("value").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// The args of a command: each element is a string or `{ "value": … }`.
+fn arg_values(v: Option<&Value>) -> Vec<&str> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .map(|a| a.iter().filter_map(value_str).collect())
         .unwrap_or_default()
+}
+
+/// `command` plus its args, joined so a shell reads each arg as one word. The
+/// quoting keeps a `-c` script (for example) intact, so the classifier sees
+/// the download it runs instead of the words split apart.
+fn join_command(command: &str, args: &[&str]) -> String {
+    let mut line = command.to_string();
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quote_arg(arg));
+    }
+    line
+}
+
+/// Double-quotes `arg` when the shell would otherwise split it or read it as
+/// an operator; otherwise returns it unchanged.
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| c.is_whitespace() || "'\"`$&|;()<>\\".contains(c))
+    {
+        format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
 }
 
 /// The host of a URL: scheme, userinfo, port, path and query are all dropped,
@@ -349,4 +408,19 @@ fn url_host(url: &str) -> Option<String> {
     }
     let host = hostport.split(':').next()?;
     (!host.is_empty()).then(|| host.to_string())
+}
+
+/// True when `host` is a loopback address: `localhost`, `127.0.0.0/8`, or
+/// `[::1]`. The same call `coding_agents.hooks.sends_to_network` makes.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host == "[::1]" || host == "::1" {
+        return true;
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts[0] == "127"
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
 }

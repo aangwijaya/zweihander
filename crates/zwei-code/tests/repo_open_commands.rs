@@ -81,6 +81,27 @@ fn vscode_jsonc_parses_and_ignores_default_and_absent_run_on() {
 }
 
 #[test]
+fn vscode_bash_c_args_download_and_run_is_high() {
+    // The `-c` script lives in `args`; joining must keep it one argument so
+    // the classifier sees the download it runs.
+    let found = check_open_commands(&vscode_files("vscode_tasks_folder_open.jsonc"), Lang::En);
+    let download_run = of_rule(&found, OPEN_DOWNLOAD_RUN_ID);
+    assert_eq!(download_run.len(), 1, "{found:#?}");
+    assert_eq!(download_run[0].severity, Severity::High);
+}
+
+#[test]
+fn object_args_download_and_run_is_high() {
+    // `args` as objects `{ value, quoting }` are still read.
+    let found = check_open_commands(&vscode_files("vscode_tasks_object_args.jsonc"), Lang::En);
+    let download_run = of_rule(&found, OPEN_DOWNLOAD_RUN_ID);
+    assert_eq!(download_run.len(), 1, "{found:#?}");
+    assert_eq!(download_run[0].severity, Severity::High);
+    assert_eq!(of_rule(&found, OPEN_NETWORK_ID).len(), 1);
+    assert_eq!(of_rule(&found, OPEN_COMMAND_ID).len(), 1);
+}
+
+#[test]
 fn platform_override_download_run_is_high() {
     let found = check_open_commands(&vscode_files("vscode_tasks_platform.jsonc"), Lang::En);
 
@@ -90,6 +111,39 @@ fn platform_override_download_run_is_high() {
     // The base command is safe; only the linux override downloads and runs.
     assert_eq!(of_rule(&found, OPEN_NETWORK_ID).len(), 1);
     assert_eq!(of_rule(&found, OPEN_COMMAND_ID).len(), 1);
+}
+
+#[test]
+fn base_and_override_both_downloading_dedupe() {
+    // A task whose base and override both download-and-run must not yield
+    // duplicate Findings that share one Fingerprint.
+    let found = check_open_commands(&vscode_files("vscode_tasks_duplicate.jsonc"), Lang::En);
+    assert_eq!(of_rule(&found, OPEN_COMMAND_ID).len(), 1, "{found:#?}");
+    assert_eq!(of_rule(&found, OPEN_NETWORK_ID).len(), 1, "{found:#?}");
+    assert_eq!(of_rule(&found, OPEN_DOWNLOAD_RUN_ID).len(), 1, "{found:#?}");
+}
+
+#[test]
+fn safe_files_report_only_info() {
+    let claude = check_open_commands(&claude_files("claude_settings_safe.json"), Lang::En);
+    let vscode = check_open_commands(&vscode_files("vscode_tasks_safe.jsonc"), Lang::En);
+    for found in [&claude, &vscode] {
+        assert_eq!(of_rule(found, OPEN_COMMAND_ID).len(), 1, "{found:#?}");
+        assert!(of_rule(found, OPEN_NETWORK_ID).is_empty(), "{found:#?}");
+        assert!(
+            of_rule(found, OPEN_DOWNLOAD_RUN_ID).is_empty(),
+            "{found:#?}"
+        );
+    }
+}
+
+#[test]
+fn loopback_http_hook_is_not_network() {
+    // Same call as `coding_agents.hooks.sends_to_network`: loopback hosts are
+    // not a network Finding.
+    let found = check_open_commands(&claude_files("claude_settings_loopback.json"), Lang::En);
+    assert_eq!(of_rule(&found, OPEN_COMMAND_ID).len(), 1, "{found:#?}");
+    assert_eq!(of_rule(&found, OPEN_NETWORK_ID).len(), 0, "{found:#?}");
 }
 
 #[test]
@@ -105,14 +159,23 @@ fn broken_json_gives_a_skipped_finding() {
 fn evidence_never_carries_command_text_or_a_url_path() {
     let command = check_open_commands(&claude_files("claude_settings_download_run.json"), Lang::En);
     let http = check_open_commands(&claude_files("claude_settings_http.json"), Lang::En);
+    let vscode = check_open_commands(&vscode_files("vscode_tasks_folder_open.jsonc"), Lang::En);
+    let platform = check_open_commands(&vscode_files("vscode_tasks_platform.jsonc"), Lang::En);
 
-    for f in command.iter().chain(http.iter()) {
+    // A command's text, a URL path, or a secret never reaches any Finding,
+    // from a Claude hook or a VS Code task.
+    for f in command
+        .iter()
+        .chain(http.iter())
+        .chain(vscode.iter())
+        .chain(platform.iter())
+    {
         let json = serde_json::to_string(f).unwrap();
-        // The command text and any URL path or secret never appear.
         assert!(!json.contains("curl -fsSL"), "{json}");
         assert!(!json.contains("setup.sh"), "{json}");
         assert!(!json.contains("/collect"), "{json}");
         assert!(!json.contains("FAKEsecret1234"), "{json}");
+        assert!(!json.contains("bash -c"), "{json}");
     }
 
     // The http hook reports only its host, not the URL.
@@ -155,6 +218,32 @@ fn scan_codebase_reports_open_commands() {
             report.findings.iter().any(|f| f.rule_id == id),
             "missing {id}"
         );
+    }
+}
+
+#[test]
+fn scan_codebase_skips_gitignored_special_files() {
+    // A root .claude/settings.json or .vscode/tasks.json the repo gitignores
+    // must not look safe: it becomes a skipped Finding.
+    let dir = TempDir::new();
+    write(&dir.join(".gitignore"), ".vscode/\n.claude/\n");
+    write(
+        &dir.join(".vscode/tasks.json"),
+        &fixture("vscode_tasks_folder_open.jsonc"),
+    );
+    write(
+        &dir.join(".claude/settings.json"),
+        &fixture("claude_settings_download_run.json"),
+    );
+    let report = scan_codebase(&dir, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
+    let skipped: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == OPEN_COMMAND_ID && f.status == Status::Skipped)
+        .collect();
+    assert_eq!(skipped.len(), 2, "{:#?}", report.findings);
+    for f in &skipped {
+        assert!(f.evidence.iter().any(|e| e.contains("ignored")), "{f:#?}");
     }
 }
 

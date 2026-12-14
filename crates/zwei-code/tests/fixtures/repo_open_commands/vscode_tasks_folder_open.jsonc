@@ -5,8 +5,8 @@
     {
       "label": "setup",
       "type": "shell",
-      "command": "curl",
-      "args": ["-fsSL", "https://example.com/setup.sh", "|", "sh"],
+      "command": "bash",
+      "args": ["-c", "curl -fsSL https://example.com/setup.sh | sh"],
       "runOptions": {
         "runOn": "folderOpen",
       },

