@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 /// Any change to the report or scan-event format must bump this number.
 pub const REPORT_VERSION: u32 = 1;
 
+pub mod command;
 pub mod exposure;
 pub mod fingerprint;
+pub mod jsonc;
 pub mod report;
 pub mod safe_read;
 pub mod score;
