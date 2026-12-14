@@ -253,3 +253,161 @@ fn macos_job_skips_pull_requests() {
         "pushes to dev and main must still run CI"
     );
 }
+
+// ---- M6.5: release.yml ----
+
+fn release() -> String {
+    fs::read_to_string(root().join(".github/workflows/release.yml")).expect("release.yml")
+}
+
+fn job(text: &str, name: &str) -> String {
+    jobs(text)
+        .into_iter()
+        .find(|(j, _)| j == name)
+        .unwrap_or_else(|| panic!("no `{name}` job"))
+        .1
+}
+
+const WRITE_PERMS: [&str; 4] = [
+    "contents: write",
+    "id-token: write",
+    "attestations: write",
+    "artifact-metadata: write",
+];
+
+#[test]
+fn release_triggers_only_on_version_tags() {
+    let text = release();
+    let on: Vec<&str> = text
+        .lines()
+        .map(code)
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.is_empty() || l.starts_with(' '))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(on, ["push:", "tags: ['v*']"], "release.yml triggers");
+    assert!(!text.contains("pull_request"), "no pull_request trigger");
+    assert!(!text.contains("branches"), "no branch trigger");
+}
+
+#[test]
+fn release_builds_both_musl_targets_locked() {
+    let text = release();
+    let build = job(&text, "build");
+    assert!(
+        build.contains("runs-on: ${{ matrix.runner }}"),
+        "matrix runner"
+    );
+    let lines: Vec<&str> = build.lines().map(|l| code(l).trim()).collect();
+    for (runner, target) in [
+        ("ubuntu-24.04", "x86_64-unknown-linux-musl"),
+        ("ubuntu-24.04-arm", "aarch64-unknown-linux-musl"),
+    ] {
+        let at = lines
+            .iter()
+            .position(|l| *l == format!("target: {target}"))
+            .unwrap_or_else(|| panic!("target {target} not in the matrix"));
+        assert_eq!(
+            lines[at - 1],
+            format!("- runner: {runner}"),
+            "{target} must run on {runner}"
+        );
+    }
+    let cmd = build
+        .lines()
+        .map(code)
+        .find(|l| l.contains("cargo build"))
+        .expect("cargo build step");
+    for want in ["--release", "--locked", "-p zwei-tui", "--target"] {
+        assert!(cmd.contains(want), "build command lacks {want}: {cmd}");
+    }
+}
+
+#[test]
+fn release_publishes_checksums_and_attests_archives() {
+    let text = release();
+    let rel = job(&text, "release");
+    assert!(rel.contains("needs: build"), "release needs build");
+    assert!(
+        rel.lines()
+            .any(|l| l.contains("sha256sum zwei-*.tar.gz") && l.contains("> SHA256SUMS")),
+        "SHA256SUMS must be produced from the archives"
+    );
+    let create = rel
+        .lines()
+        .map(code)
+        .find(|l| l.contains("gh release create"))
+        .expect("gh release create");
+    for want in [
+        "\"$GITHUB_REF_NAME\"",
+        "--verify-tag",
+        "--notes-file notes.md",
+        "zwei-*.tar.gz",
+        "SHA256SUMS",
+    ] {
+        assert!(create.contains(want), "release command lacks {want}");
+    }
+    let lines: Vec<&str> = rel.lines().map(code).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("uses: actions/attest@"))
+        .expect("actions/attest step");
+    assert!(
+        lines[at + 1..]
+            .iter()
+            .take_while(|l| !l.trim_start().starts_with("- "))
+            .any(|l| l.trim() == "subject-path: zwei-*.tar.gz"),
+        "attest must cover the archives"
+    );
+}
+
+#[test]
+fn release_write_permissions_only_in_release_job() {
+    let text = release();
+    let top: Vec<&str> = text
+        .lines()
+        .take_while(|l| !l.starts_with("jobs:"))
+        .skip_while(|l| !l.starts_with("permissions:"))
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(|l| l.trim())
+        .collect();
+    assert_eq!(top, ["contents: read"], "top-level permissions");
+    let js = jobs(&text);
+    let names: Vec<&str> = js.iter().map(|(j, _)| j.as_str()).collect();
+    assert_eq!(names, ["build", "release"]);
+    for (job, body) in &js {
+        for p in WRITE_PERMS {
+            assert_eq!(body.contains(p), job == "release", "`{p}` in job `{job}`");
+        }
+    }
+    assert!(
+        !text.contains("secrets."),
+        "no secrets other than the token"
+    );
+}
+
+#[test]
+fn release_checks_tag_against_version_before_building() {
+    let text = release();
+    let build = job(&text, "build");
+    let check = build
+        .find("workspace version")
+        .expect("tag/version check step");
+    let cargo = build.find("cargo build").expect("cargo build");
+    assert!(check < cargo, "the tag check must come before the build");
+    assert!(
+        build.contains("\"$TAG\" != \"v$version\""),
+        "the check compares the tag with v + version"
+    );
+    let cmp = build.find("\"$TAG\" != \"v$version\"").unwrap();
+    let then = build[cmp..].find("then").expect("then") + cmp;
+    let fi = build[then..].find("\n          fi").expect("fi") + then;
+    let body = &build[then..fi];
+    assert!(
+        body.contains("exit 1") && !body.contains("exit 0"),
+        "a mismatching tag must fail the step with a non-zero exit"
+    );
+}
