@@ -47,4 +47,4 @@ Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di m
 
 ## License
 
-MIT OR Apache-2.0.
+Copyright (c) 2026 Aang Wijaya Sakti. All rights reserved: the source is public to read, but no license to use, copy, modify, or distribute it is granted yet. See [`LICENSE`](LICENSE) and, for third-party credits, [`NOTICE`](NOTICE).

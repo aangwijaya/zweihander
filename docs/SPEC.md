@@ -15,7 +15,7 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 - **Nama produk:** Zweihander. Perintah CLI, nama crate, dan file config memakai `zwei` supaya pendek diketik.
 - **Logo:** pedang dua tangan (Zweihander). *Belum dibuat*; catatan arah: siluet pedang tegak dengan gagang panjang untuk dua tangan, tetap terbaca dalam satu warna dan ukuran ikon kecil (terminal, favicon, avatar GitHub).
 - **Cek sebelum rilis:** ketersediaan `zwei` dan `zweihander` di crates.io, organisasi GitHub, domain, dan merek dagang. Nama "Zweihänder" juga dipakai oleh sebuah game RPG meja, jadi pastikan tidak ada benturan di kelas merek perangkat lunak.
-- **Lisensi:** open source, ganda MIT/Apache-2.0. Distribusi lewat GitHub Releases dan `cargo install`.
+- **Lisensi:** belum ada lisensi open source; hak cipta dilindungi (all rights reserved, lihat `LICENSE`). Repo tetap public supaya kodenya bisa dibaca. Atribusi pihak ketiga ada di `NOTICE`. Distribusi lewat GitHub Releases dan `cargo install --path`.
 
 **Tujuan produk (seluruh roadmap; batas tiap rilis ada di bagian Rilis dan milestone)**
 
@@ -705,7 +705,7 @@ zweihander/
 ├─ AGENTS.md                   # aturan kerja untuk setiap Coding Agent
 ├─ CLAUDE.md                   # hanya `@AGENTS.md`, supaya Claude Code membaca aturan yang sama
 ├─ GLOSSARY.md                 # istilah
-├─ LICENSE-MIT, LICENSE-APACHE
+├─ LICENSE, NOTICE            # all rights reserved; atribusi pihak ketiga
 ├─ docs/
 │  ├─ SPEC.md                  # dokumen ini
 │  └─ adr/                     # keputusan arsitektur
@@ -870,7 +870,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 - [ ] Workflow CI di GitHub Actions: fmt, clippy, test, `cargo audit`, `cargo deny`, dan `zwei code . --fail-on high` terhadap repo ini sendiri.
 - [ ] Release berisi binary `zwei` untuk Linux musl x86\_64 dan aarch64 serta macOS x86\_64 dan aarch64; `cargo install` bekerja.
 - [ ] README (English, dengan bagian Bahasa Indonesia): screenshot/GIF TUI, cara instal, daftar Rule, batasan analisis statis, pernyataan tanpa telemetri dan tanpa LLM.
-- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, dan atribusi gitleaks dan ThreatDefence/agentic-attack-detections.
+- [ ] `LICENSE` (all rights reserved), dan `NOTICE` dengan atribusi gitleaks dan ThreatDefence/agentic-attack-detections.
 - [ ] `zwei code .` terhadap repo ini sendiri tidak menghasilkan Finding High atau Critical yang gagal; fixture dan test disupresi lewat `.zweiignore`, dan `.gitignore` repo ini lolos Rule AI leak.
 - [ ] Laporan SARIF dari CI ter-upload ke code scanning GitHub.
 - [ ] Dua Rule AI leak baru (file Coding Agent di folder web, repo menjalankan perintah saat dibuka) dan Rule Crypto post-quantum, masing-masing dengan fixture rentan dan aman. Test membuktikan `crypto_lifetime = "long"` menaikkan severity satu tingkat dan tercatat di `applied_context`.

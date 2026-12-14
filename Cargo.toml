@@ -11,7 +11,6 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-license = "MIT OR Apache-2.0"
 # Not published to crates.io: install with `cargo install --path crates/zwei-tui`. Lets
 # cargo-deny accept the path dependencies between the crates (allow-wildcard-paths).
 publish = false

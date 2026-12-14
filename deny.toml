@@ -8,6 +8,8 @@ allow = [
     "Unicode-DFS-2016",
     "Zlib",
 ]
+# The workspace crates carry no license (all rights reserved, see LICENSE) and are never published.
+private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"

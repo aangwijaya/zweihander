@@ -9,3 +9,4 @@ Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru
 - Aturan kerja Coding Agent di `AGENTS.md`
 - CI: fmt, clippy, dan test di setiap PR
 - Logo dan icon (`assets/brand/`), README yang mencakup semua audit v0.1
+- Lisensi: all rights reserved untuk sementara (`LICENSE`), atribusi pihak ketiga di `NOTICE`

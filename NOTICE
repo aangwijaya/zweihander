@@ -1,0 +1,13 @@
+Zweihander - third-party notices
+
+gitleaks
+  The secret Rules in crates/zwei-code/rules/secrets.toml whose `source`
+  begins with "gitleaks" are derived from gitleaks
+  (https://github.com/gitleaks/gitleaks), MIT License. The full notice and
+  license text are in crates/zwei-code/rules/NOTICE-gitleaks.
+
+ThreatDefence/agentic-attack-detections
+  The ideas behind two AI leak Rules (Coding Agent files inside a published
+  web folder, and a repo that runs commands when it is opened) come from
+  https://github.com/ThreatDefence/agentic-attack-detections. No code or rule
+  text was copied; each Rule names it in its `source` field.
