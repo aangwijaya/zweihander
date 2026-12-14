@@ -883,6 +883,66 @@ impl App {
         Action::None
     }
 
+    // -------------------------------------------------------------- mouse
+
+    /// Mouse wheel over `panel`, or over the open popup when `None`: moves
+    /// the selection of that panel, or scrolls the Detail.
+    pub fn wheel(&mut self, panel: Option<Panel>, delta: isize) {
+        match (self.mode, panel) {
+            (Mode::DetailPopup, None) => self.scroll(delta),
+            (Mode::Normal | Mode::Search, Some(Panel::View)) => {
+                self.move_view(|cur, _| cur.saturating_add_signed(delta));
+            }
+            (Mode::Normal | Mode::Search, Some(Panel::Findings)) => self.move_selected(delta),
+            (Mode::Normal | Mode::Search, Some(Panel::Detail)) => self.scroll(delta),
+            _ => {}
+        }
+    }
+
+    /// Click on row `row` of the View panel.
+    pub fn click_view(&mut self, row: usize) {
+        if !matches!(self.mode, Mode::Normal | Mode::Search) {
+            return;
+        }
+        self.panel = Panel::View;
+        if let Some(r) = self.view_rows().get(row) {
+            let kind = r.kind;
+            self.set_view(kind);
+        }
+    }
+
+    /// Click on row `row` of the Findings table; a click on the selected row
+    /// opens the detail popup.
+    pub fn click_finding(&mut self, row: usize) {
+        if !matches!(self.mode, Mode::Normal | Mode::Search) || row >= self.visible.len() {
+            return;
+        }
+        self.panel = Panel::Findings;
+        if self.selected == Some(row) {
+            self.mode = Mode::DetailPopup;
+        } else {
+            self.set_selected(row);
+        }
+    }
+
+    /// Click inside the Detail panel.
+    pub fn click_detail(&mut self) {
+        if matches!(self.mode, Mode::Normal | Mode::Search) {
+            self.panel = Panel::Detail;
+        }
+    }
+
+    /// Click outside an open popup or menu: close it. True if one was open.
+    pub fn close_popup(&mut self) -> bool {
+        match self.mode {
+            Mode::DetailPopup | Mode::FilterMenu | Mode::ExportMenu | Mode::Help => {
+                self.mode = Mode::Normal;
+                true
+            }
+            Mode::Normal | Mode::Search => false,
+        }
+    }
+
     // ---------------------------------------------------- text for ui.rs
 
     /// Keys for the bottom line: only those that apply now.

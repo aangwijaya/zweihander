@@ -1428,3 +1428,97 @@ fn a_finished_area_fills_its_share_of_the_progress() {
     assert_eq!(app.progress(), (18, 18));
     assert!(app.is_scanning(), "only finish() ends the scan");
 }
+
+// --------------------------------------------------------------- mouse
+
+#[test]
+fn wheel_moves_the_panel_under_the_cursor() {
+    let mut app = loaded(data(10));
+    app.wheel(Some(Panel::Findings), 1);
+    assert_eq!(app.selected(), Some(1));
+    app.wheel(Some(Panel::Findings), -1);
+    assert_eq!(app.selected(), Some(0));
+    app.wheel(Some(Panel::View), 1);
+    assert_eq!(app.view(), ViewKind::Outside);
+    app.wheel(Some(Panel::View), -1);
+    assert_eq!(app.view(), ViewKind::All);
+    app.wheel(Some(Panel::Detail), 1);
+    assert_eq!(app.detail_scroll(), 1);
+    assert_eq!(app.selected(), Some(0), "Detail wheel scrolls only");
+    app.wheel(Some(Panel::Detail), -1);
+    assert_eq!(app.detail_scroll(), 0);
+    // Over the open popup: scroll the Detail; panel wheels are ignored.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.mode(), Mode::DetailPopup);
+    app.wheel(None, 1);
+    assert_eq!(app.detail_scroll(), 1);
+    app.wheel(Some(Panel::Findings), 1);
+    assert_eq!(app.selected(), Some(0));
+    // No popup: a wheel outside every panel does nothing.
+    let mut app = loaded(data(10));
+    app.wheel(None, 1);
+    assert_eq!(app.selected(), Some(0));
+    assert_eq!(app.detail_scroll(), 0);
+}
+
+#[test]
+fn click_selects_and_click_on_selected_opens_popup() {
+    let mut app = loaded(data(10));
+    app.click_finding(2);
+    assert_eq!(app.selected(), Some(2));
+    assert_eq!(app.mode(), Mode::Normal);
+    app.click_finding(2);
+    assert_eq!(app.mode(), Mode::DetailPopup);
+    // Clicks behind the popup do nothing.
+    app.click_finding(4);
+    assert_eq!(app.selected(), Some(2));
+    // Out of range rows are ignored.
+    let mut app = loaded(data(3));
+    let n = app.visible_count();
+    app.click_finding(n + 5);
+    assert_eq!(app.selected(), Some(0));
+    assert_eq!(app.mode(), Mode::Normal);
+}
+
+#[test]
+fn click_view_and_detail_move_focus() {
+    let mut app = loaded(data(10));
+    app.click_view(1);
+    assert_eq!(app.panel(), Panel::View);
+    assert_eq!(app.view(), ViewKind::Outside);
+    app.click_view(99);
+    assert_eq!(app.view(), ViewKind::Outside, "out of range keeps the View");
+    app.click_detail();
+    assert_eq!(app.panel(), Panel::Detail);
+    app.click_finding(0);
+    assert_eq!(app.panel(), Panel::Findings);
+    ch(&mut app, '?');
+    app.click_view(0);
+    app.click_detail();
+    assert_eq!(
+        app.panel(),
+        Panel::Findings,
+        "clicks behind Help do nothing"
+    );
+    assert_eq!(app.view(), ViewKind::Outside);
+}
+
+#[test]
+fn click_outside_closes_every_popup() {
+    for key in ['?', 'e', 'f'] {
+        let mut app = loaded(data(5));
+        ch(&mut app, key);
+        assert_ne!(app.mode(), Mode::Normal);
+        assert!(app.close_popup(), "{key}");
+        assert_eq!(app.mode(), Mode::Normal, "{key}");
+        assert!(!app.close_popup(), "nothing left to close");
+    }
+    let mut app = loaded(data(5));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.close_popup());
+    assert_eq!(app.mode(), Mode::Normal);
+    ch(&mut app, '/');
+    assert_eq!(app.mode(), Mode::Search);
+    assert!(!app.close_popup());
+    assert_eq!(app.mode(), Mode::Search, "search is not a popup");
+}

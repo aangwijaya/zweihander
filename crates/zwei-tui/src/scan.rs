@@ -1,15 +1,19 @@
 //! Running scans and reading saved Reports.
 
 use std::os::unix::fs::MetadataExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use zwei_code::rules::{Rule, load_rules};
 use zwei_code::{ScanError, ScanOpts, scan_codebase};
 use zwei_coding_agent::{ScanOpts as AgentOpts, platform, scan_home};
 use zwei_core::safe_read::{ReadOpts, safe_read};
-use zwei_core::{Lang, REPORT_VERSION, Report};
+use zwei_core::summary::area_name;
+use zwei_core::{Area, Finding, Lang, REPORT_VERSION, Report, ScanEvent};
 
-use crate::context;
+use crate::app::App;
+use crate::context::{self, Context};
 use crate::{EXIT_ARG, EXIT_ERROR};
 
 /// Largest Report file `--report` and `--baseline` read.
@@ -47,6 +51,19 @@ pub fn scan_code(
     allow_root: bool,
     rules: Option<&Path>,
 ) -> Result<Report, Failure> {
+    let (context, opts) = prepare_code(path, lang, allow_root, rules)?;
+    let mut report = scan_codebase(path, &opts, &mut |_| {}).map_err(|e| scan_failure(&e))?;
+    context::apply(&mut report, context);
+    Ok(report)
+}
+
+/// Read `zwei.toml` and `--rules` for a Code scan of `path`.
+fn prepare_code(
+    path: &Path,
+    lang: Lang,
+    allow_root: bool,
+    rules: Option<&Path>,
+) -> Result<(Context, ScanOpts), Failure> {
     let context = context::load(path).map_err(|err| {
         let exit = match &err {
             context::ContextError::InvalidVisibility(_) => EXIT_ARG,
@@ -61,9 +78,7 @@ pub fn scan_code(
         extra_rules,
         ..ScanOpts::default()
     };
-    let mut report = scan_codebase(path, &opts, &mut |_| {}).map_err(|e| scan_failure(&e))?;
-    context::apply(&mut report, context);
-    Ok(report)
+    Ok((context, opts))
 }
 
 /// Reads `--rules FILE` and loads its Rules. No `--rules` means no extra Rules.
@@ -82,6 +97,16 @@ pub fn scan_coding_agents(
     lang: Lang,
     shell_history: bool,
     allow_root: bool,
+) -> Result<Report, Failure> {
+    scan_coding_agents_with(lang, shell_history, allow_root, &mut |_| {})
+}
+
+/// Like [`scan_coding_agents`], sending [`ScanEvent`]s to `emit`.
+fn scan_coding_agents_with(
+    lang: Lang,
+    shell_history: bool,
+    allow_root: bool,
+    emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, Failure> {
     let euid = std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -122,7 +147,7 @@ pub fn scan_coding_agents(
         lang,
         shell_history,
     };
-    Ok(scan_home(&home, meta.uid(), &opts, &mut |_| {}))
+    Ok(scan_home(&home, meta.uid(), &opts, emit))
 }
 
 /// Combine Reports: Targets and Findings are joined, the earliest start and
@@ -199,4 +224,214 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
         ));
     }
     serde_json::from_value(value).map_err(|_| bad("unexpected structure"))
+}
+
+// ------------------------------------------------------- threaded scans
+
+/// The body of a [`Job`]: sends events to `emit`, returns the Report.
+type JobFn = Box<dyn FnOnce(&mut dyn FnMut(ScanEvent)) -> Result<Report, String> + Send>;
+
+/// One scan to run on its own thread.
+pub struct Job {
+    area: Area,
+    context: Context,
+    run: JobFn,
+}
+
+impl Job {
+    /// A scan of `area`; `context` is applied to every Finding it sends and
+    /// to its Report.
+    pub fn new<F>(area: Area, context: Context, run: F) -> Job
+    where
+        F: FnOnce(&mut dyn FnMut(ScanEvent)) -> Result<Report, String> + Send + 'static,
+    {
+        Job {
+            area,
+            context,
+            run: Box::new(run),
+        }
+    }
+
+    /// Code scan of `path`. `zwei.toml` and `--rules` are read now, so their
+    /// errors come back here.
+    pub fn code(
+        path: &Path,
+        lang: Lang,
+        allow_root: bool,
+        rules: Option<&Path>,
+    ) -> Result<Job, Failure> {
+        let (context, opts) = prepare_code(path, lang, allow_root, rules)?;
+        let path = path.to_path_buf();
+        Ok(Job::new(Area::Code, context, move |emit| {
+            scan_codebase(&path, &opts, emit).map_err(|e| e.to_string())
+        }))
+    }
+
+    /// Coding Agents scan of `$HOME`.
+    pub fn coding_agents(lang: Lang, shell_history: bool, allow_root: bool) -> Job {
+        Job::new(Area::CodingAgents, Context::None, move |emit| {
+            scan_coding_agents_with(lang, shell_history, allow_root, emit).map_err(|f| f.message)
+        })
+    }
+}
+
+/// What a scan thread sends back, tagged with its generation.
+enum Msg {
+    Event(u64, Box<ScanEvent>),
+    Done(u64, Area, Result<Report, String>),
+}
+
+/// Prefix of scan thread names. The TUI panic hook leaves the terminal alone
+/// for panics on these threads: they become a toast.
+pub const THREAD_PREFIX: &str = "zwei-scan";
+
+/// Runs [`Job`]s on threads and feeds their events into an [`App`].
+///
+/// Every [`Scans::start`] begins a new generation; messages from older
+/// generations are dropped. When every Job of the generation has ended, the
+/// successful Reports are merged and passed to [`App::finish`]; a failed or
+/// panicking Job becomes a toast.
+pub struct Scans {
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    generation: u64,
+    pending: usize,
+    reports: Vec<Report>,
+}
+
+impl Default for Scans {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scans {
+    pub fn new() -> Scans {
+        let (tx, rx) = mpsc::channel();
+        Scans {
+            tx,
+            rx,
+            generation: 0,
+            pending: 0,
+            reports: Vec::new(),
+        }
+    }
+
+    /// Start `jobs` as a new generation and return its number. Whatever an
+    /// older generation still sends is ignored.
+    pub fn start(&mut self, jobs: Vec<Job>) -> u64 {
+        self.generation += 1;
+        self.pending = jobs.len();
+        self.reports.clear();
+        let generation = self.generation;
+        for Job { area, context, run } in jobs {
+            let tx = self.tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("{THREAD_PREFIX}-{}", area_name(area)))
+                .spawn(move || {
+                    let events = tx.clone();
+                    let mut emit = move |mut event: ScanEvent| {
+                        if let ScanEvent::Finding { finding } = &mut event {
+                            apply_to_finding(finding, context);
+                        }
+                        let _ = events.send(Msg::Event(generation, Box::new(event)));
+                    };
+                    let result = match catch_unwind(AssertUnwindSafe(|| run(&mut emit))) {
+                        Ok(Ok(mut report)) => {
+                            context::apply(&mut report, context);
+                            Ok(report)
+                        }
+                        Ok(Err(message)) => Err(message),
+                        Err(payload) => Err(format!("crashed: {}", panic_text(&*payload))),
+                    };
+                    let _ = tx.send(Msg::Done(generation, area, result));
+                });
+            if let Err(e) = spawned {
+                let _ = self.tx.send(Msg::Done(
+                    generation,
+                    area,
+                    Err(format!("cannot start thread: {e}")),
+                ));
+            }
+        }
+        generation
+    }
+
+    /// The current generation (0 before the first [`Scans::start`]).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// True while a Job of the current generation has not ended.
+    pub fn is_running(&self) -> bool {
+        self.pending > 0
+    }
+
+    /// Hand every queued message to `app` without blocking. Events go in
+    /// batches (one sort per batch). Returns true if anything of the current
+    /// generation arrived.
+    pub fn poll(&mut self, app: &mut App) -> bool {
+        let mut changed = false;
+        let mut batch = Vec::new();
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Event(g, event) if g == self.generation => batch.push(*event),
+                Msg::Done(g, area, result) if g == self.generation => {
+                    if !batch.is_empty() {
+                        app.on_events(std::mem::take(&mut batch));
+                    }
+                    self.done(app, area, result);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if !batch.is_empty() {
+            app.on_events(batch);
+            changed = true;
+        }
+        changed
+    }
+
+    fn done(&mut self, app: &mut App, area: Area, result: Result<Report, String>) {
+        self.pending = self.pending.saturating_sub(1);
+        app.area_done(area);
+        match result {
+            Ok(report) => self.reports.push(report),
+            Err(message) => {
+                let message = format!("{} scan failed: {message}", area_name(area));
+                if self.pending == 0 && self.reports.is_empty() {
+                    app.fail(message);
+                } else {
+                    app.notify(&message);
+                }
+            }
+        }
+        if self.pending == 0 && !self.reports.is_empty() {
+            app.finish(merge(std::mem::take(&mut self.reports)));
+        }
+    }
+}
+
+/// [`context::apply`] for one Finding, as it arrives during a scan.
+fn apply_to_finding(finding: &mut Finding, context: Context) {
+    if context == Context::None {
+        return;
+    }
+    let mut one = merge(Vec::new());
+    one.findings.push(finding.clone());
+    context::apply(&mut one, context);
+    if let Some(changed) = one.findings.pop() {
+        *finding = changed;
+    }
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic".to_string()
+    }
 }

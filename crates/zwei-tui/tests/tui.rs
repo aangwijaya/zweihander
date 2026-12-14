@@ -1,0 +1,687 @@
+//! Acceptance tests for M5.6: running the TUI. Export, editor command,
+//! threaded scans with generations, text fallback, and a real pty run.
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use zwei_core::report::markdown::to_markdown;
+use zwei_core::{
+    Area, Category, Confidence, Exposure, Finding, Lang, Location, Report, ScanEvent, Severity,
+    Status, Target,
+};
+use zwei_tui::app::{App, ExportFormat};
+use zwei_tui::context::{Context, REPO_IS_PUBLIC};
+use zwei_tui::scan::{Job, Scans};
+use zwei_tui::tui::{EditorCommand, editor_command, export, export_path, safe_name};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("zwei-tui-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Dir(std::fs::canonicalize(root).unwrap())
+    }
+
+    fn write(&self, rel: &str, contents: &str) -> PathBuf {
+        let full = self.0.join(rel);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, contents).unwrap();
+        full
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn finding(i: usize, area: Area) -> Finding {
+    Finding {
+        rule_id: format!("rule.r{i}"),
+        fingerprint: format!("fp{i}"),
+        area,
+        category: if area == Area::Code {
+            Category::Secrets
+        } else {
+            Category::Mcp
+        },
+        severity: Severity::High,
+        status: Status::Fail,
+        confidence: Confidence::Medium,
+        exposure: Exposure::Internet,
+        assumptions: vec![REPO_IS_PUBLIC.to_string()],
+        title: format!("Title {i}"),
+        description: "desc".into(),
+        evidence: vec!["ghp_EXAMPLE****".into()],
+        remediation: "fix it".into(),
+        location: Some(Location {
+            file: format!("src/f{i}.ts"),
+            line: 3,
+            column: 1,
+            snippet: vec!["x".into()],
+        }),
+        http: None,
+        cwe: vec!["CWE-798".into()],
+        owasp: vec![],
+        cvss: None,
+        needs_root: false,
+    }
+}
+
+fn report(findings: Vec<Finding>, target: Target) -> Report {
+    Report {
+        version: zwei_core::REPORT_VERSION,
+        zwei_version: "0".into(),
+        targets: vec![target],
+        started_at: 1,
+        finished_at: 2,
+        findings,
+        attack_paths: vec![],
+        applied_context: vec![],
+        suppressed: vec![],
+    }
+}
+
+fn code_target() -> Target {
+    Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 1,
+    }
+}
+
+fn agents_target() -> Target {
+    Target::CodingAgents {
+        users: vec!["u".into()],
+        platform: "linux".into(),
+    }
+}
+
+fn started(target: Target) -> ScanEvent {
+    ScanEvent::Started {
+        target,
+        total_rules: 1,
+        started_at: 1,
+        zwei_version: "0".into(),
+    }
+}
+
+// ------------------------------------------------------------------ export
+
+#[test]
+fn export_json_equals_report_and_markdown_equals_to_markdown() {
+    let dir = Dir::new("export");
+    let r = report(vec![finding(1, Area::Code)], code_target());
+
+    let json = export(
+        &dir.0,
+        "toko",
+        1_764_655_260,
+        &r,
+        ExportFormat::Json,
+        Lang::En,
+    )
+    .unwrap();
+    assert_eq!(json, dir.0.join("zwei-toko-1764655260.json"));
+    let back: Report = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(back, r);
+    let mode = std::fs::metadata(&json).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let md = export(
+        &dir.0,
+        "toko",
+        1_764_655_260,
+        &r,
+        ExportFormat::Markdown,
+        Lang::Id,
+    )
+    .unwrap();
+    assert_eq!(md, dir.0.join("zwei-toko-1764655260.md"));
+    assert_eq!(
+        std::fs::read_to_string(&md).unwrap(),
+        to_markdown(&r, Lang::Id)
+    );
+    let mode = std::fs::metadata(&md).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn export_path_is_in_dir() {
+    let p = export_path(Path::new("/w"), "toko", 7, ExportFormat::Markdown);
+    assert_eq!(p, PathBuf::from("/w/zwei-toko-7.md"));
+    let p = export_path(Path::new("/w"), "toko", 7, ExportFormat::Json);
+    assert_eq!(p, PathBuf::from("/w/zwei-toko-7.json"));
+}
+
+#[test]
+fn export_never_overwrites_files_or_symlinks() {
+    let dir = Dir::new("export-exist");
+    let r = report(vec![], code_target());
+    let first = dir.write("zwei-a-5.json", "KEEP");
+    let victim = dir.write("victim.txt", "VICTIM");
+    symlink(&victim, dir.0.join("zwei-a-5-2.json")).unwrap();
+    symlink(dir.0.join("missing"), dir.0.join("zwei-a-5-3.json")).unwrap();
+
+    let got = export(&dir.0, "a", 5, &r, ExportFormat::Json, Lang::En).unwrap();
+    assert_eq!(got, dir.0.join("zwei-a-5-4.json"));
+    assert_eq!(std::fs::read_to_string(first).unwrap(), "KEEP");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "VICTIM");
+    assert!(!dir.0.join("missing").exists());
+
+    for n in 5..=9 {
+        dir.write(&format!("zwei-a-5-{n}.json"), "KEEP");
+    }
+    let err = export(&dir.0, "a", 5, &r, ExportFormat::Json, Lang::En);
+    assert!(err.is_err(), "all names taken must be an error");
+    for n in 4..=9 {
+        let text = std::fs::read_to_string(dir.0.join(format!("zwei-a-5-{n}.json"))).unwrap();
+        assert!(n == 4 || text == "KEEP");
+    }
+}
+
+#[test]
+fn odd_folder_names_become_safe() {
+    for raw in [
+        "../x", "my repo", "toko🦀", "-rf", "", ".hidden", "🦀", "a/b\nc",
+    ] {
+        let name = safe_name(raw);
+        assert!(!name.is_empty(), "{raw:?}");
+        assert!(name.chars().count() <= 40, "{raw:?}");
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+            "{raw:?} -> {name:?}"
+        );
+        assert!(!name.starts_with('.') && !name.starts_with('-'), "{name:?}");
+    }
+    assert_eq!(safe_name("../x"), "x");
+    assert_eq!(safe_name("my repo"), "my-repo");
+    assert_eq!(safe_name("-rf"), "rf");
+    assert_eq!(safe_name(&"a".repeat(100)).len(), 40);
+
+    // The odd name is used as is in the exported file name.
+    let dir = Dir::new("export-odd");
+    let r = report(vec![], code_target());
+    let p = export(&dir.0, "../x", 1, &r, ExportFormat::Json, Lang::En).unwrap();
+    assert_eq!(p.parent().unwrap(), dir.0);
+    assert_eq!(p.file_name().unwrap(), "zwei-x-1.json");
+}
+
+#[test]
+fn export_to_unwritable_dir_is_an_error() {
+    let dir = Dir::new("export-ro");
+    let r = report(vec![], code_target());
+    let missing = dir.0.join("does-not-exist");
+    assert!(export(&missing, "a", 1, &r, ExportFormat::Json, Lang::En).is_err());
+
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // root can write anyway; then only the missing-dir case above applies.
+    let probe = std::fs::File::create(dir.0.join("probe"));
+    if probe.is_err() {
+        assert!(export(&dir.0, "a", 1, &r, ExportFormat::Markdown, Lang::En).is_err());
+    }
+}
+
+// ------------------------------------------------------------------ editor
+
+fn editor_repo() -> (Dir, Dir) {
+    let home = Dir::new("home");
+    let root = Dir::new("repo");
+    root.write("src/app.ts", "let x = 1;\n");
+    (home, root)
+}
+
+fn os(args: &[String]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn editor_table() {
+    let (home, root) = editor_repo();
+    let file = root.0.join("src/app.ts");
+    let f = file.display().to_string();
+    for (ed, args) in [
+        ("code", vec!["-g".to_string(), format!("{f}:12")]),
+        ("code-insiders", vec!["-g".into(), format!("{f}:12")]),
+        ("codium", vec!["-g".into(), format!("{f}:12")]),
+        ("cursor", vec!["-g".into(), format!("{f}:12")]),
+        ("hx", vec![format!("{f}:12")]),
+        ("vim", vec!["+12".into(), f.clone()]),
+        ("nano", vec!["+12".into(), f.clone()]),
+    ] {
+        let cmd = editor_command(None, Some(ed), &home.0, &root.0, "src/app.ts", 12).unwrap();
+        assert_eq!(
+            cmd,
+            EditorCommand {
+                program: ed.into(),
+                args: os(&args),
+                cwd: home.0.clone(),
+            },
+            "{ed}"
+        );
+    }
+}
+
+#[test]
+fn visual_wins_and_editor_args_are_kept() {
+    let (home, root) = editor_repo();
+    let f = root.0.join("src/app.ts").display().to_string();
+    let cmd = editor_command(
+        Some("code -w"),
+        Some("vim"),
+        &home.0,
+        &root.0,
+        "src/app.ts",
+        2,
+    )
+    .unwrap();
+    assert_eq!(cmd.program, "code");
+    assert_eq!(cmd.args, os(&["-w".into(), "-g".into(), format!("{f}:2")]));
+
+    let cmd = editor_command(Some("  "), Some("vim"), &home.0, &root.0, "src/app.ts", 2).unwrap();
+    assert_eq!(cmd.program, "vim");
+
+    let err = editor_command(None, None, &home.0, &root.0, "src/app.ts", 2);
+    assert!(err.is_err());
+    let err = editor_command(Some(""), Some(""), &home.0, &root.0, "src/app.ts", 2);
+    assert!(err.is_err());
+}
+
+#[test]
+fn no_shell_args_are_literal() {
+    let (home, root) = editor_repo();
+    let f = root.0.join("src/app.ts").display().to_string();
+    let cmd = editor_command(
+        None,
+        Some("vim; rm -rf x"),
+        &home.0,
+        &root.0,
+        "src/app.ts",
+        4,
+    )
+    .unwrap();
+    assert_eq!(cmd.program, "vim;");
+    assert_eq!(
+        cmd.args,
+        os(&["rm".into(), "-rf".into(), "x".into(), "+4".into(), f])
+    );
+    assert_eq!(cmd.cwd, home.0);
+}
+
+#[test]
+fn refuses_outside_symlink_fifo_missing() {
+    let (home, root) = editor_repo();
+    let outside = Dir::new("outside");
+    outside.write("secret.txt", "x");
+    symlink(outside.0.join("secret.txt"), root.0.join("link.txt")).unwrap();
+    symlink(&outside.0, root.0.join("linkdir")).unwrap();
+    symlink(root.0.join("src"), root.0.join("insidelink")).unwrap();
+    std::fs::create_dir_all(root.0.join("dir")).unwrap();
+    let fifo = Command::new("/usr/bin/mkfifo")
+        .arg(root.0.join("pipe"))
+        .status();
+    let have_fifo = fifo.map(|s| s.success()).unwrap_or(false);
+
+    let outside_abs = outside.0.join("secret.txt").display().to_string();
+    let mut bad = vec![
+        "../outside/secret.txt",
+        outside_abs.as_str(),
+        "link.txt",
+        "linkdir/secret.txt",
+        "insidelink/app.ts",
+        "dir",
+        "missing.ts",
+        "src/../../x",
+    ];
+    if have_fifo {
+        bad.push("pipe");
+    }
+    for file in bad {
+        let r = editor_command(None, Some("vim"), &home.0, &root.0, file, 1);
+        assert!(r.is_err(), "{file} must be refused, got {r:?}");
+    }
+}
+
+#[test]
+fn odd_file_names_are_safe_absolute_paths() {
+    let (home, root) = editor_repo();
+    for name in ["-rf", "+1", "with space.ts", "new\nline.ts"] {
+        root.write(name, "x");
+        let cmd = editor_command(None, Some("vim"), &home.0, &root.0, name, 9).unwrap();
+        let path = root.0.join(name);
+        assert_eq!(cmd.args, vec![OsString::from("+9"), path.clone().into()]);
+        assert!(path.is_absolute());
+        let cmd = editor_command(None, Some("code"), &home.0, &root.0, name, 9).unwrap();
+        let mut joined = path.into_os_string();
+        joined.push(":9");
+        assert_eq!(cmd.args, vec![OsString::from("-g"), joined]);
+        assert!(cmd.args[1].to_string_lossy().starts_with('/'));
+    }
+}
+
+// ------------------------------------------------------------------- scans
+
+fn wait(scans: &mut Scans, app: &mut App) {
+    let start = Instant::now();
+    while scans.is_running() {
+        scans.poll(app);
+        assert!(start.elapsed() < Duration::from_secs(10), "scan hung");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    scans.poll(app);
+}
+
+fn job(area: Area, ids: Vec<usize>) -> Job {
+    let target = if area == Area::Code {
+        code_target()
+    } else {
+        agents_target()
+    };
+    Job::new(area, Context::None, move |emit| {
+        emit(started(target.clone()));
+        let fs: Vec<Finding> = ids.iter().map(|&i| finding(i, area)).collect();
+        for f in &fs {
+            emit(ScanEvent::Finding { finding: f.clone() });
+        }
+        Ok(report(fs, target))
+    })
+}
+
+#[test]
+fn two_scans_finish_and_merge() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    app.start_scan();
+    scans.start(vec![
+        job(Area::Code, vec![1, 2]),
+        job(Area::CodingAgents, vec![3]),
+    ]);
+    wait(&mut scans, &mut app);
+    assert!(!app.is_scanning());
+    let r = app.report().expect("merged report");
+    assert_eq!(r.findings.len(), 3);
+    assert_eq!(r.targets.len(), 2);
+    assert_eq!(app.findings().len(), 3);
+}
+
+#[test]
+fn one_scan_fails_the_other_finishes() {
+    for panic in [false, true] {
+        let mut app = App::new();
+        let mut scans = Scans::new();
+        app.start_scan();
+        let bad = Job::new(Area::Code, Context::None, move |_emit| {
+            if panic {
+                panic!("boom in scan");
+            }
+            Err("walk failed".to_string())
+        });
+        scans.start(vec![bad, job(Area::CodingAgents, vec![3, 4])]);
+        wait(&mut scans, &mut app);
+        let r = app.report().expect("the good scan still finishes");
+        assert_eq!(r.findings.len(), 2);
+        let toast = app.toast().expect("failure is a toast");
+        assert!(
+            toast.contains(if panic { "boom" } else { "walk failed" }),
+            "{toast}"
+        );
+    }
+}
+
+#[test]
+fn all_scans_fail_is_a_toast_not_a_report() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    app.start_scan();
+    scans.start(vec![Job::new(Area::Code, Context::None, |_| {
+        Err("nope".into())
+    })]);
+    wait(&mut scans, &mut app);
+    assert!(app.report().is_none());
+    assert!(!app.is_scanning());
+    assert!(app.toast().unwrap().contains("nope"));
+}
+
+#[test]
+fn rescan_drops_old_events() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let slow = Job::new(Area::Code, Context::None, move |emit| {
+        emit(started(code_target()));
+        ready_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        let fs: Vec<Finding> = (100..110).map(|i| finding(i, Area::Code)).collect();
+        for f in &fs {
+            emit(ScanEvent::Finding { finding: f.clone() });
+        }
+        Ok(report(fs, code_target()))
+    });
+    app.start_scan();
+    let g1 = scans.start(vec![slow]);
+    ready_rx.recv().unwrap();
+    scans.poll(&mut app);
+
+    app.start_scan();
+    let g2 = scans.start(vec![job(Area::Code, vec![1])]);
+    assert!(g2 > g1);
+    go_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    // Give the old thread time to send everything, then drain again.
+    std::thread::sleep(Duration::from_millis(100));
+    scans.poll(&mut app);
+
+    assert_eq!(app.findings().len(), 1);
+    assert_eq!(app.report().unwrap().findings.len(), 1);
+    assert_eq!(app.findings()[0].rule_id, "rule.r1");
+}
+
+/// The old generation sends its events while the new one is still running,
+/// so `App::finish` cannot hide them: only the generation guard can.
+#[test]
+fn stale_events_are_dropped_while_the_new_scan_runs() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (old_sent_tx, old_sent_rx) = mpsc::channel::<()>();
+    let old = Job::new(Area::Code, Context::None, move |emit| {
+        go_rx.recv().unwrap();
+        for i in 100..110 {
+            emit(ScanEvent::Finding {
+                finding: finding(i, Area::Code),
+            });
+        }
+        old_sent_tx.send(()).unwrap();
+        Ok(report(vec![], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![old]);
+
+    let (new_sent_tx, new_sent_rx) = mpsc::channel::<()>();
+    let (end_tx, end_rx) = mpsc::channel::<()>();
+    let new = Job::new(Area::Code, Context::None, move |emit| {
+        emit(started(code_target()));
+        emit(ScanEvent::Finding {
+            finding: finding(1, Area::Code),
+        });
+        new_sent_tx.send(()).unwrap();
+        end_rx.recv().unwrap();
+        Ok(report(vec![finding(1, Area::Code)], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![new]);
+    go_tx.send(()).unwrap();
+    old_sent_rx.recv().unwrap();
+    new_sent_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    scans.poll(&mut app);
+    assert!(scans.is_running());
+    assert!(app.is_scanning());
+    let ids: Vec<&str> = app.findings().iter().map(|f| f.rule_id.as_str()).collect();
+    assert_eq!(ids, ["rule.r1"], "old generation events leaked");
+
+    end_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    assert_eq!(app.findings().len(), 1);
+}
+
+#[test]
+fn context_changes_exposure_of_live_findings_and_report() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = mpsc::channel::<()>();
+    let j = Job::new(Area::Code, Context::Private, move |emit| {
+        emit(started(code_target()));
+        emit(ScanEvent::Finding {
+            finding: finding(1, Area::Code),
+        });
+        seen_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        Ok(report(vec![finding(1, Area::Code)], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![j]);
+    seen_rx.recv().unwrap();
+    let start = Instant::now();
+    while app.findings().is_empty() {
+        scans.poll(&mut app);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.is_scanning());
+    let live = &app.findings()[0];
+    assert_eq!(live.exposure, Exposure::Repo);
+    assert!(live.assumptions.is_empty());
+    assert_eq!(live.confidence, Confidence::High);
+
+    go_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    let r = app.report().unwrap();
+    assert_eq!(r.findings[0].exposure, Exposure::Repo);
+    assert_eq!(
+        r.applied_context,
+        vec![zwei_tui::context::APPLIED_PRIVATE.to_string()]
+    );
+}
+
+// --------------------------------------------------------- text and pty
+
+fn fake_repo() -> (Dir, Dir) {
+    let home = Dir::new("pty-home");
+    let repo = Dir::new("pty-repo");
+    std::fs::create_dir_all(repo.0.join(".git")).unwrap();
+    repo.write("app.js", "console.log(1);\n");
+    (home, repo)
+}
+
+#[test]
+fn piped_stdout_is_text_without_escape_codes() {
+    let (home, repo) = fake_repo();
+    let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+        .arg("--allow-root")
+        .current_dir(&repo.0)
+        .env("HOME", &home.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!out.stdout.is_empty());
+    assert!(
+        !out.stdout.contains(&0x1b),
+        "escape codes in piped output: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+const ALT_ON: &str = "\x1b[?1049h";
+const ALT_OFF: &str = "\x1b[?1049l";
+const MOUSE_ON: &str = "\x1b[?1000h";
+const MOUSE_OFF: &str = "\x1b[?1000l";
+
+fn run_in_pty(extra: &str) -> Option<(Option<i32>, String)> {
+    let script = Path::new("/usr/bin/script");
+    if !script.exists() {
+        eprintln!("skipped: /usr/bin/script (util-linux) not found");
+        return None;
+    }
+    let (home, repo) = fake_repo();
+    let cmd = format!(
+        "stty rows 30 cols 100; exec '{}' --allow-root{extra}",
+        env!("CARGO_BIN_EXE_zwei")
+    );
+    let mut child = Command::new(script)
+        .args(["-q", "-e", "-c", &cmd, "/dev/null"])
+        .current_dir(&repo.0)
+        .env("HOME", &home.0)
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    stdin.write_all(b"q").unwrap();
+    stdin.flush().unwrap();
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("zwei in pty did not exit after q");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    Some((
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    ))
+}
+
+#[test]
+fn real_tui_in_pty_enters_and_leaves() {
+    let Some((code, out)) = run_in_pty("") else {
+        return;
+    };
+    assert_eq!(code, Some(0), "{out:?}");
+    let on = out.find(ALT_ON).expect("enters alternate screen");
+    let off = out.rfind(ALT_OFF).expect("leaves alternate screen");
+    assert!(on < off);
+    let m_on = out.find(MOUSE_ON).expect("mouse capture on");
+    let m_off = out.rfind(MOUSE_OFF).expect("mouse capture off");
+    assert!(m_on < m_off);
+}
+
+#[test]
+fn real_tui_in_pty_no_mouse() {
+    let Some((code, out)) = run_in_pty(" --no-mouse") else {
+        return;
+    };
+    assert_eq!(code, Some(0), "{out:?}");
+    assert!(out.contains(ALT_ON) && out.contains(ALT_OFF));
+    assert!(!out.contains(MOUSE_ON), "mouse capture turned on");
+}
