@@ -411,3 +411,59 @@ fn release_checks_tag_against_version_before_building() {
         "a mismatching tag must fail the step with a non-zero exit"
     );
 }
+
+/// The files the Archive step copies next to the binary, joining `\` continuation lines.
+fn archived_files(build: &str) -> Vec<String> {
+    let mut cmd = String::new();
+    let mut lines = build
+        .lines()
+        .map(code)
+        .skip_while(|l| !l.trim_start().starts_with("cp \"target/"));
+    for l in lines.by_ref() {
+        let l = l.trim();
+        cmd.push(' ');
+        cmd.push_str(l.trim_end_matches('\\'));
+        if !l.ends_with('\\') {
+            break;
+        }
+    }
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    assert!(
+        words.len() > 3,
+        "no `cp \"target/...\"` in the Archive step"
+    );
+    assert_eq!(words[0], "cp");
+    assert_eq!(
+        words[words.len() - 1],
+        "\"$dir/\"",
+        "cp must copy into the archive folder"
+    );
+    words[2..words.len() - 1]
+        .iter()
+        .map(|w| w.to_string())
+        .collect()
+}
+
+#[test]
+fn release_archive_ships_existing_license_and_notices() {
+    let build = job(&release(), "build");
+    let files = archived_files(&build);
+    for f in &files {
+        assert!(
+            root().join(f).is_file(),
+            "the Archive step copies `{f}`, which is not in the repo"
+        );
+    }
+    for want in [
+        "LICENSE",
+        "NOTICE",
+        "crates/zwei-code/rules/NOTICE-gitleaks",
+        "README.md",
+        "CHANGELOG.md",
+    ] {
+        assert!(
+            files.iter().any(|f| f == want),
+            "the archive must ship {want}"
+        );
+    }
+}
