@@ -18,7 +18,7 @@ const CONFIG: &str = "ai_leak.agent_config_in_web_root";
 const ASSUMPTION: &str = "folder is served by the web server";
 const REPO_IS_PUBLIC: &str = "repo is public";
 
-const FULL_TOKEN: &str = "ghp_FAKEabcdefghijklmnopqrstuvwxyz0123";
+const TOKEN_SUFFIX: &str = "abcdefghijklmnopqrstuvwxyz0123";
 
 fn fixture(rule: &str, name: &str) -> String {
     let dir = rule.strip_prefix("ai_leak.").unwrap_or(rule);
@@ -208,11 +208,14 @@ fn token_file_is_one_critical_finding_and_masked_everywhere() {
     assert!(of_rule(&found, CREDS).is_empty(), "{found:#?}");
 
     let evidence = hits[0].evidence.join("\n");
-    assert!(!evidence.contains(FULL_TOKEN), "evidence leaks: {evidence}");
+    assert!(
+        !evidence.contains(TOKEN_SUFFIX),
+        "evidence leaks: {evidence}"
+    );
     let json = serde_json::to_string(&found).unwrap();
-    assert!(!json.contains(FULL_TOKEN), "json leaks: {json}");
+    assert!(!json.contains(TOKEN_SUFFIX), "json leaks: {json}");
     let md = to_markdown(&report_of(found), Lang::En);
-    assert!(!md.contains(FULL_TOKEN), "markdown leaks: {md}");
+    assert!(!md.contains(TOKEN_SUFFIX), "markdown leaks: {md}");
 }
 
 /// A `${VAR}` value or a URL is not a token, so only the High config Rule
