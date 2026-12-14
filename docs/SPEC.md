@@ -848,15 +848,15 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **M5 — TUI dan CLI**
 
-- [ ] `zwei` tanpa argumen menjalankan Code (folder saat ini) dan Coding Agents, lalu menampilkan progress live dan tabel yang terisi selama scan; di folder yang bukan repo hanya Coding Agents yang diperiksa.
-- [ ] Layout sesuai bagian Desain TUI; semua keybinding bekerja; resize terminal tidak merusak layout (minimal 100×30).
-- [ ] Cari, menu filter (severity, confidence, passed), dan pilihan View bisa dikombinasikan; pilihan baris tetap valid (di-clamp) setelah filter berubah.
-- [ ] `--format text|json|md|sarif`, `-o`, `--fail-on`, `--baseline`, `--lang`, dan exit code sesuai bagian CLI.
-- [ ] SARIF lolos validasi, bisa di-upload ke GitHub Code Scanning, dan berisi `partialFingerprints`.
-- [ ] `--baseline` hanya melaporkan Fingerprint baru; `--fail-on` hanya berlaku untuk Finding baru.
-- [ ] Markdown punya ringkasan eksekutif: matriks Exposure × Severity, 5 Outside Finding teratas, Hardening Score per Area, konteks yang diterapkan, dan supresi; Markdown tidak memuat Fingerprint (test).
-- [ ] Menu ekspor (`e`) menulis file; JSON bisa dibuka lagi dengan `zwei --report`. `x` membuka `$EDITOR`.
-- [ ] Panic di TUI memulihkan terminal (panic hook dari `ratatui::init`).
+- [x] `zwei` tanpa argumen menjalankan Code (folder saat ini) dan Coding Agents, lalu menampilkan progress live dan tabel yang terisi selama scan; di folder yang bukan repo hanya Coding Agents yang diperiksa.
+- [x] Layout sesuai bagian Desain TUI; semua keybinding bekerja; resize terminal tidak merusak layout (minimal 100×30).
+- [x] Cari, menu filter (severity, confidence, passed), dan pilihan View bisa dikombinasikan; pilihan baris tetap valid (di-clamp) setelah filter berubah.
+- [x] `--format text|json|md|sarif`, `-o`, `--fail-on`, `--baseline`, `--lang`, dan exit code sesuai bagian CLI.
+- [ ] SARIF lolos validasi, bisa di-upload ke GitHub Code Scanning, dan berisi `partialFingerprints`. Upload ke GitHub diuji di M6.
+- [x] `--baseline` hanya melaporkan Fingerprint baru; `--fail-on` hanya berlaku untuk Finding baru.
+- [x] Markdown punya ringkasan eksekutif: matriks Exposure × Severity, 5 Outside Finding teratas, Hardening Score per Area, konteks yang diterapkan, dan supresi; Markdown tidak memuat Fingerprint (test).
+- [x] Menu ekspor (`e`) menulis file; JSON bisa dibuka lagi dengan `zwei --report`. `x` membuka `$EDITOR`.
+- [x] Panic di TUI memulihkan terminal (panic hook dari `ratatui::init`).
 
 **M6 — Rilis v0.1**
 
