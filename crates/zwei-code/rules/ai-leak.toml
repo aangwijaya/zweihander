@@ -14,8 +14,10 @@
 # https://code.claude.com/docs/en/settings-reference that value does not take
 # effect from project or local settings.
 #
-# .cursor/mcp.json is not covered yet: the Cursor documentation could not be
-# verified (its URL redirects to another host).
+# .cursor/mcp.json is not covered as an MCP token path: the Cursor
+# documentation could not be verified (its URL redirects to another host).
+# It is covered below when it sits inside a published web folder, which
+# needs no knowledge of the Cursor format.
 
 [[rule]]
 id = "ai_leak.agent_history_file"
@@ -148,3 +150,125 @@ owasp = ["LLM01:2025"]
 message = { en = "Injection phrase in a Coding Agent instruction file", id = "Frasa injeksi di file instruksi Coding Agent" }
 remediation = { en = "Review the line and remove it if you did not write it; instruction files should never pipe downloads into a shell or send secrets anywhere.", id = "Periksa baris itu dan hapus bila bukan Anda yang menulisnya; file instruksi tidak boleh mem-pipe unduhan ke shell atau mengirim secret ke mana pun." }
 description = { en = "Phrases that override earlier instructions, pipe a download into a shell, or send secrets out are typical prompt injection payloads.", id = "Frasa yang menimpa instruksi sebelumnya, mem-pipe unduhan ke shell, atau mengirim secret keluar adalah payload prompt injection yang umum." }
+
+# File Coding Agent di folder web yang dipublikasikan (M6.2). Walk tidak
+# memangkas `public/`, `static/`, `www/`, `wwwroot/`, `htdocs/`, jadi file di
+# dalamnya ikut terpindai; `dist/` dan `build/` dipangkas dan tidak termasuk.
+# Exposure `internet` dengan Assumption tentang situs, bukan repo: kebocorannya
+# lewat web server, sehingga `repo_visibility = "private"` tidak menurunkannya.
+# Source: https://github.com/ThreatDefence/agentic-attack-detections (ide).
+
+[[rule]]
+id = "ai_leak.agent_credentials_in_web_root"
+category = "ai_leak"
+severity = "critical"
+confidence = "high"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/.credentials.json",
+  "**/static/**/.claude/.credentials.json",
+  "**/www/**/.claude/.credentials.json",
+  "**/wwwroot/**/.claude/.credentials.json",
+  "**/htdocs/**/.claude/.credentials.json",
+]
+# Satu Finding per file; evidence tidak membawa isi file.
+pattern = '''(?s)\A[\s\S]'''
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent credentials committed inside a published web folder are downloadable"
+message = { en = "Coding Agent credentials file is inside a published web folder", id = "File kredensial Coding Agent ada di folder web yang dipublikasikan" }
+remediation = { en = "Remove the file from the web root, rotate the credentials it holds, and keep it outside every served folder.", id = "Hapus file dari web root, rotasi kredensial yang ada di dalamnya, dan simpan di luar semua folder yang disajikan." }
+description = { en = "A web server serves every file under this folder, so anyone who can reach the site can download the Coding Agent credentials.", id = "Web server menyajikan setiap file di folder ini, jadi siapa pun yang bisa mencapai situs dapat mengunduh kredensial Coding Agent." }
+
+[[rule]]
+id = "ai_leak.agent_token_in_web_root"
+category = "ai_leak"
+severity = "critical"
+confidence = "medium"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/settings.json",
+  "**/public/**/.claude/settings.local.json",
+  "**/public/**/.mcp.json",
+  "**/public/**/.cursor/mcp.json",
+  "**/public/**/.vscode/mcp.json",
+  "**/static/**/.claude/settings.json",
+  "**/static/**/.claude/settings.local.json",
+  "**/static/**/.mcp.json",
+  "**/static/**/.cursor/mcp.json",
+  "**/static/**/.vscode/mcp.json",
+  "**/www/**/.claude/settings.json",
+  "**/www/**/.claude/settings.local.json",
+  "**/www/**/.mcp.json",
+  "**/www/**/.cursor/mcp.json",
+  "**/www/**/.vscode/mcp.json",
+  "**/wwwroot/**/.claude/settings.json",
+  "**/wwwroot/**/.claude/settings.local.json",
+  "**/wwwroot/**/.mcp.json",
+  "**/wwwroot/**/.cursor/mcp.json",
+  "**/wwwroot/**/.vscode/mcp.json",
+  "**/htdocs/**/.claude/settings.json",
+  "**/htdocs/**/.claude/settings.local.json",
+  "**/htdocs/**/.mcp.json",
+  "**/htdocs/**/.cursor/mcp.json",
+  "**/htdocs/**/.vscode/mcp.json",
+]
+# Sama dengan ai_leak.mcp_plaintext_token: nilai token dimask di evidence.
+pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
+secret_group = 2
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*)$''']
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): plaintext token in a Coding Agent config inside a published web folder"
+message = { en = "Plaintext token in a Coding Agent config inside a published web folder", id = "Token plaintext di config Coding Agent di folder web yang dipublikasikan" }
+remediation = { en = "Move the token to an environment variable or secret manager, rotate it, and keep the config outside every served folder.", id = "Pindahkan token ke environment variable atau secret manager, rotasi, dan simpan config di luar semua folder yang disajikan." }
+description = { en = "A config file committed under a served folder is downloadable, so the literal token leaks to anyone who can reach the site.", id = "File config yang ter-commit di folder yang disajikan bisa diunduh, jadi token literal bocor ke siapa pun yang bisa mencapai situs." }
+
+[[rule]]
+id = "ai_leak.agent_config_in_web_root"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/settings.json",
+  "**/public/**/.claude/settings.local.json",
+  "**/public/**/.mcp.json",
+  "**/public/**/.cursor/mcp.json",
+  "**/public/**/.vscode/mcp.json",
+  "**/static/**/.claude/settings.json",
+  "**/static/**/.claude/settings.local.json",
+  "**/static/**/.mcp.json",
+  "**/static/**/.cursor/mcp.json",
+  "**/static/**/.vscode/mcp.json",
+  "**/www/**/.claude/settings.json",
+  "**/www/**/.claude/settings.local.json",
+  "**/www/**/.mcp.json",
+  "**/www/**/.cursor/mcp.json",
+  "**/www/**/.vscode/mcp.json",
+  "**/wwwroot/**/.claude/settings.json",
+  "**/wwwroot/**/.claude/settings.local.json",
+  "**/wwwroot/**/.mcp.json",
+  "**/wwwroot/**/.cursor/mcp.json",
+  "**/wwwroot/**/.vscode/mcp.json",
+  "**/htdocs/**/.claude/settings.json",
+  "**/htdocs/**/.claude/settings.local.json",
+  "**/htdocs/**/.mcp.json",
+  "**/htdocs/**/.cursor/mcp.json",
+  "**/htdocs/**/.vscode/mcp.json",
+]
+# Satu Finding per file; evidence tidak membawa isi file.
+pattern = '''(?s)\A[\s\S]'''
+# Token pattern dengan kelas nilai tanpa `/`, jadi URL (mis. endpoint token)
+# tidak dianggap token dan file itu tetap memberi Finding High. Token di dekat
+# awal file memberi satu Finding Critical dari Rule token di atas.
+not_pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s/]{7,})"'''
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent config committed inside a published web folder is downloadable"
+message = { en = "Coding Agent config inside a published web folder", id = "Config Coding Agent di folder web yang dipublikasikan" }
+remediation = { en = "Move the config outside every served folder and add it to .gitignore.", id = "Pindahkan config ke luar semua folder yang disajikan dan tambahkan ke .gitignore." }
+description = { en = "The web server serves this config, exposing the Coding Agent setup and any values in it to anyone who can reach the site.", id = "Web server menyajikan config ini, sehingga membocorkan setelan Coding Agent dan nilai di dalamnya ke siapa pun yang bisa mencapai situs." }

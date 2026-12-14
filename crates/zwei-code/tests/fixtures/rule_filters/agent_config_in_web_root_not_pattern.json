@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "github": {
+      "env": { "GITHUB_TOKEN": "ghp_FAKEabcdefghijklmnopqrstuvwxyz0123" }
+    }
+  }
+}
