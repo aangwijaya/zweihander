@@ -25,7 +25,7 @@ pub mod home;
 pub mod hooks;
 pub mod inventory;
 pub mod jcode;
-pub mod jsonc;
+pub use zwei_core::jsonc;
 pub mod mcp;
 pub mod opencode;
 pub mod platform;

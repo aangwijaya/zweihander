@@ -38,6 +38,12 @@ file = "mcp_plaintext_token_allow.json"
 path = ".mcp.json"
 
 [[case]]
+rule = "ai_leak.agent_token_in_web_root"
+filter = "allow"
+file = "agent_token_in_web_root_allow.json"
+path = "public/.mcp.json"
+
+[[case]]
 rule = "crypto.pq_tls_groups_without_hybrid"
 filter = "allow"
 file = "pq_tls_groups_allow_auto.py"

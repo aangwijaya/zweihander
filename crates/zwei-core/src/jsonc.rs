@@ -1,4 +1,4 @@
-//! JSON with comments and trailing commas (OpenCode config).
+//! JSON with comments and trailing commas.
 
 /// Parse JSONC: drops `//` and `/* */` comments and trailing commas, leaving
 /// string contents untouched.
