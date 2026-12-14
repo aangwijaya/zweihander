@@ -186,3 +186,98 @@ fn ed25519_signing_without_keygen_does_not_fire() {
 fn hmac_and_aes_never_match() {
     assert_clean("hmac_aes_safe.ts", "crypto.ts");
 }
+
+/// Every alternative of every crypto Rule fires on its own, one line, with no
+/// other alternative in the input: none can be removed from a pattern
+/// unnoticed.
+#[test]
+fn every_pattern_alternative_fires_alone() {
+    const TLS: &str = "crypto.pq_tls_groups_without_hybrid";
+    const SECP: &str = "crypto.pq_secp256k1_key";
+    const KEYGEN: &str = "crypto.pq_classical_keygen";
+    let rules = rules();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            TLS,
+            "src/tls.ts",
+            "const o = { ecdhCurve: 'X25519:P-256' };",
+        ),
+        (
+            TLS,
+            "main.go",
+            "c := tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}",
+        ),
+        (TLS, "app.py", "ctx.set_ecdh_curve('prime256v1')"),
+        (TLS, "nginx.conf", "    ssl_ecdh_curve X25519:prime256v1;"),
+        (
+            SECP,
+            "src/a.ts",
+            "import { secp256k1 } from '@noble/curves/secp256k1.js';",
+        ),
+        (
+            SECP,
+            "src/b.ts",
+            "import { secp256k1 } from '@noble/curves/secp256k1';",
+        ),
+        (
+            SECP,
+            "src/c.ts",
+            "import * as secp from '@noble/secp256k1';",
+        ),
+        (SECP, "src/d.js", "const ec = new EC('secp256k1');"),
+        (SECP, "w.py", "from coincurve import PrivateKey"),
+        (SECP, "x.py", "from ecdsa import SigningKey, SECP256k1"),
+        (SECP, "y.go", "import \"github.com/btcsuite/btcd/btcec/v2\""),
+        (
+            SECP,
+            "z.go",
+            "import \"github.com/decred/dcrd/dcrec/secp256k1/v4\"",
+        ),
+        (
+            SECP,
+            "src/e.ts",
+            "generateKeyPairSync('ec', { namedCurve: 'secp256k1' });",
+        ),
+        (SECP, "src/f.rs", "use k256::ecdsa::SigningKey;"),
+        (SECP, "src/g.rs", "use secp256k1 as secp;"),
+        (SECP, "src/h.rs", "let s = secp256k1::Secp256k1::new();"),
+        (
+            KEYGEN,
+            "src/k.ts",
+            "generateKeyPair('rsa', { modulusLength: 2048 }, cb);",
+        ),
+        (
+            KEYGEN,
+            "src/l.ts",
+            "generateKeyPairSync('ec', { namedCurve: 'P-256' });",
+        ),
+        (
+            KEYGEN,
+            "m.go",
+            "k, err := rsa.GenerateKey(rand.Reader, 2048)",
+        ),
+        (
+            KEYGEN,
+            "n.go",
+            "k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)",
+        ),
+        (
+            KEYGEN,
+            "o.py",
+            "key = rsa.generate_private_key(public_exponent=65537, key_size=2048)",
+        ),
+        (
+            KEYGEN,
+            "p.py",
+            "key = ec.generate_private_key(ec.SECP256R1())",
+        ),
+    ];
+    for (rule, path, line) in cases {
+        let found = scan_text(&rules, path, line, Lang::En);
+        assert_eq!(
+            count(&found, rule),
+            1,
+            "{rule} at {path}: `{line}`: {found:#?}"
+        );
+    }
+}
