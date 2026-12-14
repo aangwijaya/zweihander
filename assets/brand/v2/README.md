@@ -11,9 +11,8 @@ fuller is a 0.75-unit cut. Below 48 px use `zweihander-favicon.svg`.
 
 The app icon (`zweihander-icon.svg`, `zweihander-icon-*.png`) uses a different
 composition so the square does not look empty: the open hexagon moves out to
-the icon's edge (stroke 2.5) and the sword grows to fill the height. The logo
-(`zweihander-logo*.svg`, wordmark "Zweihander") uses this composition too;
-only the `zweihander-mark*.svg` files keep the tight frame. `zweihander-favicon.svg` and the 16 and
+the icon's edge (stroke 2.5) and the sword grows to fill the height. The mark
+and the logo keep the tight frame. `zweihander-favicon.svg` and the 16 and
 32 px PNGs use a 16-unit drawing of the icon composition. Other options that
 were considered are in `options/`.
 
