@@ -290,6 +290,24 @@ fn skipped(file: &str, lang: Lang, reason: &str) -> Finding {
     base(&OPEN_COMMAND, file, lang, file).skipped(reason)
 }
 
+/// Assumption on Findings from a file the repo's `.gitignore` lists: a
+/// committed file is still checked out, a local-only one is not in the repo.
+pub const IGNORED_ASSUMPTION: &str = "file is committed although .gitignore lists it";
+
+/// [`check_open_commands`] for one of the two files when the walk left it out
+/// because the repo gitignores it. Every Finding carries
+/// [`IGNORED_ASSUMPTION`], which lowers its confidence one level.
+pub fn check_ignored_file(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
+    let mut found = check_open_commands(&[(path.to_string(), text.to_string())], lang);
+    for f in &mut found {
+        if f.assumptions.is_empty() {
+            f.confidence = f.confidence.downgrade();
+        }
+        f.assumptions.push(IGNORED_ASSUMPTION.to_string());
+    }
+    found
+}
+
 /// A `skipped` Finding for one of the two files that could not be read (not
 /// UTF-8, too large, or skipped by the walk). `reason` is a fixed phrase,
 /// never file contents.

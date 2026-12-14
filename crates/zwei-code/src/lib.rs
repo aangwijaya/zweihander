@@ -378,15 +378,21 @@ mod fs {
         // The two files that run commands when opened must never look safe
         // when they could not be read: the walk leaves them out silently when
         // they are gitignored, not UTF-8, or oversized.
+        // A file the repo gitignores is still checked out when it was
+        // committed, so a readable one is checked like any other.
         let mut unreadable: Vec<(String, String)> = Vec::new();
+        let mut ignored: Vec<(String, String)> = Vec::new();
         for special in crate::open_commands::OPEN_COMMAND_PATHS {
             if files.iter().any(|(p, _)| p == special) {
                 continue;
             }
-            let Some(reason) = unreadable_reason(root, special, opts.walk.max_file_bytes) else {
-                continue;
-            };
-            unreadable.push((special.to_string(), reason.to_string()));
+            match left_out(root, special, opts.walk.max_file_bytes) {
+                None => {}
+                Some(LeftOut::Ignored(text)) => ignored.push((special.to_string(), text)),
+                Some(LeftOut::Unreadable(reason)) => {
+                    unreadable.push((special.to_string(), reason.to_string()))
+                }
+            }
         }
 
         let zweiignore = read_file(&root.join(".zweiignore"), MAX_ZWEIIGNORE_BYTES)
@@ -397,6 +403,15 @@ mod fs {
             files_scanned: 0,
         };
         let mut report = scan_files(files, target, zweiignore.as_deref(), opts, emit)?;
+        for (path, text) in &ignored {
+            let found = crate::open_commands::check_ignored_file(path, text, opts.lang);
+            for finding in &found {
+                emit(ScanEvent::Finding {
+                    finding: finding.clone(),
+                });
+            }
+            report.findings.extend(found);
+        }
         for (path, reason) in unreadable {
             report.findings.push(crate::open_commands::skipped_file(
                 &path, &reason, opts.lang,
@@ -408,28 +423,31 @@ mod fs {
         Ok(report)
     }
 
-    /// Why a repo-root file that runs commands when opened was not scanned:
-    /// `Some(reason)` when it exists on disk but the walk left it out. The
-    /// reason is a fixed phrase, never file contents.
-    fn unreadable_reason(root: &Path, special: &str, max: u64) -> Option<String> {
+    /// A repo-root file that runs commands when opened and that the walk
+    /// left out although it exists on disk.
+    enum LeftOut {
+        /// Gitignored but readable: its text, to be checked.
+        Ignored(String),
+        /// Not readable as text; the reason is a fixed phrase, never contents.
+        Unreadable(&'static str),
+    }
+
+    fn left_out(root: &Path, special: &str, max: u64) -> Option<LeftOut> {
         let full = root.join(special);
         let meta = std::fs::symlink_metadata(&full).ok()?;
         if !meta.is_file() {
             return None;
         }
         if meta.len() > max {
-            return Some("too large".to_string());
+            return Some(LeftOut::Unreadable("too large"));
         }
-        match read_file(&full, max) {
-            Some(bytes) => {
-                if String::from_utf8(bytes).is_ok() {
-                    Some("ignored".to_string())
-                } else {
-                    Some("not UTF-8".to_string())
-                }
-            }
-            None => Some("unreadable".to_string()),
-        }
+        Some(match read_file(&full, max) {
+            Some(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => LeftOut::Ignored(text),
+                Err(_) => LeftOut::Unreadable("not UTF-8"),
+            },
+            None => LeftOut::Unreadable("unreadable"),
+        })
     }
 
     /// The commit at `HEAD` of the repo at `root`, read from `.git` as data:

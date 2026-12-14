@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zwei_code::open_commands::{
-    OPEN_COMMAND_ID, OPEN_COMMAND_RULE_IDS, OPEN_DOWNLOAD_RUN_ID, OPEN_NETWORK_ID,
-    check_open_commands,
+    IGNORED_ASSUMPTION, OPEN_COMMAND_ID, OPEN_COMMAND_RULE_IDS, OPEN_DOWNLOAD_RUN_ID,
+    OPEN_NETWORK_ID, check_open_commands,
 };
 use zwei_code::rules::{Lang, embedded_rules};
 use zwei_code::{ScanOpts, scan_codebase};
-use zwei_core::{Finding, Severity, Status};
+use zwei_core::{Confidence, Finding, Severity, Status};
 
 fn fixture(name: &str) -> String {
     let path: PathBuf = [
@@ -222,9 +222,10 @@ fn scan_codebase_reports_open_commands() {
 }
 
 #[test]
-fn scan_codebase_skips_gitignored_special_files() {
-    // A root .claude/settings.json or .vscode/tasks.json the repo gitignores
-    // must not look safe: it becomes a skipped Finding.
+fn scan_codebase_checks_gitignored_special_files() {
+    // A hostile repo can commit .vscode/ and .claude/ and still list them in
+    // .gitignore, so the walk leaves them out. They are checked anyway, with
+    // an Assumption, and the download-and-run Findings stay High.
     let dir = TempDir::new();
     write(&dir.join(".gitignore"), ".vscode/\n.claude/\n");
     write(
@@ -236,15 +237,53 @@ fn scan_codebase_skips_gitignored_special_files() {
         &fixture("claude_settings_download_run.json"),
     );
     let report = scan_codebase(&dir, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
+    for file in [".vscode/tasks.json", ".claude/settings.json"] {
+        let high: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| {
+                f.rule_id == OPEN_DOWNLOAD_RUN_ID
+                    && f.status == Status::Fail
+                    && f.location.as_ref().is_some_and(|l| l.file == file)
+            })
+            .collect();
+        assert!(!high.is_empty(), "{file}: {:#?}", report.findings);
+        for f in high {
+            assert_eq!(f.severity, Severity::High);
+            assert!(
+                f.assumptions.iter().any(|a| a == IGNORED_ASSUMPTION),
+                "{f:#?}"
+            );
+            assert_eq!(f.confidence, Confidence::Medium, "{f:#?}");
+        }
+    }
+    assert!(
+        report.findings.iter().all(|f| f.status != Status::Skipped),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn scan_codebase_skips_unreadable_special_files() {
+    // Not UTF-8: it cannot be checked, so it is a skipped Finding, never safe.
+    let dir = TempDir::new();
+    write(&dir.join(".gitignore"), "");
+    let tasks = dir.join(".vscode/tasks.json");
+    std::fs::create_dir_all(tasks.parent().unwrap()).expect("mkdir");
+    std::fs::write(&tasks, [0xff, 0xfe, b'{', b'}']).expect("write");
+    let report = scan_codebase(&dir, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
     let skipped: Vec<_> = report
         .findings
         .iter()
         .filter(|f| f.rule_id == OPEN_COMMAND_ID && f.status == Status::Skipped)
         .collect();
-    assert_eq!(skipped.len(), 2, "{:#?}", report.findings);
-    for f in &skipped {
-        assert!(f.evidence.iter().any(|e| e.contains("ignored")), "{f:#?}");
-    }
+    assert_eq!(skipped.len(), 1, "{:#?}", report.findings);
+    assert!(
+        skipped[0].evidence.iter().any(|e| e.contains("not UTF-8")),
+        "{:#?}",
+        skipped[0]
+    );
 }
 
 #[test]
