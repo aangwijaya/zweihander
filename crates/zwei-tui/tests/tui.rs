@@ -16,7 +16,7 @@ use zwei_core::{
     Status, Target,
 };
 use zwei_tui::app::{App, ExportFormat};
-use zwei_tui::context::{Context, REPO_IS_PUBLIC};
+use zwei_tui::context::{APPLIED_CRYPTO_LONG, Context, REPO_IS_PUBLIC};
 use zwei_tui::scan::{Job, Scans};
 use zwei_tui::tui::{EditorCommand, editor_command, export, export_path, safe_name};
 
@@ -579,6 +579,79 @@ fn context_changes_exposure_of_live_findings_and_report() {
         r.applied_context,
         vec![zwei_tui::context::APPLIED_PRIVATE.to_string()]
     );
+}
+
+/// The live event path (`apply_to_finding`) applies `crypto_lifetime = "long"`
+/// too, not only the finished Report.
+#[test]
+fn crypto_lifetime_raises_severity_of_live_findings_and_report() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = mpsc::channel::<()>();
+    let crypto = {
+        let mut f = finding(1, Area::Code);
+        f.rule_id = "crypto.pq_tls_groups_without_hybrid".into();
+        f.category = Category::Crypto;
+        f.severity = Severity::Low;
+        f
+    };
+    let secret = {
+        let mut f = finding(2, Area::Code);
+        f.severity = Severity::Low;
+        f
+    };
+    let j = Job::new(Area::Code, Context::crypto_long(), move |emit| {
+        emit(started(code_target()));
+        emit(ScanEvent::Finding {
+            finding: crypto.clone(),
+        });
+        emit(ScanEvent::Finding {
+            finding: secret.clone(),
+        });
+        seen_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        Ok(report(vec![crypto, secret], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![j]);
+    seen_rx.recv().unwrap();
+    let start = Instant::now();
+    while app.findings().len() < 2 {
+        scans.poll(&mut app);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.is_scanning());
+    let live_crypto = app
+        .findings()
+        .iter()
+        .find(|f| f.rule_id.starts_with("crypto.pq_"))
+        .expect("live crypto Finding");
+    assert_eq!(live_crypto.severity, Severity::Medium);
+    let live_secret = app
+        .findings()
+        .iter()
+        .find(|f| f.rule_id == "rule.r2")
+        .expect("live secrets Finding");
+    assert_eq!(live_secret.severity, Severity::Low);
+
+    go_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    let r = app.report().unwrap();
+    let crypto = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id.starts_with("crypto.pq_"))
+        .expect("crypto Finding in report");
+    assert_eq!(crypto.severity, Severity::Medium);
+    let secret = r
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "rule.r2")
+        .expect("secrets Finding in report");
+    assert_eq!(secret.severity, Severity::Low);
+    assert_eq!(r.applied_context, vec![APPLIED_CRYPTO_LONG.to_string()]);
 }
 
 // --------------------------------------------------------- text and pty

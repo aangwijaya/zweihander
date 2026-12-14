@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use zwei_code::rules::{Rule, embedded_rules};
 use zwei_code::secrets::{Lang, scan_text};
-use zwei_core::{Category, Exposure, Finding, Severity};
+use zwei_core::{Category, Confidence, Exposure, Finding, Severity};
 
 fn fixture(name: &str) -> String {
     let path: PathBuf = [
@@ -82,6 +82,11 @@ fn crypto_rules_have_expected_metadata() {
         secp.assumption.as_deref(),
         Some("public key is published on chain")
     );
+    assert_eq!(
+        secp.confidence,
+        Confidence::Medium,
+        "an uncertain Exposure lowers confidence one level"
+    );
     assert_eq!(secp.cwe, vec!["CWE-327"]);
     assert!(secp.source.is_some());
 
@@ -110,6 +115,7 @@ fn safe_tls_lists_and_defaults_do_not_fire() {
     assert_clean("tls_nginx_safe.conf", "nginx.conf");
     assert_clean("tls_auto_safe.py", "tls.py");
     assert_clean("tls_no_override.ts", "tls.ts");
+    assert_clean("tls_go_empty_safe.go", "tls.go");
 }
 
 #[test]
@@ -143,7 +149,9 @@ fn secp256k1_libraries_fire_per_language() {
     let id = "crypto.pq_secp256k1_key";
     assert_fires("secp_rust_vulnerable.rs", "key.rs", id);
     assert_fires("secp_js_vulnerable.js", "curve.js", id);
+    assert_fires("secp_js_ec_vulnerable.js", "curve.js", id);
     assert_fires("secp_python_vulnerable.py", "curve.py", id);
+    assert_fires("secp_python_coincurve_vulnerable.py", "curve.py", id);
     assert_fires("secp_go_vulnerable.go", "key.go", id);
     assert_fires("secp_node_vulnerable.ts", "curve.ts", id);
 }
@@ -162,7 +170,9 @@ fn classical_key_generation_fires_per_language() {
     let id = "crypto.pq_classical_keygen";
     assert_fires("keygen_node_vulnerable.ts", "keygen.ts", id);
     assert_fires("keygen_go_vulnerable.go", "keygen.go", id);
+    assert_fires("keygen_go_ecdsa_vulnerable.go", "keygen.go", id);
     assert_fires("keygen_python_vulnerable.py", "keygen.py", id);
+    assert_fires("keygen_python_ec_vulnerable.py", "keygen.py", id);
 }
 
 #[test]

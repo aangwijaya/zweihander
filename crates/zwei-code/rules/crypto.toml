@@ -21,8 +21,10 @@ exposure = "network"
 files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.go", "*.py", "*.conf", "*.nginx"]
 # One explicit group list, captured whole from group 1 (Node) through group 4
 # (nginx). No `secret_group`, so `allow` tests the list and evidence keeps it
-# in clear text.
-pattern = '''(?m)(?:ecdhCurve\s*:\s*['"]([^'"]*)['"]|CurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{([^}]*)\}|\.set_ecdh_curve\(\s*['"]([^'"]*)['"]\s*\)|^\s*ssl_ecdh_curve\s+([^;\n]+);)'''
+# in clear text. The Go group needs at least one non-space character, so an
+# empty `CurvePreferences: []tls.CurveID{}` is left to the Go default (which
+# includes X25519MLKEM768), the same as no override.
+pattern = '''(?m)(?:ecdhCurve\s*:\s*['"]([^'"]*)['"]|CurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{([^}]*[^\s}][^}]*)\}|\.set_ecdh_curve\(\s*['"]([^'"]*)['"]\s*\)|^\s*ssl_ecdh_curve\s+([^;\n]+);)'''
 # A list that already contains the hybrid group, or the `auto` default that
 # follows the library/OpenSSL defaults, is safe.
 allow = ['''(?i)MLKEM''', '''(?i)^\s*auto\s*$''']
@@ -36,7 +38,9 @@ description = { en = "A TLS group list without X25519MLKEM768 uses only classica
 id = "crypto.pq_secp256k1_key"
 category = "crypto"
 severity = "info"
-confidence = "high"
+# The Exposure is uncertain (`internet` with an Assumption), so the confidence
+# is one level below `high`.
+confidence = "medium"
 exposure = "internet"
 assumption = "public key is published on chain"
 files = ["*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.py", "*.go"]

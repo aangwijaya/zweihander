@@ -61,6 +61,14 @@ impl Context {
         }
     }
 
+    /// The context of `crypto_lifetime = "long"` with a public repo.
+    pub fn crypto_long() -> Context {
+        Context {
+            private: false,
+            crypto_lifetime: CryptoLifetime::Long,
+        }
+    }
+
     /// True when no `[context]` value changes a Finding.
     pub fn is_none(&self) -> bool {
         !self.private && self.crypto_lifetime == CryptoLifetime::Short
