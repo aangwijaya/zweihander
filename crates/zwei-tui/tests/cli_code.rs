@@ -143,6 +143,14 @@ fn text_format_shows_masked_evidence_and_summary() {
 
     assert!(stdout.contains("secrets.aws_access_token"), "{stdout}");
     assert!(stdout.contains("AKIA…(20)"), "evidence is masked: {stdout}");
+    assert!(
+        stdout.contains("secrets.aws_access_token app.js:1 AKIA…(20)"),
+        "the path appears once, next to the mask: {stdout}"
+    );
+    assert!(
+        !stdout.contains("app.js:1 app.js:1"),
+        "the path must not be doubled: {stdout}"
+    );
     assert!(stdout.contains("fail: 1"), "one failed finding: {stdout}");
     assert!(stdout.contains("suppressed: 0"), "{stdout}");
     assert!(!stdout.contains(&aws_secret()), "{stdout}");
