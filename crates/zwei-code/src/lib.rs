@@ -171,6 +171,24 @@ pub fn scan_files(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
+    scan_files_with(files, Vec::new(), target, zweiignore, opts, emit)
+}
+
+/// One of the two open-command files that the walk left out: `Ok(text)` when
+/// it is gitignored but readable, `Err(reason)` when it cannot be read as a
+/// regular UTF-8 file (the reason is a fixed phrase, never contents).
+type LeftOut = (String, Result<String, &'static str>);
+
+/// [`scan_files`] plus the open-command files the walk left out, so their
+/// Findings are suppressed and emitted like any other, before `Finished`.
+fn scan_files_with(
+    files: impl IntoIterator<Item = (String, String)>,
+    left_out: Vec<LeftOut>,
+    target: Target,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
     let started_at = now();
     let mut rules = embedded_rules().map_err(ScanError::Rules)?;
     rules.extend(opts.extra_rules.iter().cloned());
@@ -265,6 +283,33 @@ pub fn scan_files(
         suppressed.extend(dropped);
     }
 
+    let mut left_found = Vec::new();
+    for (path, read) in &left_out {
+        match read {
+            Ok(text) => left_found.extend(open_commands::check_ignored_file(path, text, opts.lang)),
+            Err(reason) => left_found.push(open_commands::skipped_file(path, reason, opts.lang)),
+        }
+    }
+    if !left_found.is_empty() {
+        let (kept, dropped) = suppress::apply(
+            left_found,
+            |p: &str| {
+                left_out
+                    .iter()
+                    .find(|(q, _)| q == p)
+                    .and_then(|(_, r)| r.as_ref().ok().cloned())
+            },
+            zweiignore,
+        );
+        for finding in &kept {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(kept);
+        suppressed.extend(dropped);
+    }
+
     sort_findings(&mut findings);
     let finished_at = now().max(started_at);
     emit(ScanEvent::Finished { finished_at });
@@ -335,7 +380,7 @@ mod fs {
     use zwei_core::{Report, ScanEvent, Target};
 
     use crate::walk::{self, read_capped};
-    use crate::{ScanError, ScanOpts, check_root, euid_from_status, scan_files};
+    use crate::{ScanError, ScanOpts, check_root, euid_from_status, scan_files_with};
 
     /// Maximum size of `.git/HEAD` and a loose ref file.
     const MAX_REF_BYTES: u64 = 4 * 1024;
@@ -379,19 +424,15 @@ mod fs {
         // when they could not be read: the walk leaves them out silently when
         // they are gitignored, not UTF-8, or oversized.
         // A file the repo gitignores is still checked out when it was
-        // committed, so a readable one is checked like any other.
-        let mut unreadable: Vec<(String, String)> = Vec::new();
-        let mut ignored: Vec<(String, String)> = Vec::new();
+        // committed, so a readable one is checked like any other; one that
+        // cannot be read safely is a skipped Finding, never "safe".
+        let mut left_out: Vec<crate::LeftOut> = Vec::new();
         for special in crate::open_commands::OPEN_COMMAND_PATHS {
             if files.iter().any(|(p, _)| p == special) {
                 continue;
             }
-            match left_out(root, special, opts.walk.max_file_bytes) {
-                None => {}
-                Some(LeftOut::Ignored(text)) => ignored.push((special.to_string(), text)),
-                Some(LeftOut::Unreadable(reason)) => {
-                    unreadable.push((special.to_string(), reason.to_string()))
-                }
+            if let Some(read) = left_out_file(root, special, opts.walk.max_file_bytes) {
+                left_out.push((special.to_string(), read));
             }
         }
 
@@ -402,51 +443,30 @@ mod fs {
             git_commit: git_commit(root),
             files_scanned: 0,
         };
-        let mut report = scan_files(files, target, zweiignore.as_deref(), opts, emit)?;
-        for (path, text) in &ignored {
-            let found = crate::open_commands::check_ignored_file(path, text, opts.lang);
-            for finding in &found {
-                emit(ScanEvent::Finding {
-                    finding: finding.clone(),
-                });
-            }
-            report.findings.extend(found);
-        }
-        for (path, reason) in unreadable {
-            report.findings.push(crate::open_commands::skipped_file(
-                &path, &reason, opts.lang,
-            ));
-        }
-        if !report.findings.is_empty() {
-            crate::sort_findings(&mut report.findings);
-        }
-        Ok(report)
+        scan_files_with(files, left_out, target, zweiignore.as_deref(), opts, emit)
     }
 
-    /// A repo-root file that runs commands when opened and that the walk
-    /// left out although it exists on disk.
-    enum LeftOut {
-        /// Gitignored but readable: its text, to be checked.
-        Ignored(String),
-        /// Not readable as text; the reason is a fixed phrase, never contents.
-        Unreadable(&'static str),
-    }
-
-    fn left_out(root: &Path, special: &str, max: u64) -> Option<LeftOut> {
+    /// A repo-root open-command file that exists although the walk left it
+    /// out. Its folder must be a real directory and the file a regular file:
+    /// a symlink or FIFO is never followed, it is reported as unreadable.
+    fn left_out_file(root: &Path, special: &str, max: u64) -> Option<Result<String, &'static str>> {
         let full = root.join(special);
+        if let Some(parent) = Path::new(special).parent() {
+            let dir = std::fs::symlink_metadata(root.join(parent)).ok()?;
+            if !dir.is_dir() {
+                return Some(Err("folder is not a regular directory"));
+            }
+        }
         let meta = std::fs::symlink_metadata(&full).ok()?;
         if !meta.is_file() {
-            return None;
+            return Some(Err("not a regular file"));
         }
         if meta.len() > max {
-            return Some(LeftOut::Unreadable("too large"));
+            return Some(Err("too large"));
         }
         Some(match read_file(&full, max) {
-            Some(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => LeftOut::Ignored(text),
-                Err(_) => LeftOut::Unreadable("not UTF-8"),
-            },
-            None => LeftOut::Unreadable("unreadable"),
+            Some(bytes) => String::from_utf8(bytes).map_err(|_| "not UTF-8"),
+            None => Err("unreadable"),
         })
     }
 

@@ -286,6 +286,130 @@ fn scan_codebase_skips_unreadable_special_files() {
     );
 }
 
+/// Skipped open-command Findings of a scan, as `(file, evidence)`.
+fn skipped_of(report: &zwei_core::Report) -> Vec<(String, String)> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == OPEN_COMMAND_ID && f.status == Status::Skipped)
+        .map(|f| {
+            (
+                f.location
+                    .as_ref()
+                    .map(|l| l.file.clone())
+                    .unwrap_or_default(),
+                f.evidence.join(" "),
+            )
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_and_fifos_are_skipped_not_followed() {
+    use std::os::unix::fs::symlink;
+    // A symlinked file: never followed, even when its target is harmless.
+    let dir = TempDir::new();
+    write(
+        &dir.join("elsewhere.json"),
+        &fixture("vscode_tasks_folder_open.jsonc"),
+    );
+    std::fs::create_dir_all(dir.join(".vscode")).expect("mkdir");
+    symlink(dir.join("elsewhere.json"), dir.join(".vscode/tasks.json")).expect("symlink");
+    // A symlinked folder: .claude points outside the repo.
+    let outside = TempDir::new();
+    write(
+        &outside.join("settings.json"),
+        &fixture("claude_settings_download_run.json"),
+    );
+    symlink(&*outside, dir.join(".claude")).expect("symlink dir");
+    let report = scan_codebase(&dir, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
+    let skipped = skipped_of(&report);
+    assert_eq!(skipped.len(), 2, "{:#?}", report.findings);
+    assert!(
+        skipped
+            .iter()
+            .any(|(f, e)| f == ".vscode/tasks.json" && e.contains("not a regular file")),
+        "{skipped:?}"
+    );
+    assert!(
+        skipped.iter().any(|(f, e)| f == ".claude/settings.json"
+            && e.contains("folder is not a regular directory")),
+        "{skipped:?}"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != OPEN_DOWNLOAD_RUN_ID),
+        "a symlink target must not be read: {:#?}",
+        report.findings
+    );
+
+    // A FIFO: never opened (opening one would block the scan).
+    let fifo_repo = TempDir::new();
+    std::fs::create_dir_all(fifo_repo.join(".vscode")).expect("mkdir");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(fifo_repo.join(".vscode/tasks.json"))
+        .env_clear()
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        let report =
+            scan_codebase(&fifo_repo, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
+        let skipped = skipped_of(&report);
+        assert_eq!(skipped.len(), 1, "{:#?}", report.findings);
+        assert!(skipped[0].1.contains("not a regular file"), "{skipped:?}");
+    } else {
+        eprintln!("mkfifo not available; FIFO case skipped");
+    }
+}
+
+#[test]
+fn left_out_findings_are_events_before_finished_and_suppressible() {
+    let dir = TempDir::new();
+    write(&dir.join(".gitignore"), ".vscode/\n");
+    write(
+        &dir.join(".vscode/tasks.json"),
+        &fixture("vscode_tasks_folder_open.jsonc"),
+    );
+    let mut events = Vec::new();
+    let report =
+        scan_codebase(&dir, &ScanOpts::default(), &mut |e| events.push(e)).expect("scan_codebase");
+    let finished = events
+        .iter()
+        .position(|e| matches!(e, zwei_core::ScanEvent::Finished { .. }))
+        .expect("Finished event");
+    let emitted: Vec<&Finding> = events[..finished]
+        .iter()
+        .filter_map(|e| match e {
+            zwei_core::ScanEvent::Finding { finding } => Some(finding),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        emitted.iter().any(|f| f.rule_id == OPEN_DOWNLOAD_RUN_ID),
+        "the High Finding must be an event before Finished"
+    );
+    assert_eq!(
+        emitted.len(),
+        report.findings.len(),
+        "every reported Finding is emitted once"
+    );
+
+    // .zweiignore suppresses them like any other Finding.
+    write(&dir.join(".zweiignore"), ".vscode/tasks.json\n");
+    let report = scan_codebase(&dir, &ScanOpts::default(), &mut |_| {}).expect("scan_codebase");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !OPEN_COMMAND_RULE_IDS.contains(&f.rule_id.as_str())),
+        "{:#?}",
+        report.findings
+    );
+    assert!(!report.suppressed.is_empty());
+}
+
 #[test]
 fn ids_do_not_clash_with_toml_rules() {
     let rules = embedded_rules().unwrap();
