@@ -392,7 +392,7 @@ fn job(area: Area, ids: Vec<usize>) -> Job {
     } else {
         agents_target()
     };
-    Job::new(area, Context::None, move |emit| {
+    Job::new(area, Context::default(), move |emit| {
         emit(started(target.clone()));
         let fs: Vec<Finding> = ids.iter().map(|&i| finding(i, area)).collect();
         for f in &fs {
@@ -425,7 +425,7 @@ fn one_scan_fails_the_other_finishes() {
         let mut app = App::new();
         let mut scans = Scans::new();
         app.start_scan();
-        let bad = Job::new(Area::Code, Context::None, move |_emit| {
+        let bad = Job::new(Area::Code, Context::default(), move |_emit| {
             if panic {
                 panic!("boom in scan");
             }
@@ -448,7 +448,7 @@ fn all_scans_fail_is_a_toast_not_a_report() {
     let mut app = App::new();
     let mut scans = Scans::new();
     app.start_scan();
-    scans.start(vec![Job::new(Area::Code, Context::None, |_| {
+    scans.start(vec![Job::new(Area::Code, Context::default(), |_| {
         Err("nope".into())
     })]);
     wait(&mut scans, &mut app);
@@ -463,7 +463,7 @@ fn rescan_drops_old_events() {
     let mut scans = Scans::new();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
-    let slow = Job::new(Area::Code, Context::None, move |emit| {
+    let slow = Job::new(Area::Code, Context::default(), move |emit| {
         emit(started(code_target()));
         ready_tx.send(()).unwrap();
         go_rx.recv().unwrap();
@@ -500,7 +500,7 @@ fn stale_events_are_dropped_while_the_new_scan_runs() {
     let mut scans = Scans::new();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let (old_sent_tx, old_sent_rx) = mpsc::channel::<()>();
-    let old = Job::new(Area::Code, Context::None, move |emit| {
+    let old = Job::new(Area::Code, Context::default(), move |emit| {
         go_rx.recv().unwrap();
         for i in 100..110 {
             emit(ScanEvent::Finding {
@@ -515,7 +515,7 @@ fn stale_events_are_dropped_while_the_new_scan_runs() {
 
     let (new_sent_tx, new_sent_rx) = mpsc::channel::<()>();
     let (end_tx, end_rx) = mpsc::channel::<()>();
-    let new = Job::new(Area::Code, Context::None, move |emit| {
+    let new = Job::new(Area::Code, Context::default(), move |emit| {
         emit(started(code_target()));
         emit(ScanEvent::Finding {
             finding: finding(1, Area::Code),
@@ -547,7 +547,7 @@ fn context_changes_exposure_of_live_findings_and_report() {
     let mut scans = Scans::new();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let (seen_tx, seen_rx) = mpsc::channel::<()>();
-    let j = Job::new(Area::Code, Context::Private, move |emit| {
+    let j = Job::new(Area::Code, Context::private(), move |emit| {
         emit(started(code_target()));
         emit(ScanEvent::Finding {
             finding: finding(1, Area::Code),

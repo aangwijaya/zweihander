@@ -1,0 +1,65 @@
+# Rule Crypto (post-quantum readiness) for Area Code (category `crypto`).
+#
+# An explicit TLS group list without the hybrid post-quantum group, secp256k1
+# wallet key libraries, and RSA/EC key generation. Policy: "Kesiapan
+# post-quantum" in docs/SPEC.md.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "crypto.pq_", which lets
+# `[context] crypto_lifetime = "long"` raise them one level.
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/crypto.
+#
+# HMAC and AES are not reported: they are symmetric and not broken by a
+# quantum computer.
+
+[[rule]]
+id = "crypto.pq_tls_groups_without_hybrid"
+category = "crypto"
+severity = "low"
+confidence = "high"
+exposure = "network"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.go", "*.py", "*.conf", "*.nginx"]
+# One explicit group list, captured whole from group 1 (Node) through group 4
+# (nginx). No `secret_group`, so `allow` tests the list and evidence keeps it
+# in clear text.
+pattern = '''(?m)(?:ecdhCurve\s*:\s*['"]([^'"]*)['"]|CurvePreferences\s*:\s*\[\]tls\.CurveID\s*\{([^}]*)\}|\.set_ecdh_curve\(\s*['"]([^'"]*)['"]\s*\)|^\s*ssl_ecdh_curve\s+([^;\n]+);)'''
+# A list that already contains the hybrid group, or the `auto` default that
+# follows the library/OpenSSL defaults, is safe.
+allow = ['''(?i)MLKEM''', '''(?i)^\s*auto\s*$''']
+cwe = ["CWE-327"]
+source = "https://nodejs.org/api/tls.html (tls.createSecureContext ecdhCurve); https://pkg.go.dev/crypto/tls#Config (CurvePreferences); https://docs.python.org/3/library/ssl.html (SSLContext.set_ecdh_curve); https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve (ssl_ecdh_curve)"
+message = { en = "TLS group list leaves out the post-quantum hybrid group", id = "Daftar grup TLS tidak memuat grup hybrid post-quantum" }
+remediation = { en = "Remove the explicit group override, or put X25519MLKEM768 first. Defaults include it from OpenSSL 3.5, Go 1.24, and Node 24.5.", id = "Hapus override daftar grup, atau taruh X25519MLKEM768 paling depan. Default-nya sudah memuat grup itu sejak OpenSSL 3.5, Go 1.24, dan Node 24.5." }
+description = { en = "A TLS group list without X25519MLKEM768 uses only classical key exchange, so traffic recorded now can be decrypted later.", id = "Daftar grup TLS tanpa X25519MLKEM768 hanya memakai key exchange klasik, sehingga lalu lintas yang direkam sekarang bisa didekripsi nanti." }
+
+[[rule]]
+id = "crypto.pq_secp256k1_key"
+category = "crypto"
+severity = "info"
+confidence = "high"
+exposure = "internet"
+assumption = "public key is published on chain"
+files = ["*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.py", "*.go"]
+# Imports or constructors of the secp256k1 libraries named in the SPEC.
+pattern = '''(?:@noble/curves/secp256k1(?:\.js)?|@noble/secp256k1|\bnew\s+EC\(\s*['"]secp256k1['"]\s*\)|\bcoincurve\b|\becdsa\b[^\n]*\bSECP256k1\b|\bbtcec\b|dcrec/secp256k1|namedCurve\s*:\s*['"]secp256k1['"]|\buse\s+(?:k256|secp256k1)\b|\b(?:k256|secp256k1)::)'''
+cwe = ["CWE-327"]
+source = "https://docs.rs/k256; https://docs.rs/secp256k1; https://github.com/paulmillr/noble-curves; https://github.com/paulmillr/noble-secp256k1; https://github.com/indutny/elliptic (new EC); https://github.com/ofek/coincurve; https://pypi.org/project/ecdsa/ (SECP256k1); https://pkg.go.dev/github.com/btcsuite/btcd/btcec/v2; https://pkg.go.dev/github.com/decred/dcrd/dcrec/secp256k1/v4; https://nodejs.org/api/crypto.html (generateKeyPair namedCurve)"
+message = { en = "secp256k1 wallet key library is used", id = "Library kunci wallet secp256k1 dipakai" }
+remediation = { en = "Plan crypto-agility and key rotation, never reuse an address, and follow the chain's migration path; there is no algorithm switch yet.", id = "Rencanakan crypto-agility dan rotasi kunci, jangan memakai ulang alamat, dan ikuti jalur migrasi chain; belum ada jalur ganti algoritma." }
+description = { en = "A secp256k1 public key is published on chain, so it can be collected now and attacked later; there is no hybrid signature upgrade yet.", id = "Public key secp256k1 terbuka di chain, sehingga bisa dikumpulkan sekarang dan diserang nanti; belum ada jalur upgrade tanda tangan hybrid." }
+
+[[rule]]
+id = "crypto.pq_classical_keygen"
+category = "crypto"
+severity = "info"
+confidence = "high"
+exposure = "network"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.go", "*.py"]
+# RSA or EC key generation in Node, Go, and Python. Signing without generating
+# a key (e.g. ed25519) does not match.
+pattern = '''(?:generateKeyPair(?:Sync)?\(\s*['"](?:rsa|ec)['"]|\brsa\.GenerateKey\b|\becdsa\.GenerateKey\b|\brsa\.generate_private_key\b|\bec\.generate_private_key\b)'''
+cwe = ["CWE-327"]
+source = "https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-options; https://pkg.go.dev/crypto/rsa#GenerateKey; https://pkg.go.dev/crypto/ecdsa#GenerateKey; https://cryptography.io/en/latest/hazmat/primitives/asymmetric/rsa/ (rsa.generate_private_key); https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ec/ (ec.generate_private_key)"
+message = { en = "RSA or EC key pair is generated", id = "Pasangan kunci RSA atau EC dibuat" }
+remediation = { en = "Inventory where the key is used and keep the code ready to switch algorithms; hybrid key exchange is the first upgrade.", id = "Inventarisasi pemakaian kunci dan siapkan kode agar bisa ganti algoritma; key exchange hybrid adalah upgrade pertama." }
+description = { en = "Classical RSA and EC keys cannot be rotated quickly when they are embedded in clients or protect long-lived data.", id = "Kunci RSA dan EC klasik tidak bisa dirotasi cepat bila tertanam di klien atau melindungi data berumur panjang." }
