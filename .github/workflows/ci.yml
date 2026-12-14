@@ -1,5 +1,5 @@
-# The green commands from AGENTS.md, on every PR and on dev and main. The full M6 CI (cargo audit, cargo deny,
-# zwei code . --fail-on high) comes later.
+# The green commands from AGENTS.md plus the M6 gates (cargo deny, cargo audit, self-scan with SARIF upload,
+# macOS install), on every PR and on dev and main.
 name: ci
 on:
   pull_request:
@@ -11,10 +11,10 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      # Pinned to a commit, not a tag: a moved tag can't change what runs here. v4.2.2.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      # Pinned to a commit, not a tag: a moved tag can't change what runs here. v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Toolchain (same as the sandbox image)
@@ -24,6 +24,80 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Tools (pinned versions)
+        run: |
+          cargo install --locked cargo-deny --version 0.22.3
+          cargo install --locked cargo-audit --version 0.23.0
+      - run: cargo deny check
+      - run: cargo audit
+  # Zweihander scans itself. Only this job may write security events.
+  self-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain (same as the sandbox image)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - run: cargo build --release
+      - name: Scan this repo
+        id: scan
+        run: |
+          set +e
+          ./target/release/zwei code . --format sarif --fail-on high -o zwei.sarif
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      # Skipped on pull requests from forks: their token cannot write security events.
+      - name: Upload SARIF
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
+        with:
+          sarif_file: zwei.sarif
+          category: zwei
+      - name: Fail if the scan failed
+        if: always()
+        env:
+          SCAN_CODE: ${{ steps.scan.outputs.code }}
+        run: |
+          if [ "${SCAN_CODE:-missing}" != "0" ]; then
+            echo "::error::zwei code exited with ${SCAN_CODE:-no exit code}"
+            exit 1
+          fi
+  # Not on pull requests: GitHub's macOS arm64 runners are often out of capacity, and a job
+  # cancelled in the queue would fail every node's CI. Every push to dev and main still runs it.
+  macos:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain (same as the sandbox image)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - name: Install zwei
+        run: cargo install --locked --path crates/zwei-tui --root "$RUNNER_TEMP/zwei"
+      - name: Version
+        run: '"$RUNNER_TEMP/zwei/bin/zwei" --version'
+      - name: Scan a fixture (exit 0 or 1 accepted, the report must parse)
+        run: |
+          set +e
+          "$RUNNER_TEMP/zwei/bin/zwei" code crates/zwei-code/tests/fixtures/ai_leak --format json -o out.json
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "::error::zwei code exited with $code"
+            exit 1
+          fi
+          python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' out.json
+      - run: cargo test -p zwei-core -p zwei-code
   # AGENTS.md: commit titles stay around 60 characters. 72 is the hard limit here.
   commit-titles:
     if: github.event_name == 'pull_request'
@@ -31,7 +105,7 @@ jobs:
     timeout-minutes: 5
     steps:
       # Same pinned checkout as above. Full history so <base>..<head> resolves.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
