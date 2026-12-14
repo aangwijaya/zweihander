@@ -543,6 +543,11 @@ fn suspend(
 ) -> io::Result<io::Result<std::process::ExitStatus>> {
     execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
     disable_raw_mode()?;
+    // The user's own editor, named by the user's own $VISUAL/$EDITOR, so it
+    // keeps the user's environment (TERM, PATH, DISPLAY, locale) the way git
+    // and less do: env_clear would break terminal and GUI editors alike.
+    // Nothing from the scanned repo reaches the program name or the
+    // environment; the file is an absolute, canonical path inside the root.
     let status = std::process::Command::new(&cmd.program)
         .args(&cmd.args)
         .current_dir(&cmd.cwd)

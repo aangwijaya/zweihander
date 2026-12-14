@@ -492,6 +492,55 @@ fn rescan_drops_old_events() {
     assert_eq!(app.findings()[0].rule_id, "rule.r1");
 }
 
+/// The old generation sends its events while the new one is still running,
+/// so `App::finish` cannot hide them: only the generation guard can.
+#[test]
+fn stale_events_are_dropped_while_the_new_scan_runs() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (old_sent_tx, old_sent_rx) = mpsc::channel::<()>();
+    let old = Job::new(Area::Code, Context::None, move |emit| {
+        go_rx.recv().unwrap();
+        for i in 100..110 {
+            emit(ScanEvent::Finding {
+                finding: finding(i, Area::Code),
+            });
+        }
+        old_sent_tx.send(()).unwrap();
+        Ok(report(vec![], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![old]);
+
+    let (new_sent_tx, new_sent_rx) = mpsc::channel::<()>();
+    let (end_tx, end_rx) = mpsc::channel::<()>();
+    let new = Job::new(Area::Code, Context::None, move |emit| {
+        emit(started(code_target()));
+        emit(ScanEvent::Finding {
+            finding: finding(1, Area::Code),
+        });
+        new_sent_tx.send(()).unwrap();
+        end_rx.recv().unwrap();
+        Ok(report(vec![finding(1, Area::Code)], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![new]);
+    go_tx.send(()).unwrap();
+    old_sent_rx.recv().unwrap();
+    new_sent_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    scans.poll(&mut app);
+    assert!(scans.is_running());
+    assert!(app.is_scanning());
+    let ids: Vec<&str> = app.findings().iter().map(|f| f.rule_id.as_str()).collect();
+    assert_eq!(ids, ["rule.r1"], "old generation events leaked");
+
+    end_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    assert_eq!(app.findings().len(), 1);
+}
+
 #[test]
 fn context_changes_exposure_of_live_findings_and_report() {
     let mut app = App::new();
