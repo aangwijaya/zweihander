@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512"><rect width="64" height="64" rx="14" fill="#0B0E13"/><g transform="translate(32 32) scale(.86) translate(-32 -32.5)"><g fill="#DADADA">
+  <path d="M30.5 1h3l.75 1.5-.75 1.5h-3l-.75-1.5z"/>
+  <path d="M31 4.75h2V16h-2z"/>
+  <path fill="#B5A0FA" d="M26 16.75h12l2.25 3.5H38.5L37 18.5H27l-1.5 1.75h-1.75z"/>
+  <path fill-rule="evenodd" fill="#DADADA" d="M29.75 19.25h4.5V54L32 63l-2.25-9zM31.625 22v28l.375 2 .375-2V22z" />
+</g></g></svg>
