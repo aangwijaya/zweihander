@@ -402,4 +402,12 @@ fn release_checks_tag_against_version_before_building() {
         build.contains("\"$TAG\" != \"v$version\""),
         "the check compares the tag with v + version"
     );
+    let cmp = build.find("\"$TAG\" != \"v$version\"").unwrap();
+    let then = build[cmp..].find("then").expect("then") + cmp;
+    let fi = build[then..].find("\n          fi").expect("fi") + then;
+    let body = &build[then..fi];
+    assert!(
+        body.contains("exit 1") && !body.contains("exit 0"),
+        "a mismatching tag must fail the step with a non-zero exit"
+    );
 }
