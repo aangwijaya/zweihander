@@ -167,3 +167,67 @@ fn a_macos_job_runs_cargo_install_locked() {
         .any(|(_, b)| b.contains("runs-on: macos-") && b.contains("cargo install --locked"));
     assert!(ok, "no macos- job running `cargo install --locked`");
 }
+
+/// The self-scan job keeps going after the scan so the SARIF is uploaded, then
+/// fails on the saved exit code: a failing scan can never turn the job green.
+#[test]
+fn self_scan_fails_the_job_when_the_scan_fails() {
+    let text = ci();
+    let js = jobs(&text);
+    let (_, body) = js
+        .iter()
+        .find(|(j, _)| j == "self-scan")
+        .expect("self-scan job");
+    assert!(
+        body.contains("echo \"code=$?\" >> \"$GITHUB_OUTPUT\""),
+        "the scan's exit code must be saved"
+    );
+    let last = body.split("      - ").last().expect("self-scan has steps");
+    assert!(
+        last.contains("if: always()")
+            && last.contains("steps.scan.outputs.code")
+            && last.contains("exit 1"),
+        "the last self-scan step must fail on a non-zero scan code: {last}"
+    );
+}
+
+/// The SARIF upload needs a token that can write security events, which
+/// pull requests from forks never have.
+#[test]
+fn sarif_upload_skips_pull_requests_from_forks() {
+    let text = ci();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("upload-sarif@"))
+        .expect("upload-sarif step");
+    let step_start = (0..at)
+        .rev()
+        .find(|&i| lines[i].trim_start().starts_with("- "))
+        .expect("step start");
+    let step = lines[step_start..=at].join("\n");
+    assert!(
+        step.contains("github.event.pull_request.head.repo.full_name == github.repository"),
+        "upload must be guarded against fork pull requests: {step}"
+    );
+}
+
+/// cargo-deny must deny, not warn, and no advisory may be silenced: a
+/// vulnerable dependency is fixed by upgrading, never by an ignore list.
+#[test]
+fn deny_toml_denies_and_ignores_no_advisory() {
+    let text = fs::read_to_string(root().join("deny.toml")).expect("deny.toml");
+    let keys: Vec<String> = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").replace(' ', ""))
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        keys.iter().any(|l| l == "wildcards=\"deny\""),
+        "wildcards must be deny"
+    );
+    assert!(
+        !keys.iter().any(|l| l.starts_with("ignore=")),
+        "deny.toml must not ignore advisories"
+    );
+}
