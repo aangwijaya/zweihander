@@ -5,6 +5,7 @@ members = [
     "crates/zwei-code",
     "crates/zwei-coding-agent",
     "crates/zwei-tui",
+    "crates/zwei-wasm",
 ]
 
 [workspace.package]
@@ -34,3 +35,9 @@ strip = true
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The web build (M6W): like release, but keeps the `target_features` section
+# that wasm-bindgen reads; wasm-bindgen drops the remaining names itself.
+[profile.wasm]
+inherits = "release"
+strip = false
