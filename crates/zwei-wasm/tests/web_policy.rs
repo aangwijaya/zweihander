@@ -17,6 +17,9 @@ use serde_json::Value;
 
 const CSP: &str = "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
 const REPO_URL: &str = "https://github.com/aangwijaya/zweihander";
+/// The only URL `package-lock.json` may hold; it is build tooling, never
+/// served, so it is checked here instead of by the page URL policy.
+const NPM_TYPESCRIPT: &str = "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz";
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -440,6 +443,22 @@ fn package_and_toolchain_are_minimal() {
         Some("6.0.3"),
         "package-lock must resolve typescript 6.0.3"
     );
+    // A real lockfile: only TypeScript, fetched from the npm registry and
+    // pinned by hash, so `npm ci` checks what it installs.
+    assert_eq!(packages.len(), 2, "package-lock holds only typescript");
+    let typescript = &packages["node_modules/typescript"];
+    assert_eq!(
+        typescript.get("resolved").and_then(Value::as_str),
+        Some(NPM_TYPESCRIPT),
+        "package-lock must resolve typescript from the npm registry"
+    );
+    assert!(
+        typescript
+            .get("integrity")
+            .and_then(Value::as_str)
+            .is_some_and(|i| i.starts_with("sha512-")),
+        "package-lock must pin typescript by a sha512 integrity hash"
+    );
 
     let tsconfig = json(&root.join("tsconfig.json"));
     let options = tsconfig
@@ -587,6 +606,9 @@ fn web_sources_follow_the_network_policy() {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
+        if path.file_name().is_some_and(|n| n == "package-lock.json") {
+            continue;
+        }
         check_urls(&path, &text);
         check_forbidden_apis(&path, &text, false);
         if path.extension().and_then(|e| e.to_str()) == Some("html") {

@@ -181,6 +181,12 @@ function stripRootSegment(path: string): string {
  * `zwei_code::select::PRUNED_DIRS` (checked by `web_policy.rs`).
  */
 const PRUNED_DIRS = [".git", "node_modules", "vendor", "dist", "build"];
+/**
+ * Largest `.zip` read into memory. The archive is copied into the Worker's
+ * wasm memory, so a bigger one could crash the tab before `add_zip` can
+ * apply the 20,000-file / 200 MB cap.
+ */
+const MAX_ZIP_BYTES = 512 * 1024 * 1024;
 /** Largest file the walk reads, ignore files included: 1 MiB. */
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -288,8 +294,11 @@ function handleProgress(update: ProgressMessage): void {
 
 function cliErrorDetail(error: ApiErrorBody): string {
   const parts: string[] = [];
-  if (typeof error.files === "number" && typeof error.bytes === "number") {
-    parts.push(`${formatNumber(error.files)} files, ${formatBytes(error.bytes)}`);
+  if (typeof error.files === "number") {
+    parts.push(`${formatNumber(error.files)} files`);
+  }
+  if (typeof error.bytes === "number") {
+    parts.push(formatBytes(error.bytes));
   }
   const limits: string[] = [];
   if (typeof error.max_files === "number") {
@@ -300,7 +309,13 @@ function cliErrorDetail(error: ApiErrorBody): string {
   }
   const size = parts.length > 0 ? ` (${parts.join(", ")})` : "";
   const limit = limits.length > 0 ? ` Limit: ${limits.join(" or ")}.` : "";
-  return `This selection is too large for the browser${size}.${limit} Use the CLI instead.`;
+  // Only the .zip size check leaves out a file count: unzipping helps there,
+  // because the folder walk never reads pruned directories.
+  const next =
+    typeof error.files === "number"
+      ? "Use the CLI instead."
+      : "Unzip it and choose the folder, or use the CLI.";
+  return `This selection is too large for the browser${size}.${limit} ${next}`;
 }
 
 function showError(error: ApiErrorBody): void {
@@ -417,6 +432,14 @@ function startFolderScan(picked: PickedFile[]): Promise<void> {
 
 function startZipScan(file: File): Promise<void> {
   return runWithSession(async (session) => {
+    if (file.size > MAX_ZIP_BYTES) {
+      throw {
+        error: "use_cli",
+        message: "The .zip is too large to open in the browser.",
+        bytes: file.size,
+        max_bytes: MAX_ZIP_BYTES,
+      } satisfies ApiErrorBody;
+    }
     statusLine.textContent = "Reading .zip…";
     progressBar.hidden = false;
     progressBar.removeAttribute("value");
