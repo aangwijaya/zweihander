@@ -837,3 +837,157 @@ fn every_severity_badge_has_its_theme_colour() {
         );
     }
 }
+
+// ---- Long text in Detail wraps instead of being cut at the border ----
+
+fn long_finding() -> Finding {
+    let mut f = code(
+        "rule.long",
+        Severity::High,
+        Status::Fail,
+        Exposure::Internet,
+    );
+    f.description = "word ".repeat(60) + "DESCEND";
+    f.remediation = "step ".repeat(80) + "REMEND";
+    f.assumptions = vec!["ASSUMEEND".into()];
+    f
+}
+
+#[test]
+fn wrap_keeps_every_row_within_the_width_and_loses_no_text() {
+    let s = "Rotate or revoke the key in the OpenAI console, then store it in a secret manager.";
+    for width in [1, 5, 12, 30, 80, 200] {
+        let rows = ui::wrap(s, width);
+        for r in &rows {
+            assert!(
+                ui::width_of(r) <= width.max(1),
+                "row {r:?} wider than {width}"
+            );
+        }
+        let joined: String = rows.concat();
+        let squeezed: String = s.chars().filter(|c| *c != ' ').collect();
+        assert_eq!(
+            joined.replace(' ', ""),
+            squeezed,
+            "text lost at width {width}"
+        );
+    }
+    assert_eq!(ui::wrap("alpha beta gamma", 11), ["alpha beta", "gamma"]);
+    assert_eq!(ui::wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+    assert_eq!(ui::wrap("    indented-long-token", 10)[0], "    indent");
+    assert_eq!(ui::wrap("short", 0), ["short"]);
+}
+
+#[test]
+fn detail_panel_wraps_long_lines() {
+    let mut app = loaded(vec![long_finding()]);
+    let (_, areas) = render(120, 60, &app);
+    app.set_detail_width(areas.detail_text_width());
+    let (term, areas) = render(120, 60, &app);
+    let text = screen(&term);
+    assert!(text.contains("DESCEND"), "description cut off:\n{text}");
+    let inner = areas.detail_inner();
+    assert_eq!(areas.detail_text_width(), inner.width);
+    let buf = term.backend().buffer();
+    let rows_with_step = (inner.y..inner.y + inner.height)
+        .filter(|&y| row_of(buf, y).contains("step step"))
+        .count();
+    assert!(rows_with_step >= 2, "remediation is not wrapped:\n{text}");
+}
+
+#[test]
+fn detail_popup_wraps_at_its_own_width() {
+    let mut app = loaded(vec![long_finding()]);
+    force_mode(&mut app, Mode::DetailPopup);
+    let (_, areas) = render(120, 60, &app);
+    assert!(
+        areas.detail_text_width() > areas.detail_inner().width,
+        "popup is wider than the panel"
+    );
+    app.set_detail_width(areas.detail_text_width());
+    let (term, _) = render(120, 60, &app);
+    let text = screen(&term);
+    for end in ["DESCEND", "REMEND", "ASSUMEEND"] {
+        assert!(text.contains(end), "{end} cut off in the popup:\n{text}");
+    }
+}
+
+#[test]
+fn detail_scrolls_to_the_last_wrapped_row() {
+    // Far more wrapped rows than logical lines, so a limit counted in lines falls short.
+    let mut f = long_finding();
+    f.description = "word ".repeat(500) + "DESCEND";
+    let mut app = loaded(vec![f]);
+    let (_, areas) = render(100, 30, &app);
+    app.set_detail_width(areas.detail_text_width());
+    while app.panel() != zwei_tui::app::Panel::Detail {
+        press(&mut app, KeyCode::Tab);
+    }
+    ch(&mut app, 'G');
+    let (term, areas) = render(100, 30, &app);
+    let inner = areas.detail_inner();
+    let buf = term.backend().buffer();
+    let body: Vec<String> = (inner.y..inner.y + inner.height)
+        .map(|y| row_of(buf, y))
+        .collect();
+    assert!(
+        body.iter().any(|r| r.contains("Assumption: ASSUMEEND")),
+        "G must reach the last wrapped row:\n{}",
+        body.join("\n")
+    );
+}
+
+// ---- Header shows the scanned repo, not the path as typed ----
+
+#[test]
+fn home_relative_shortens_only_paths_inside_home() {
+    use std::path::Path;
+    let home = Some(Path::new("/home/demo"));
+    assert_eq!(
+        ui::home_relative(Path::new("/home/demo/projects/toko"), home),
+        "~/projects/toko"
+    );
+    assert_eq!(ui::home_relative(Path::new("/home/demo"), home), "~");
+    assert_eq!(
+        ui::home_relative(Path::new("/home/demolition/x"), home),
+        "/home/demolition/x"
+    );
+    assert_eq!(ui::home_relative(Path::new("/srv/app"), home), "/srv/app");
+    assert_eq!(ui::home_relative(Path::new("/srv/app"), None), "/srv/app");
+    assert_eq!(
+        ui::home_relative(Path::new("/srv/app"), Some(Path::new("/"))),
+        "/srv/app"
+    );
+    assert_eq!(
+        ui::home_relative(Path::new("/x/y"), Some(Path::new("rel"))),
+        "/x/y"
+    );
+}
+
+#[test]
+fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
+    let mut r = report(data(3));
+    r.targets = vec![Target::Codebase {
+        path: ".".into(),
+        git_commit: Some("a0866ba1234".into()),
+        files_scanned: 3,
+    }];
+    let mut app = App::new();
+    app.finish(r.clone());
+    let (term, _) = render(120, 40, &app);
+    let first = row_of(term.backend().buffer(), 0);
+    assert!(
+        first.contains("ZWEIHANDER ─ . · git a0866ba"),
+        "saved Report keeps its path: {first}"
+    );
+
+    let mut app = App::new();
+    app.set_code_root("~/projects/toko".into());
+    app.finish(r);
+    let (term, _) = render(120, 40, &app);
+    let first = row_of(term.backend().buffer(), 0);
+    assert!(
+        first.contains("ZWEIHANDER ─ ~/projects/toko · git a0866ba"),
+        "header: {first}"
+    );
+}

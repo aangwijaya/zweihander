@@ -151,6 +151,11 @@ pub struct App {
     /// Identity of the selected Finding, so a refresh can find it again.
     sel_key: Option<Key>,
     detail_scroll: usize,
+    /// Width the Detail text wraps at, from the last frame (0 before the first).
+    detail_width: u16,
+    /// The scanned repo as the header shows it (resolved, `~` for home), when
+    /// this session scanned one; a saved Report keeps its own path.
+    code_root: Option<String>,
 
     panel: Panel,
     mode: Mode,
@@ -189,6 +194,8 @@ impl App {
             selected: None,
             sel_key: None,
             detail_scroll: 0,
+            detail_width: 0,
+            code_root: None,
             panel: Panel::Findings,
             mode: Mode::Normal,
             menu_row: 0,
@@ -349,6 +356,13 @@ impl App {
     }
     pub fn targets(&self) -> &[Target] {
         &self.targets
+    }
+    /// Show `shown` as the repo path in the header (see [`crate::ui::home_relative`]).
+    pub fn set_code_root(&mut self, shown: String) {
+        self.code_root = Some(shown);
+    }
+    pub fn code_root(&self) -> Option<&str> {
+        self.code_root.as_deref()
     }
     pub fn view(&self) -> ViewKind {
         self.view
@@ -563,8 +577,24 @@ impl App {
     }
 
     fn clamp_scroll(&mut self) {
-        let max = self.detail_lines().len().saturating_sub(1);
+        let max = self.detail_rows().saturating_sub(1);
         self.detail_scroll = self.detail_scroll.min(max);
+    }
+
+    /// Rows the Detail text takes once wrapped at the last drawn width.
+    fn detail_rows(&self) -> usize {
+        let width = usize::from(self.detail_width);
+        self.detail_lines()
+            .iter()
+            .map(|l| crate::ui::wrap(l, width).len())
+            .sum()
+    }
+
+    /// Record the width the Detail text was wrapped at (see
+    /// [`crate::ui::Areas::detail_text_width`]), so scrolling reaches the last row.
+    pub fn set_detail_width(&mut self, width: u16) {
+        self.detail_width = width;
+        self.clamp_scroll();
     }
 
     fn set_selected(&mut self, row: usize) {
@@ -722,7 +752,7 @@ impl App {
             }
             Panel::Detail => {
                 self.detail_scroll = if end {
-                    self.detail_lines().len().saturating_sub(1)
+                    self.detail_rows().saturating_sub(1)
                 } else {
                     0
                 };

@@ -387,6 +387,10 @@ fn event_loop(
     saved: Option<Report>,
 ) -> io::Result<u8> {
     let mut app = App::new();
+    if let Some(root) = &session.root {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        app.set_code_root(ui::home_relative(root, home.as_deref()));
+    }
     let mut scans = Scans::new();
     match saved {
         Some(report) => app.finish(report),
@@ -411,6 +415,7 @@ fn event_loop(
         }
         if dirty {
             terminal.draw(|frame| areas = ui::draw(frame, &app))?;
+            app.set_detail_width(areas.detail_text_width());
             dirty = false;
         }
 

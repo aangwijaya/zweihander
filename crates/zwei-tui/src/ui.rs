@@ -62,6 +62,8 @@ pub struct Areas {
     findings: Rect,
     detail: Rect,
     detail_inner: Rect,
+    /// Width the Detail text wraps at: the popup's when it is open.
+    detail_text_width: u16,
     view_offset: usize,
     view_rows: Vec<Rect>,
     findings_offset: usize,
@@ -89,6 +91,11 @@ impl Areas {
     /// The Detail panel's content area (no border).
     pub fn detail_inner(&self) -> Rect {
         self.detail_inner
+    }
+
+    /// Width the Detail text wraps at; pass it to [`App::set_detail_width`].
+    pub fn detail_text_width(&self) -> u16 {
+        self.detail_text_width
     }
 
     /// What the mouse at `(col, row)` points at, accounting for table scroll.
@@ -184,6 +191,10 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         findings: findings_area,
         detail: detail_area,
         detail_inner: detail_rect,
+        detail_text_width: match (app.mode(), popup) {
+            (Mode::DetailPopup, Some(p)) => p.width.saturating_sub(2),
+            _ => detail_rect.width,
+        },
         view_offset,
         view_rows: view_row_rects,
         findings_offset,
@@ -214,9 +225,65 @@ fn panel_block(title: &str, focused: bool) -> Block<'static> {
         .title_top(Line::styled(title.to_string(), title_style(focused)))
 }
 
+/// `path` for the header: `~` or `~/…` when it lies inside `home`, as is otherwise.
+pub fn home_relative(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    if let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some())
+        && let Ok(rest) = path.strip_prefix(home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
+}
+
 /// Display width in terminal cells.
 pub fn width_of(s: &str) -> usize {
     s.cell_width() as usize
+}
+
+/// `s` broken into rows of at most `width` cells, at the last space where
+/// possible and mid-word otherwise. The Detail panel and popup render these
+/// rows, and [`App`] counts them to bound scrolling, so both agree.
+/// `width == 0` (not drawn yet) keeps `s` as one row.
+pub fn wrap(s: &str, width: usize) -> Vec<String> {
+    if width == 0 || width_of(s) <= width {
+        return vec![s.to_string()];
+    }
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    // Byte index of the last space in `row` that a row may break at.
+    let mut space: Option<usize> = None;
+    for c in s.chars() {
+        let w = char_width(c);
+        while used + w > width && !row.is_empty() {
+            match space.take() {
+                Some(at) => {
+                    let rest = row[at + 1..].to_string();
+                    row.truncate(at);
+                    rows.push(std::mem::replace(&mut row, rest));
+                }
+                None => rows.push(std::mem::take(&mut row)),
+            }
+            used = width_of(&row);
+        }
+        if c == ' ' {
+            if row.is_empty() && !rows.is_empty() {
+                continue;
+            }
+            // Never break inside the leading indent: that would leave an empty row.
+            if !row.trim_start().is_empty() {
+                space = Some(row.len());
+            }
+        }
+        row.push(c);
+        used += w;
+    }
+    rows.push(row);
+    rows
 }
 
 fn char_width(c: char) -> usize {
@@ -288,14 +355,14 @@ fn centered_fixed(area: Rect, width: u16, height: u16) -> Rect {
 
 /// The target summary `Header` shows after the name: repo path + commit, or
 /// host + OS + privilege, and so on.
-fn target_summary(targets: &[Target]) -> String {
+fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
     let mut parts = Vec::new();
     for target in targets {
         match target {
             Target::Codebase {
                 path, git_commit, ..
             } => {
-                let mut s = escape_invisible(path);
+                let mut s = escape_invisible(code_root.unwrap_or(path));
                 if let Some(commit) = git_commit {
                     let short: String = escape_invisible(commit).chars().take(7).collect();
                     s.push_str(&format!(" · git {short}"));
@@ -428,7 +495,10 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         .title_top(Line::from(vec![
             Span::styled("◆ ZWEIHANDER", Style::new().fg(theme::ACCENT)),
             Span::styled(" ─ ", Style::new().fg(theme::MUTED)),
-            Span::styled(target_summary(app.targets()), Style::new().fg(theme::TEXT)),
+            Span::styled(
+                target_summary(app.targets(), app.code_root()),
+                Style::new().fg(theme::TEXT),
+            ),
         ]));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -669,7 +739,7 @@ fn finding_row(f: &Finding, show_area: bool, title_width: usize) -> Row<'static>
     }
 }
 
-fn detail_text(app: &App) -> Vec<Line<'static>> {
+fn detail_text(app: &App, width: u16) -> Vec<Line<'static>> {
     let lines = app.detail_lines();
     let location_line = app
         .selected_finding()
@@ -698,7 +768,9 @@ fn detail_text(app: &App) -> Vec<Line<'static>> {
         } else if in_snippet && s.is_empty() {
             in_snippet = false;
         }
-        out.push(Line::styled(s, style));
+        for row in wrap(&s, width as usize) {
+            out.push(Line::styled(row, style));
+        }
     }
     out
 }
@@ -719,7 +791,7 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
-        Paragraph::new(detail_text(app))
+        Paragraph::new(detail_text(app, inner.width))
             .style(Style::new().fg(theme::TEXT))
             .scroll((app.detail_scroll() as u16, 0)),
         inner,
@@ -780,7 +852,7 @@ fn render_detail_popup(frame: &mut Frame, size: Rect, app: &App) -> Rect {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
-        Paragraph::new(detail_text(app))
+        Paragraph::new(detail_text(app, inner.width))
             .style(Style::new().fg(theme::TEXT))
             .scroll((app.detail_scroll() as u16, 0)),
         inner,
