@@ -9,6 +9,7 @@
 //! embeds Rule text with documentation links and cannot make requests on its
 //! own.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -670,4 +671,590 @@ fn pruned_dirs_match_the_cli_walk() {
         .expect("main.ts declares PRUNED_DIRS");
     let names: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
     assert_eq!(names, zwei_code::select::PRUNED_DIRS, "main.ts PRUNED_DIRS");
+}
+
+/// Parses `TEXT` from `web/src/i18n.ts`. Every entry is one line:
+/// `"key": { en: "...", id: "..." },`.
+fn parse_text_entries(i18n: &str) -> Vec<(String, String, String)> {
+    let marker = "export const TEXT: Record<string, UiText> = {";
+    let start = i18n
+        .find(marker)
+        .unwrap_or_else(|| panic!("i18n.ts must declare TEXT"))
+        + marker.len();
+    let body = &i18n[start..];
+    let end = body
+        .find("\n};")
+        .unwrap_or_else(|| panic!("i18n.ts TEXT object must close with }};"));
+    let mut entries = Vec::new();
+    for (index, raw_line) in body[..end].lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let rest = line
+            .strip_prefix('"')
+            .unwrap_or_else(|| panic!("i18n.ts TEXT line {}: expected key: {line}", index + 1));
+        let key_end = rest
+            .find("\": { en: \"")
+            .unwrap_or_else(|| panic!("i18n.ts TEXT line {}: malformed entry: {line}", index + 1));
+        let key = rest[..key_end].to_string();
+        let after_key = &rest[key_end + "\": { en: \"".len()..];
+        let en_end = after_key
+            .find("\", id: \"")
+            .unwrap_or_else(|| panic!("i18n.ts TEXT line {}: missing id: {line}", index + 1));
+        let en = after_key[..en_end].to_string();
+        let after_en = &after_key[en_end + "\", id: \"".len()..];
+        let id_end = after_en
+            .find("\" },")
+            .unwrap_or_else(|| panic!("i18n.ts TEXT line {}: malformed end: {line}", index + 1));
+        let id = after_en[..id_end].to_string();
+        let tail = &after_en[id_end + "\" },".len()..];
+        assert!(
+            tail.trim().is_empty(),
+            "i18n.ts TEXT line {}: trailing text: {line}",
+            index + 1
+        );
+        assert!(!key.is_empty(), "empty key in i18n.ts");
+        assert!(!en.trim().is_empty(), "{key}: empty en text");
+        assert!(!id.trim().is_empty(), "{key}: empty id text");
+        entries.push((key, en, id));
+    }
+    assert!(!entries.is_empty(), "i18n.ts TEXT must not be empty");
+    let mut keys: Vec<&str> = entries.iter().map(|(k, _, _)| k.as_str()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), entries.len(), "duplicate key in i18n.ts");
+    entries
+}
+
+/// Every `t("key")` call in a TypeScript source. The `t` must start a word
+/// so helpers such as `parseInt("…")` do not match.
+fn t_call_keys(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let needle = b"t(\"";
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if prev_ok {
+                let start = i + needle.len();
+                if let Some(end) = text[start..].find('"') {
+                    out.push(text[start..start + end].to_string());
+                    i = start + end + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn html_i18n_keys(html: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for (start, end) in tag_ranges(html) {
+        let attrs = parse_attrs(&html[start..end]);
+        for (name, value) in &attrs {
+            if name == "data-i18n" || name.starts_with("data-i18n-") {
+                keys.push(value.clone());
+            }
+        }
+    }
+    keys
+}
+
+/// Every text node and visible string attribute in `index.html` must be
+/// tied to a key that exists in `en` and `id`.
+fn check_html_i18n(path: &Path, html: &str, keys: &BTreeSet<String>) {
+    let tags = tag_ranges(html);
+    let mut stack: Vec<bool> = Vec::new();
+    let mut pos = 0;
+    for &(start, end) in &tags {
+        let gap = &html[pos..start];
+        if !gap.trim().is_empty() && !stack.iter().any(|has| *has) {
+            panic!(
+                "{}: UI text without data-i18n: {:?}",
+                path.display(),
+                gap.trim()
+            );
+        }
+        let tag = &html[start..end];
+        let trimmed = tag.trim_start_matches('<').trim_start();
+        let attrs = parse_attrs(tag);
+        if trimmed.starts_with('/') {
+            stack.pop();
+        } else {
+            let name = tag_name(tag);
+            for (attr_name, value) in &attrs {
+                if attr_name == "data-i18n" || attr_name.starts_with("data-i18n-") {
+                    assert!(
+                        keys.contains(value),
+                        "{}: unknown i18n key `{value}`",
+                        path.display()
+                    );
+                }
+            }
+            if attr(&attrs, "placeholder").is_some_and(|v| !v.is_empty()) {
+                assert!(
+                    attr(&attrs, "data-i18n-placeholder").is_some(),
+                    "{}: placeholder without data-i18n-placeholder",
+                    path.display()
+                );
+            }
+            if attr(&attrs, "aria-label").is_some_and(|v| !v.is_empty()) {
+                assert!(
+                    attr(&attrs, "data-i18n-aria-label").is_some(),
+                    "{}: aria-label without data-i18n-aria-label",
+                    path.display()
+                );
+            }
+            let is_void = matches!(
+                name.as_str(),
+                "area"
+                    | "base"
+                    | "br"
+                    | "col"
+                    | "embed"
+                    | "hr"
+                    | "img"
+                    | "input"
+                    | "link"
+                    | "meta"
+                    | "param"
+                    | "source"
+                    | "track"
+                    | "wbr"
+            ) || name.starts_with('!')
+                || tag.trim_end().ends_with("/>");
+            if !is_void {
+                stack.push(attrs.iter().any(|(n, _)| n == "data-i18n"));
+            }
+        }
+        pos = end;
+    }
+    if !html[pos..].trim().is_empty() && !stack.iter().any(|has| *has) {
+        panic!("{}: trailing UI text without data-i18n", path.display());
+    }
+}
+
+#[test]
+fn no_storage_except_the_language_key() {
+    let root = web_root();
+    let language_module = root.join("src/i18n.ts");
+    let forbidden_url_state = [
+        "URLSearchParams",
+        "location.search",
+        "location.hash",
+        "history.pushState",
+        "history.replaceState",
+    ];
+    for path in source_files(&root) {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if path.file_name().is_some_and(|n| n == "package-lock.json") {
+            continue;
+        }
+        assert!(
+            !text.contains("sessionStorage"),
+            "{}: sessionStorage is forbidden",
+            path.display()
+        );
+        assert!(
+            !text.contains("indexedDB"),
+            "{}: indexedDB is forbidden",
+            path.display()
+        );
+        if path != language_module {
+            assert!(
+                !text.contains("localStorage"),
+                "{}: localStorage is only allowed for the language key in i18n.ts",
+                path.display()
+            );
+        }
+        for token in forbidden_url_state {
+            assert!(
+                !text.contains(token),
+                "{}: pasted input must not use URL state (`{token}`)",
+                path.display()
+            );
+        }
+    }
+
+    let i18n = read(&language_module);
+    assert!(
+        i18n.contains("const LANG_KEY = \"zwei.lang\";"),
+        "one language key constant"
+    );
+    assert_eq!(
+        i18n.matches("localStorage.").count(),
+        2,
+        "only getItem and setItem for the language key"
+    );
+    assert!(
+        i18n.contains("localStorage.getItem(LANG_KEY)"),
+        "reads only LANG_KEY"
+    );
+    assert!(
+        i18n.contains("localStorage.setItem(LANG_KEY, lang)"),
+        "writes only LANG_KEY"
+    );
+    for forbidden in [
+        "localStorage.clear",
+        "localStorage.removeItem",
+        "localStorage.key",
+        "localStorage.length",
+    ] {
+        assert!(!i18n.contains(forbidden), "forbidden {forbidden}");
+    }
+    assert!(
+        i18n.contains("stored === \"id\" ? \"id\" : \"en\""),
+        "English is the default language"
+    );
+}
+
+/// Top-level arguments of every call to `name(` in a TypeScript source.
+fn call_arguments(text: &str, name: &str) -> Vec<Vec<String>> {
+    let needle = format!("{name}(");
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut search = 0;
+    while let Some(found) = text[search..].find(&needle) {
+        let start = search + found;
+        let open = start + needle.len() - 1;
+        let prev_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        if !prev_ok {
+            search = open + 1;
+            continue;
+        }
+        let mut args = Vec::new();
+        let mut arg_start = open + 1;
+        let mut i = open + 1;
+        let mut depth = 1usize;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' | b'`' => quote = Some(b),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let arg = text[arg_start..i].trim();
+                        if !arg.is_empty() {
+                            args.push(arg.to_string());
+                        }
+                        break;
+                    }
+                }
+                b',' if depth == 1 => {
+                    args.push(text[arg_start..i].trim().to_string());
+                    arg_start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push(args);
+        search = i + 1;
+    }
+    out
+}
+
+#[test]
+fn every_ui_string_has_en_and_id() {
+    let root = web_root();
+    let i18n_path = root.join("src/i18n.ts");
+    let i18n = read(&i18n_path);
+    let entries = parse_text_entries(&i18n);
+    let keys: BTreeSet<String> = entries.iter().map(|(k, _, _)| k.clone()).collect();
+
+    let index_path = root.join("index.html");
+    let index = read(&index_path);
+    check_html_i18n(&index_path, &index, &keys);
+    let mut used: BTreeSet<String> = html_i18n_keys(&index).into_iter().collect();
+
+    for path in source_files(&root) {
+        if path.extension().and_then(|e| e.to_str()) != Some("ts") {
+            continue;
+        }
+        let text = read(&path);
+        assert!(
+            !text.contains("t(`"),
+            "{}: i18n keys must be literal, not template strings",
+            path.display()
+        );
+        for key in t_call_keys(&text) {
+            assert!(
+                keys.contains(&key),
+                "{}: unknown i18n key `{key}`",
+                path.display()
+            );
+            used.insert(key);
+        }
+    }
+    for (key, _, _) in &entries {
+        assert!(used.contains(key), "i18n key `{key}` is never used");
+    }
+
+    // Rendered UI text in the main module must come from t(...), not from a
+    // hardcoded string literal.
+    for rel in ["src/main.ts"] {
+        let text = read(&root.join(rel));
+        for (number, line) in text.lines().enumerate() {
+            if let Some(pos) = line.find(".textContent = ") {
+                let rhs = line[pos + ".textContent = ".len()..].trim();
+                let hardcoded =
+                    (rhs.starts_with('"') && !rhs.starts_with("\"\"")) || rhs.starts_with('`');
+                assert!(
+                    !hardcoded,
+                    "{rel}:{}: textContent uses a hardcoded UI string: {line}",
+                    number + 1
+                );
+            }
+        }
+        for args in call_arguments(&text, "makeElement") {
+            if let Some(third) = args.get(2) {
+                let hardcoded = (third.starts_with('"') && third != "\"\"")
+                    || third.starts_with('\'')
+                    || third.starts_with('`');
+                assert!(
+                    !hardcoded,
+                    "{rel}: makeElement text uses a hardcoded UI string: {third}"
+                );
+            }
+        }
+        for args in call_arguments(&text, "createTextNode") {
+            if let Some(first) = args.first()
+                && (first.starts_with('"') || first.starts_with('\'') || first.starts_with('`'))
+            {
+                assert!(
+                    !strip_placeholders(first).chars().any(char::is_alphabetic),
+                    "{rel}: createTextNode uses a hardcoded UI string: {first}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn language_choice_reaches_every_report_path() {
+    let main = read(&web_root().join("src/main.ts"));
+    for needle in [
+        "type: \"scan-begin\", lang: currentLang",
+        "type: \"scan-zip\", lang: currentLang",
+        "relabel(open.reportJson, currentLang)",
+        "reportMarkdown(relabeled, currentLang)",
+        "reportMarkdown(reportJson, currentLang)",
+        "paste(\"secrets\", text, currentLang)",
+        "paste(baasKind.value, text, currentLang)",
+        "langToggle.disabled = value;",
+    ] {
+        assert!(
+            main.contains(needle),
+            "main.ts must pass currentLang or lock the toggle while busy: `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn textareas_disable_autocomplete_and_spellcheck() {
+    let index = read(&web_root().join("index.html"));
+    let mut textareas = 0;
+    for (start, end) in tag_ranges(&index) {
+        let tag = &index[start..end];
+        if tag_name(tag) != "textarea" {
+            continue;
+        }
+        let attrs = parse_attrs(tag);
+        assert_eq!(
+            attr(&attrs, "autocomplete"),
+            Some("off"),
+            "index.html: textarea must set autocomplete=\"off\" so browsers do not restore pasted secrets: {tag}"
+        );
+        // Cloud spell checkers (Chrome enhanced, Edge) send the text away.
+        assert_eq!(
+            attr(&attrs, "spellcheck"),
+            Some("false"),
+            "index.html: textarea must set spellcheck=\"false\" so pasted secrets stay local: {tag}"
+        );
+        textareas += 1;
+    }
+    assert_eq!(
+        textareas, 3,
+        "index.html must have paste, JWT, and rules textareas"
+    );
+}
+
+#[test]
+fn tools_tabs_language_toggle_and_page_text_are_wired() {
+    let root = web_root();
+    let index = read(&root.join("index.html"));
+    let main = read(&root.join("src/main.ts"));
+
+    let tags = tag_ranges(&index);
+    let mut ids = Vec::new();
+    let mut baas_kinds = Vec::new();
+    for &(start, end) in &tags {
+        let tag = &index[start..end];
+        let attrs = parse_attrs(tag);
+        if let Some(id) = attr(&attrs, "id") {
+            ids.push(id.to_string());
+        }
+        if tag_name(tag) == "option"
+            && let Some(value) = attr(&attrs, "value")
+        {
+            baas_kinds.push(value.to_string());
+        }
+    }
+    for id in [
+        "tab-paste",
+        "tab-jwt",
+        "tab-baas",
+        "panel-paste",
+        "panel-jwt",
+        "panel-baas",
+        "paste-text",
+        "paste-check",
+        "jwt-text",
+        "jwt-check",
+        "jwt-result",
+        "baas-kind",
+        "baas-text",
+        "baas-check",
+        "lang-toggle",
+        "tool-status",
+        "page-text",
+        "limits",
+    ] {
+        assert!(ids.iter().any(|have| have == id), "missing element #{id}");
+    }
+    for kind in ["supabase_sql", "firestore_rules", "rtdb_json"] {
+        assert!(
+            baas_kinds.iter().any(|have| have == kind),
+            "missing BaaS kind {kind}"
+        );
+    }
+    assert!(
+        index.contains("<html lang=\"en\">"),
+        "English must be the default document language"
+    );
+
+    let limits_start = index.find("id=\"limits\"").expect("limits list");
+    let limits_end = index[limits_start..]
+        .find("</ul>")
+        .map(|i| limits_start + i)
+        .expect("limits list closes");
+    let limits_html = &index[limits_start..limits_end];
+    let mut limit_keys = Vec::new();
+    for &(start, end) in &tag_ranges(limits_html) {
+        let tag = &limits_html[start..end];
+        let attrs = parse_attrs(tag);
+        if tag_name(tag) == "li"
+            && let Some(key) = attr(&attrs, "data-i18n")
+        {
+            limit_keys.push(key.to_string());
+        }
+    }
+    assert_eq!(
+        limit_keys,
+        vec![
+            "page.limit.lead",
+            "page.limit.exposure",
+            "page.limit.disk",
+            "page.limit.clean"
+        ],
+        "four README Limits points under the drop area"
+    );
+    assert!(
+        index.contains("data-i18n=\"page.local\""),
+        "text under the drop area must say it runs on your device"
+    );
+    assert!(
+        index.contains("data-i18n=\"page.cliOnly\""),
+        "page text must say Coding Agents and Host are CLI only"
+    );
+    assert!(
+        index.contains(&format!("href=\"{REPO_URL}\"")),
+        "CLI-only text must link to the CLI"
+    );
+
+    for needle in [
+        "paste(",
+        "jwt_inspect(",
+        "relabel(",
+        "\"secrets\"",
+        "loadLang(",
+        "saveLang(",
+        "new Worker(",
+    ] {
+        assert!(main.contains(needle), "main.ts must use `{needle}`");
+    }
+}
+
+/// A string or template literal with every `${...}` removed, braces matched.
+fn strip_placeholders(literal: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut chars = literal.chars().peekable();
+    while let Some(c) = chars.next() {
+        if depth == 0 && c == '$' && chars.peek() == Some(&'{') {
+            chars.next();
+            depth = 1;
+        } else if depth > 0 {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn page_limits_match_the_readme() {
+    let entries = parse_text_entries(&read(&web_root().join("src/i18n.ts")));
+    let readme = read(&workspace_root().join("README.md"));
+    let section = readme
+        .split("\n## Limits\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must have a Limits section");
+    let bullets: Vec<String> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(|l| l.replace("**", "").replace('`', ""))
+        .collect();
+    let page: Vec<&str> = [
+        "page.limit.lead",
+        "page.limit.exposure",
+        "page.limit.disk",
+        "page.limit.clean",
+    ]
+    .iter()
+    .map(|key| {
+        entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .map(|(_, en, _)| en.as_str())
+            .unwrap_or_else(|| panic!("missing {key}"))
+    })
+    .collect();
+    assert_eq!(page, bullets, "page Limits text must match README Limits");
 }

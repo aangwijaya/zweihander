@@ -97,7 +97,7 @@ function handleAdd(files: ScanFile[]): void {
 }
 
 function emitReport(scan: Scanner, lang: Lang): void {
-  progress("finishing", 0, 1, "Building report");
+  progress("finishing", 0, 1);
   const skippedJson = scan.skipped();
   const report = scan.finish();
   const summaryJson = summary(report);
@@ -123,7 +123,7 @@ function handleFinish(): void {
 
 async function handleZip(lang: Lang, bytes: ArrayBuffer): Promise<void> {
   await ready();
-  progress("zip", 0, 1, "Unpacking archive");
+  progress("zip", 0, 1);
   const scan = new Scanner(lang);
   try {
     scan.add_zip(new Uint8Array(bytes));
@@ -131,7 +131,7 @@ async function handleZip(lang: Lang, bytes: ArrayBuffer): Promise<void> {
     scan.free();
     throw error;
   }
-  progress("scanning", 1, 1, "Scanning files");
+  progress("scanning", 1, 1);
   emitReport(scan, lang);
 }
 
