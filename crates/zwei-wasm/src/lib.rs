@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod jwt;
 pub mod zip;
 
 use wasm_bindgen::prelude::*;
@@ -96,4 +97,15 @@ pub fn relabel(report_json: &str, lang: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn paste(kind: &str, text: &str, lang: &str) -> Result<String, JsValue> {
     api::paste(kind, text, lang).map_err(js_err)
+}
+
+/// See [`jwt::inspect`]; `now` is Unix seconds (from `Date.now() / 1000`).
+#[wasm_bindgen]
+pub fn jwt_inspect(text: &str, now: f64) -> Result<String, JsValue> {
+    let now = if now.is_finite() && now > 0.0 {
+        now as u64
+    } else {
+        0
+    };
+    jwt::inspect(text, now).map_err(js_err)
 }
