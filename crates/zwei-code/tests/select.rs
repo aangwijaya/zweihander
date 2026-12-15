@@ -326,3 +326,85 @@ fn scan_files_uses_the_injected_clock() {
         })
     ));
 }
+
+#[test]
+fn select_applies_the_exclude_file_of_a_nested_checkout_like_walk() {
+    let tmp = Tmp::new();
+    let root = tmp.root("nested-checkout");
+    write_str(&root, ".gitignore", "*.log\n");
+    write_str(&root, "lib/.git/info/exclude", "local.txt\n");
+    write_str(&root, "lib/local.txt", "excluded in lib\n");
+    write_str(&root, "lib/kept.txt", "kept\n");
+    write_str(&root, "lib/debug.log", "ignored by root\n");
+    write_str(&root, "local.txt", "the root has no such exclude\n");
+    // A plain directory named `exclude` is not a git exclude file.
+    write_str(&root, "docs/exclude/.gitignore", "*.md\n");
+    write_str(&root, "docs/exclude/a.md", "ignored here only\n");
+    write_str(&root, "docs/b.md", "kept\n");
+
+    let opts = WalkOpts::default();
+    let walked = walk(&root, &opts).expect("walk");
+    let ignores = vec![
+        (String::new(), "*.log\n".to_string()),
+        ("lib/.git/info".to_string(), "local.txt\n".to_string()),
+        ("docs/exclude".to_string(), "*.md\n".to_string()),
+    ];
+    let selected: Vec<String> = select(&listing(&root), &ignores, &opts)
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(selected, names(&walked), "select must match walk");
+    assert!(selected.contains(&"local.txt".to_string()));
+    assert!(selected.contains(&"docs/b.md".to_string()));
+    assert!(!selected.contains(&"lib/local.txt".to_string()));
+    assert!(!selected.contains(&"docs/exclude/a.md".to_string()));
+}
+
+#[test]
+fn a_line_of_exactly_1000_chars_is_not_minified() {
+    assert!(matches!(
+        classify(&"a".repeat(1000).into_bytes()),
+        Kind::Text(_)
+    ));
+}
+
+#[test]
+fn directory_entries_in_a_listing_are_never_selected() {
+    let entries = vec![
+        Entry {
+            path: PathBuf::from("src/"),
+            size: 0,
+        },
+        Entry {
+            path: PathBuf::from("src/a.rs"),
+            size: 1,
+        },
+    ];
+    let selection = select(&entries, &[], &WalkOpts::default());
+    assert_eq!(selection.files, vec![PathBuf::from("src/a.rs")]);
+}
+
+#[test]
+fn files_two_levels_under_an_ignored_directory_stay_ignored() {
+    let tmp = Tmp::new();
+    let root = tmp.root("deep-ignored");
+    write_str(&root, ".gitignore", "cache/\n!cache/sub/keep.txt\n");
+    write_str(&root, "cache/sub/keep.txt", "still ignored\n");
+    write_str(&root, "cache/sub/deeper/x.txt", "ignored\n");
+    write_str(&root, "src/cache.txt", "kept\n");
+
+    let opts = WalkOpts::default();
+    let walked = walk(&root, &opts).expect("walk");
+    let ignores = vec![(String::new(), "cache/\n!cache/sub/keep.txt\n".to_string())];
+    let selected: Vec<String> = select(&listing(&root), &ignores, &opts)
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(selected, names(&walked), "select must match walk");
+    assert_eq!(
+        selected,
+        vec![".gitignore".to_string(), "src/cache.txt".to_string()]
+    );
+}

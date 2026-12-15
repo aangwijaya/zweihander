@@ -4,7 +4,8 @@
 //! repository scanned in the browser selects the same files as the CLI.
 //! Everything here is pure: paths, sizes and ignore-file texts in memory.
 
-use std::ffi::OsStr;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 use ignore::Match;
@@ -111,8 +112,9 @@ pub enum Kind {
 ///
 /// `ignores` holds `(dir, text)` pairs for the ignore files: `dir` is the
 /// relative directory a `.gitignore` lives in (`""` for the repo root), and
-/// `.git/info/exclude` is passed with dir `.git/info` (its patterns apply
-/// from the root). An ignore file's patterns apply to paths under its
+/// a `.git/info/exclude` is passed with dir `<repo>/.git/info` (its patterns
+/// apply from `<repo>`, so `.git/info` is the root and `lib/.git/info` a
+/// nested checkout at `lib`, as in the CLI walk). An ignore file's patterns apply to paths under its
 /// directory; nested files override shallower ones; a path under an ignored
 /// directory is never re-included. The `.git`, `node_modules`, `vendor`,
 /// `dist`, and `build` directories are skipped at any depth below the root,
@@ -121,6 +123,7 @@ pub enum Kind {
 /// left out.
 pub fn select(entries: &[Entry], ignores: &[(String, String)], opts: &WalkOpts) -> Selection {
     let ignores = compile_ignores(ignores);
+    let mut dirs = HashMap::new();
     let mut selection = Selection::default();
     for entry in entries {
         let path = entry.path.as_path();
@@ -140,7 +143,7 @@ pub fn select(entries: &[Entry], ignores: &[(String, String)], opts: &WalkOpts) 
         {
             continue;
         }
-        if ignored_by_ancestor(&ignores, &components) {
+        if ignored_by_ancestor(&ignores, &components, &mut dirs) {
             continue;
         }
         if matches_ignores(&ignores, path, false) == Some(true) {
@@ -204,7 +207,7 @@ fn is_directory_entry(path: &Path) -> bool {
 }
 
 struct IgnoreFile {
-    base: PathBuf,
+    base: Vec<OsString>,
     exclude: bool,
     matcher: Gitignore,
 }
@@ -216,7 +219,10 @@ fn compile_ignores(ignores: &[(String, String)]) -> Vec<IgnoreFile> {
             let (base, exclude) = normalize_ignore_dir(dir);
             let matcher = build_matcher(&base, text);
             IgnoreFile {
-                base,
+                base: path_components(&base)
+                    .into_iter()
+                    .map(OsStr::to_os_string)
+                    .collect(),
                 exclude,
                 matcher,
             }
@@ -227,11 +233,16 @@ fn compile_ignores(ignores: &[(String, String)]) -> Vec<IgnoreFile> {
 fn normalize_ignore_dir(dir: &str) -> (PathBuf, bool) {
     let trimmed = dir.strip_prefix("./").unwrap_or(dir);
     let trimmed = trimmed.trim_end_matches('/');
-    if matches!(
-        trimmed,
-        ".git" | ".git/info" | ".git/info/exclude" | ".git/exclude"
-    ) {
+    let trimmed = if trimmed.ends_with(".git/info/exclude") {
+        trimmed.trim_end_matches("/exclude")
+    } else {
+        trimmed
+    };
+    if trimmed == ".git/info" {
         return (PathBuf::new(), true);
+    }
+    if let Some(repo) = trimmed.strip_suffix("/.git/info") {
+        return (PathBuf::from(repo), true);
     }
     if trimmed.is_empty() || trimmed == "." {
         return (PathBuf::new(), false);
@@ -261,16 +272,27 @@ fn build_matcher(base: &Path, text: &str) -> Gitignore {
 }
 
 /// True when an ancestor directory of `components` is ignored. Nothing under
-/// an ignored directory can be re-included by a negation.
-fn ignored_by_ancestor(ignores: &[IgnoreFile], components: &[&OsStr]) -> bool {
+/// an ignored directory can be re-included by a negation. `dirs` caches the
+/// answer per directory, so each directory is matched once per [`select`].
+fn ignored_by_ancestor(
+    ignores: &[IgnoreFile],
+    components: &[&OsStr],
+    dirs: &mut HashMap<PathBuf, bool>,
+) -> bool {
     let mut dir = PathBuf::new();
+    let mut ignored = false;
     for part in components.iter().take(components.len().saturating_sub(1)) {
         dir.push(part);
-        if matches_ignores(ignores, &dir, true) == Some(true) {
-            return true;
-        }
+        ignored = match dirs.get(&dir) {
+            Some(&known) => known,
+            None => {
+                let known = ignored || matches_ignores(ignores, &dir, true) == Some(true);
+                dirs.insert(dir.clone(), known);
+                known
+            }
+        };
     }
-    false
+    ignored
 }
 
 /// The deepest ignore file that matches `path` decides; `.gitignore` wins
@@ -281,7 +303,7 @@ fn matches_ignores(ignores: &[IgnoreFile], path: &Path, is_dir: bool) -> Option<
     let parent_parts = &path_parts[..path_parts.len().saturating_sub(1)];
     let mut best: Option<(usize, u8, bool)> = None;
     for ignore in ignores {
-        let base_parts = path_components(&ignore.base);
+        let base_parts = &ignore.base;
         if base_parts.len() > parent_parts.len()
             || !base_parts
                 .iter()
