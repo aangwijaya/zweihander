@@ -26,6 +26,12 @@ Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-ag
 - **No LLM inside.** Results are deterministic and repeatable (ADR 0008).
 - **Findings grouped by Exposure:** what the internet, a repo contributor, or a malicious document could reach, before what needs a foothold inside.
 
+<p align="center">
+  <img alt="zwei code . on a sample repo: Findings sorted by Exposure, a Detail with the masked secret, the category tree and live search" src="docs/media/zwei-tui.gif" width="900">
+</p>
+
+<sub>A sample repo built from the test fixtures; every secret in it is fake. Re-record with <code>docs/media/make-demo.sh</code>.</sub>
+
 ## What v0.1 checks
 
 **Your code**
@@ -41,6 +47,15 @@ Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-ag
 
 Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
 
+## Limits
+
+Zweihander reads files; it does not run your code, call your services or look at what is deployed.
+
+- **A Finding is a lead, not proof.** Patterns can miss a secret built at runtime, and can flag something harmless. Confidence says how sure a Rule is; `zwei-ignore` and `.zweiignore` record what you decided to accept.
+- **Exposure is a best guess.** Without your infrastructure, Zweihander assumes the most open case (a public repo, a served folder, no cloud firewall), writes that Assumption next to the Finding, and lowers its confidence. `zwei.toml` `[context]` tells it what is actually true.
+- **Only what is on disk.** Settings that live only in a dashboard (Supabase, Firebase) are out of sight, and Coding Agent settings kept in SQLite are reported as skipped, not guessed.
+- **A clean report is not a security audit.** It means none of these Rules matched.
+
 ## Next
 
 - **Host Scanner** (`zwei-host`): a static, read-only binary that audits a Linux server from the inside (accounts, SSH, filesystem, network, kernel, firewall), without opening a port.
@@ -51,7 +66,7 @@ The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md
 
 ## Bahasa Indonesia
 
-Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Setelah itu menyusul audit server Linux (Host Scanner) dan aplikasi web milik sendiri. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Setelah itu menyusul audit server Linux (Host Scanner) dan aplikasi web milik sendiri. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
 
 ## License
 
