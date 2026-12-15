@@ -9,7 +9,7 @@
 
 **Zweihander is a private, offline security auditor for developers.** It scans your repo and your dev machine for leaked secrets, exposed keys and risky config, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
 
-**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag (ADR 0007).
+**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
 > **Status:** v0.1.0, the first release. It covers your repo and your own machine.
 
@@ -22,8 +22,8 @@ cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
 Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
-- **Read-only.** It never changes the code or machines it audits (ADR 0006).
-- **No LLM inside.** Results are deterministic and repeatable (ADR 0008).
+- **Read-only.** It never changes the code or machines it audits.
+- **No LLM inside.** Results are deterministic and repeatable.
 - **Findings grouped by Exposure:** what the internet, a repo contributor, or a malicious document could reach, before what needs a foothold inside.
 
 <p align="center">
