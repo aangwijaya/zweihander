@@ -166,6 +166,11 @@ fn malformed_tokens_are_errors_not_panics() {
         "a.b.c.d",
         "eyJhbGciOiJIUzI1NiJ9.!!!.FAKE",
         "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9.FAKE!",
+        // Valid header and payload: only the part count or the alphabet
+        // check can reject these.
+        "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjEsIm4iOiJGQUtFIn0",
+        "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjEsIm4iOiJGQUtFIn0.FAKE*sig",
+        "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjEsIm4iOiJGQUtFIn0.FAKE+sig",
     ] {
         let err = inspect(bad, NOW).expect_err(bad);
         assert!(matches!(err, ApiError::BadInput(_)), "{bad:?}: {err:?}");
