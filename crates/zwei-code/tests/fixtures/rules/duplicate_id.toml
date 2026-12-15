@@ -1,0 +1,21 @@
+[[rule]]
+id = "config.twice"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''x'''
+cwe = ["CWE-489"]
+message = { en = "m", id = "m" }
+remediation = { en = "r", id = "r" }
+
+[[rule]]
+id = "config.twice"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''y'''
+cwe = ["CWE-489"]
+message = { en = "m2", id = "m2" }
+remediation = { en = "r2", id = "r2" }

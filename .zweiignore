@@ -1,0 +1,2 @@
+# Test fixtures and test sources hold fake secrets on purpose.
+crates/*/tests/**

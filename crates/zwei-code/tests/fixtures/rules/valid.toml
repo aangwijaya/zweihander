@@ -1,0 +1,34 @@
+# Two valid Rules: one with every optional field, one minimal.
+
+[[rule]]
+id = "secrets.example_token"
+category = "secrets"
+severity = "critical"
+confidence = "high"
+exposure = "repo"
+files = ["*.env", "!*.env.example", "config/**/*.yml"]
+pattern = '''(?i)example_token\s*=\s*"(ex_[a-z0-9]{16})"'''
+not_pattern = '''zwei-test-only'''
+cwe = ["CWE-798", "CWE-312"]
+owasp = ["A07:2021"]
+cvss = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+keywords = ["example_token", "ex_"]
+entropy = 3.5
+secret_group = 1
+allow = ['''^ex_EXAMPLE''', '''^ex_FAKE''']
+assumption = "repo is public"
+source = "gitleaks v8.30.1 generic-api-key"
+message = { en = "Hardcoded example token", id = "Token contoh tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager and rotate it.", id = "Pindahkan token ke secret manager lalu rotasi." }
+description = { en = "The token grants API access.", id = "Token ini memberi akses API." }
+
+[[rule]]
+id = "config.debug_mode"
+category = "config"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+pattern = '''DEBUG\s*=\s*True'''
+cwe = ["CWE-489"]
+message = { en = "Debug mode enabled", id = "Mode debug aktif" }
+remediation = { en = "Disable debug mode in production.", id = "Matikan mode debug di produksi." }

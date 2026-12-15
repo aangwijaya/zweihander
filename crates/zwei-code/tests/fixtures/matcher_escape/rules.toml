@@ -1,0 +1,40 @@
+# Test Rules for escaping hidden characters (M3.1). Every secret-shaped value
+# in the tests contains FAKE.
+
+[[rule]]
+id = "secrets.fake_token"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''zwt_FAKE[A-Za-z0-9]{16}'''
+keywords = ["zwt_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded fake token", id = "Token palsu tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+
+[[rule]]
+id = "config.marker"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "repo"
+pattern = '''MARK[^\n]*'''
+keywords = ["mark"]
+cwe = ["CWE-116"]
+message = { en = "Marker line", id = "Baris penanda" }
+remediation = { en = "Remove the marker.", id = "Hapus penanda." }
+
+# A secret that can contain a zero-width space, so masking must run on the
+# raw text before escaping.
+[[rule]]
+id = "secrets.fake_zw_token"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''zwz_FAKE[A-Za-z0-9\x{200B}]{16}'''
+keywords = ["zwz_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded fake token", id = "Token palsu tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }

@@ -1,1 +1,73 @@
-# zweihander
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/v2/zweihander-logo-dark.svg">
+    <img alt="Zweihander" src="assets/brand/v2/zweihander-logo.svg" width="360">
+  </picture>
+</p>
+
+# Zweihander
+
+**Zweihander is a private, offline security auditor for developers.** It scans your repo and your dev machine for leaked secrets, exposed keys and risky config, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
+
+**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag (ADR 0007).
+
+> **Status:** v0.1.0, the first release. It covers your repo and your own machine.
+
+**Install.** Linux binaries (static, x86\_64 and aarch64) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
+
+```sh
+cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
+```
+
+Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user.
+
+- **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
+- **Read-only.** It never changes the code or machines it audits (ADR 0006).
+- **No LLM inside.** Results are deterministic and repeatable (ADR 0008).
+- **Findings grouped by Exposure:** what the internet, a repo contributor, or a malicious document could reach, before what needs a foothold inside.
+
+<p align="center">
+  <img alt="zwei code . on a sample repo: Findings sorted by Exposure, a Detail with the masked secret, the category tree and live search" src="docs/media/zwei-tui.gif" width="900">
+</p>
+
+<sub>A sample repo built from the test fixtures; every secret in it is fake. Re-record with <code>docs/media/make-demo.sh</code>.</sub>
+
+## What v0.1 checks
+
+**Your code**
+- **Secrets:** around 40 rules ported from gitleaks for LLM providers, cloud, Git hosts, payments, Supabase/Firebase, private keys and database URLs, plus committed `.env` files.
+- **Client exposure:** server keys in `NEXT_PUBLIC_*`/`VITE_*` variables, Supabase tables without row level security, open Firebase rules.
+- **Config:** debug mode in production, published source maps, containers running as root, databases exposed on `0.0.0.0`.
+- **AI leak:** Coding Agent history and MCP configs with tokens committed to the repo, agent files in public web folders, hidden Unicode or injected instructions in `AGENTS.md`/`CLAUDE.md`-style files, and repos that run commands when opened.
+- **LLM and agentic apps:** for the OpenAI SDK, Claude Agent SDK, LangChain and Vercel AI SDK: code execution without a sandbox, model output in `eval`/SQL/shell, user input in the system prompt, unsanitised HTML output, unauthenticated MCP servers, and agent loops without limits.
+- **Post-quantum readiness:** TLS and SSH key exchange without a hybrid post-quantum group, and an inventory of RSA and ECDSA keys. Fixes always point to hybrid key exchange (`X25519MLKEM768`) through upgrades and library defaults, never to hand-rolled crypto.
+
+**Your machine**
+- **Coding Agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode and Jcode. Sandbox and approval settings, permissions, MCP servers, hooks, which credential files are present (their contents are never read), and the Lethal Trifecta: private data, untrusted content and a way out, in one agent.
+
+Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
+
+## Limits
+
+Zweihander reads files; it does not run your code, call your services or look at what is deployed.
+
+- **A Finding is a lead, not proof.** Patterns can miss a secret built at runtime, and can flag something harmless. Confidence says how sure a Rule is; `zwei-ignore` and `.zweiignore` record what you decided to accept.
+- **Exposure is a best guess.** Without your infrastructure, Zweihander assumes the most open case (a public repo, a served folder, no cloud firewall), writes that Assumption next to the Finding, and lowers its confidence. `zwei.toml` `[context]` tells it what is actually true.
+- **Only what is on disk.** Settings that live only in a dashboard (Supabase, Firebase) are out of sight, and Coding Agent settings kept in SQLite are reported as skipped, not guessed.
+- **A clean report is not a security audit.** It means none of these Rules matched.
+
+## Next
+
+- **Host Scanner** (`zwei-host`): a static, read-only binary that audits a Linux server from the inside (accounts, SSH, filesystem, network, kernel, firewall), without opening a port.
+- **Web:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
+- **Later:** cost guardrails, deeper code rules (auth, crypto, injection, dependencies, supply chain) and attack paths built from combined Findings.
+
+The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md`](GLOSSARY.md), and the decisions in [`docs/adr/`](docs/adr/). Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
+
+## Bahasa Indonesia
+
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Setelah itu menyusul audit server Linux (Host Scanner) dan aplikasi web milik sendiri. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+
+## License
+
+Copyright (c) 2026 Aang Wijaya Sakti. All rights reserved: the source is public to read, but no license to use, copy, modify, or distribute it is granted yet. See [`LICENSE`](LICENSE) and, for third-party credits, [`NOTICE`](NOTICE).

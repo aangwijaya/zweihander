@@ -1,0 +1,5 @@
+# generated files, safe to ignore
+*.generated.log
+!keep.generated.log
+# build output
+build/

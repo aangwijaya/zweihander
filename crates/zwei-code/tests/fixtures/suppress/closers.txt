@@ -1,0 +1,4 @@
+const a = "token"; /* zwei-ignore: secrets.a */
+const b = "token"; <!-- zwei-ignore: secrets.b -->
+const c = "token"; // zwei-ignore: secrets.c   
+const d = "token"; /* zwei-ignore: secrets.d alasan */

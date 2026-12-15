@@ -1,0 +1,6 @@
+/target
+*:Zone.Identifier
+.env*
+!.env.example
+.aider*
+.specstory/

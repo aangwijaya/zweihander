@@ -1,0 +1,53 @@
+# Config dan kredensial per Coding Agent, relatif terhadap home. Diverifikasi 2026-12-09.
+# `config` boleh dibaca. `config_dirs` boleh didaftar dan file berakhiran `suffix` boleh dibaca.
+# `credentials` TIDAK PERNAH dibaca: hanya keberadaan dan permission.
+shell_files = [".bashrc", ".bash_profile", ".bash_aliases", ".profile", ".zshrc", ".zprofile", ".config/fish/config.fish"]
+history_files = [".bash_history", ".zsh_history", ".local/share/fish/fish_history"]
+bin_dirs = [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin", "/usr/local/bin", "/usr/bin", "/opt/homebrew/bin"]
+
+[[tool]]
+id = "claude_code"
+name = "Claude Code"
+binary = "claude"
+detect = [".claude", ".claude.json"]
+config = [".claude/settings.json", ".claude.json"]
+credentials = [".claude/.credentials.json"]
+source = "https://code.claude.com/docs/en/settings, /permissions, /permission-modes, /sandboxing, /hooks, /mcp, /authentication"
+
+[[tool]]
+id = "codex"
+name = "Codex CLI"
+binary = "codex"
+detect = [".codex"]
+config = [".codex/config.toml", ".codex/hooks.json"]
+config_dirs = [{ dir = ".codex", suffix = ".config.toml" }]
+credentials = [".codex/auth.json"]
+source = "https://learn.chatgpt.com/docs/config-file/config-reference, /docs/extend/mcp, /docs/hooks, /docs/auth, /codex/agent-approvals-security"
+
+[[tool]]
+id = "gemini"
+name = "Gemini CLI"
+binary = "gemini"
+detect = [".gemini/settings.json", ".gemini/policies"]
+config = [".gemini/settings.json"]
+config_dirs = [{ dir = ".gemini/policies", suffix = ".toml" }]
+credentials = [".gemini/.env", ".gemini/mcp-oauth-tokens.json"]
+source = "https://geminicli.com/docs/reference/configuration/, /docs/reference/policy-engine/, /docs/hooks/reference/, /docs/tools/mcp-server/, /docs/get-started/authentication/"
+
+[[tool]]
+id = "opencode"
+name = "OpenCode"
+binary = "opencode"
+detect = [".config/opencode"]
+config = [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"]
+credentials = [".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json"]
+source = "https://github.com/anomalyco/opencode services/site/src/docs (v1/content dan content: permissions, config, mcp-servers, providers, migrate-v1)"
+
+[[tool]]
+id = "jcode"
+name = "Jcode"
+binary = "jcode"
+detect = [".jcode"]
+config = [".jcode/config.toml", ".jcode/mcp.json"]
+credentials = [".jcode/auth.json", ".jcode/openai-auth.json", ".jcode/mcp-oauth.json", ".config/jcode/anthropic.env", ".config/jcode/openai.env"]
+source = "https://github.com/1jehuang/jcode v1.5.0: docs/HOOKS.md, docs/MCP_REMOTE.md, docs/AUTH_CREDENTIAL_SOURCES.md, crates/jcode-base/src/config/default_file.rs, crates/jcode-base/src/mcp/protocol.rs"

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "api": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "authorization": "bearer FAKElowercase1234567890" }
+    }
+  }
+}

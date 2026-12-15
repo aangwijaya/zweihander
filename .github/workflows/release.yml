@@ -1,0 +1,102 @@
+# Release on a pushed tag v*: Linux musl binaries (x86_64, aarch64), SHA256SUMS, build attestation,
+# GitHub Release. macOS has no binary yet: it uses `cargo install`. Runs first at the v0.1.0 tag.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the workspace version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ] || [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match workspace version v$version"
+            exit 1
+          fi
+      - name: Toolchain (same as the sandbox image)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target "$TARGET"
+          rustup default 1.98.1
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p zwei-tui --target "$TARGET"
+      - name: Archive
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dir="zwei-$TAG-$TARGET"
+          mkdir "$dir"
+          cp "target/$TARGET/release/zwei" README.md CHANGELOG.md LICENSE NOTICE \
+            crates/zwei-code/rules/NOTICE-gitleaks "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: zwei-${{ matrix.target }}
+          path: zwei-*.tar.gz
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: zwei-*
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          sha256sum zwei-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: zwei-*.tar.gz
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          awk -v v="${TAG#v}" '
+            /^## / { on = ($2 == v || $2 == "v" v); next }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $TAG"
+            exit 1
+          fi
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md zwei-*.tar.gz SHA256SUMS

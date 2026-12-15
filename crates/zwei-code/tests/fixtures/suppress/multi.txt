@@ -1,0 +1,1 @@
+const a = "token"; // zwei-ignore: secrets.one r1 // zwei-ignore: secrets.two r2

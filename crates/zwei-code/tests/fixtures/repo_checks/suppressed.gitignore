@@ -1,0 +1,4 @@
+# zwei-ignore: ai_leak.gitignore_env env files are handled by the deploy tool
+target/
+.aider*
+.specstory/

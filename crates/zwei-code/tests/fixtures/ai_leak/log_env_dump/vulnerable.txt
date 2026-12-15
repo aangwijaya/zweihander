@@ -1,0 +1,3 @@
+console.log(process.env)
+print(os.environ)
+logger.info(dict(os.environ))

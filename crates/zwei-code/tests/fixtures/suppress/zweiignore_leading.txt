@@ -1,0 +1,3 @@
+# reason for the indented pattern
+  #foo
+bar.txt

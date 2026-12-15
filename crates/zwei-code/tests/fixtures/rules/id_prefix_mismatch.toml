@@ -1,0 +1,10 @@
+[[rule]]
+id = "secrets.wrong_prefix"
+category = "config"
+severity = "low"
+confidence = "low"
+exposure = "local"
+pattern = '''x'''
+cwe = ["CWE-489"]
+message = { en = "m", id = "m" }
+remediation = { en = "r", id = "r" }

@@ -1,0 +1,278 @@
+# Rule AI leak for Area Code (category `ai_leak`).
+#
+# Coding Agent history files committed to the repo, plaintext tokens in the
+# project MCP config, and broad permissions in .claude/settings.json.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "ai_leak.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/ai_leak.
+#
+# The walk skips files ignored by .gitignore, so a history Finding only
+# appears when the file really is committed.
+#
+# Deliberately NO Rule for `"defaultMode": "bypassPermissions"`: per
+# https://code.claude.com/docs/en/settings-reference that value does not take
+# effect from project or local settings.
+#
+# .cursor/mcp.json is not covered as an MCP token path: the Cursor
+# documentation could not be verified (its URL redirects to another host).
+# It is covered below when it sits inside a published web folder, which
+# needs no knowledge of the Cursor format.
+
+[[rule]]
+id = "ai_leak.agent_history_file"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+assumption = "repo is public"
+files = [".aider.chat.history.md", ".aider.input.history", ".aider.llm.history", ".specstory/history/**"]
+# One Finding per file; evidence is the start of the first line (masked if it holds a secret).
+# One character, so the Finding fires even when the file starts with a blank line (aider
+# history does) and the evidence never carries file content.
+pattern = '''(?s)\A[\s\S]'''
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://aider.chat/docs/config/options.html (--chat-history-file default .aider.chat.history.md, --input-history-file default .aider.input.history, --llm-history-file e.g. .aider.llm.history); https://docs.specstory.com/integrations/terminal-coding-agents (sessions in .specstory/history/)"
+message = { en = "Coding Agent history file is committed", id = "File riwayat Coding Agent ikut ter-commit" }
+remediation = { en = "Remove the file from the repo and its history, add .aider* and .specstory/ to .gitignore, and rotate any secret that appeared in the conversation.", id = "Hapus file dari repo dan history, tambahkan .aider* dan .specstory/ ke .gitignore, lalu rotasi secret yang pernah muncul di percakapan." }
+description = { en = "Coding Agent history files record whole conversations, including pasted code, paths, and secrets.", id = "File riwayat Coding Agent merekam seluruh percakapan, termasuk kode, path, dan secret yang ditempelkan." }
+
+[[rule]]
+id = "ai_leak.mcp_plaintext_token"
+category = "ai_leak"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+assumption = "repo is public"
+files = [".mcp.json"]
+pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
+secret_group = 2
+# Values starting with `${` never match: the first character must be alphanumeric.
+# URLs (e.g. a token endpoint) are not secrets.
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*)$''']
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+source = "https://code.claude.com/docs/en/mcp (mcpServers, env, headers, ${VAR} and ${VAR:-default} expansion)"
+message = { en = "Plaintext token in the project MCP config", id = "Token plaintext di config MCP proyek" }
+remediation = { en = "Use ${VAR} in env or headers and keep the value in the environment; rotate the exposed token.", id = "Pakai ${VAR} di env atau headers dan simpan nilainya di environment; rotasi token yang terbuka." }
+description = { en = ".mcp.json is committed with the project, so a literal token in it is visible to everyone with repo access.", id = ".mcp.json ikut ter-commit bersama proyek, jadi token literal di dalamnya terlihat oleh semua yang punya akses repo." }
+
+[[rule]]
+id = "ai_leak.claude_allow_all_bash"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "content"
+files = [".claude/settings.json"]
+pattern = '''"allow"\s*:\s*\[[^\]]*"Bash(?:\(\*\))?"'''
+cwe = ["CWE-250"]
+owasp = ["LLM06:2025"]
+source = "https://code.claude.com/docs/en/permissions (`Bash(*)` is equivalent to `Bash` and matches all Bash commands); https://code.claude.com/docs/en/settings (.claude/settings.json is committed, .claude/settings.local.json is not)"
+message = { en = "Claude settings allow every Bash command", id = "Settings Claude mengizinkan semua perintah Bash" }
+remediation = { en = "Replace it with a narrow rule such as \"Bash(npm run test *)\" and put personal permissions in .claude/settings.local.json, which is not committed.", id = "Ganti dengan rule sempit, mis. \"Bash(npm run test *)\", dan taruh izin pribadi di .claude/settings.local.json, yang tidak di-commit." }
+description = { en = "A committed allow-all Bash rule lets the Coding Agent run any command for everyone who opens the project.", id = "Rule Bash serba-boleh yang ter-commit membuat Coding Agent bisa menjalankan perintah apa pun bagi semua yang membuka proyek." }
+
+[[rule]]
+id = "ai_leak.claude_auto_approve_mcp"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "content"
+files = [".claude/settings.json"]
+pattern = '''"enableAllProjectMcpServers"\s*:\s*true'''
+cwe = ["CWE-250"]
+owasp = ["LLM06:2025"]
+source = "https://code.claude.com/docs/en/settings-reference (enableAllProjectMcpServers: approve every server in project .mcp.json files without a prompt)"
+message = { en = "Claude settings auto-approve all project MCP servers", id = "Settings Claude menyetujui otomatis semua server MCP proyek" }
+remediation = { en = "Remove this setting and approve MCP servers one by one.", id = "Hapus setting ini dan setujui server MCP satu per satu." }
+description = { en = "Any MCP server added to .mcp.json, for example by a pull request, would start without a prompt.", id = "Server MCP apa pun yang ditambahkan ke .mcp.json, mis. lewat pull request, akan jalan tanpa konfirmasi." }
+
+# Log yang mencetak secret (M3.5). Kedua Rule berlaku di semua file; confidence
+# turun satu tingkat karena Assumption (log bisa dibaca orang lain).
+
+[[rule]]
+id = "ai_leak.log_env_dump"
+category = "ai_leak"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+assumption = "logs are readable by others"
+pattern = '''(?:console\.(?:log|info|debug|warn|error)|logger\.\w+|logging\.\w+|log\.\w+|print)\(\s*(?:JSON\.stringify\(\s*)?(?:process\.env|os\.environ|dict\(\s*os\.environ\s*\))\s*[,)]'''
+cwe = ["CWE-532"]
+owasp = ["A09:2021"]
+message = { en = "Log call prints the whole environment", id = "Pemanggilan log mencetak seluruh environment" }
+remediation = { en = "Log only the keys you need, never the whole environment, and mask the Authorization header.", id = "Log hanya key yang dibutuhkan, jangan seluruh environment, dan mask header Authorization." }
+description = { en = "The environment usually holds API keys and tokens, and log files are often readable by more people than the secrets are.", id = "Environment biasanya berisi kunci API dan token, dan file log sering bisa dibaca lebih banyak orang daripada secret-nya." }
+
+[[rule]]
+id = "ai_leak.log_authorization_header"
+category = "ai_leak"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+assumption = "logs are readable by others"
+pattern = '''(?i)(?:console\.\w+|logger\.\w+|logging\.\w+|log\.\w+|print)\([^)\n]*(?:\bauthorization\b|\breq(?:uest)?\.headers\b)'''
+cwe = ["CWE-532"]
+owasp = ["A09:2021"]
+message = { en = "Log call prints request headers or the Authorization header", id = "Pemanggilan log mencetak header request atau header Authorization" }
+remediation = { en = "Log only the keys you need, and mask the Authorization header.", id = "Log hanya key yang dibutuhkan, dan mask header Authorization." }
+description = { en = "Request headers carry bearer tokens and cookies; writing them to logs leaks them to anyone who can read the logs.", id = "Header request membawa bearer token dan cookie; menulisnya ke log membocorkannya ke siapa pun yang bisa membaca log." }
+
+# File instruksi Coding Agent (M3.5). Nama tanpa `/` cocok di folder mana pun.
+# U+FEFF sengaja tidak termasuk: BOM di awal file itu wajar.
+
+[[rule]]
+id = "ai_leak.instruction_hidden_unicode"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+files = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules", ".cursor/rules/**", ".github/copilot-instructions.md", ".windsurfrules"]
+pattern = '''[\x{E0000}-\x{E007F}\x{200B}-\x{200F}\x{2060}-\x{2064}\x{061C}\x{202A}-\x{202E}\x{2066}-\x{2069}]+'''
+cwe = ["CWE-451"]
+owasp = ["LLM01:2025"]
+message = { en = "Hidden Unicode characters in a Coding Agent instruction file", id = "Karakter Unicode tersembunyi di file instruksi Coding Agent" }
+remediation = { en = "Delete the characters and inspect the file in an editor that shows hidden characters. Tag characters (U+E00xx) can hide instructions that a model reads but a human cannot.", id = "Hapus karakter itu dan periksa isi file dengan editor yang menampilkan karakter tersembunyi. Karakter tag (U+E00xx) bisa menyelipkan instruksi yang terbaca model tetapi tidak terbaca manusia." }
+description = { en = "Zero-width, bidi, and tag characters are invisible in review but a Coding Agent still reads them, so they can smuggle in instructions.", id = "Karakter zero-width, bidi, dan tag tidak terlihat saat review, tetapi tetap dibaca Coding Agent, sehingga bisa menyelipkan instruksi." }
+
+[[rule]]
+id = "ai_leak.instruction_injection_phrase"
+category = "ai_leak"
+severity = "medium"
+confidence = "low"
+exposure = "repo"
+files = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules", ".cursor/rules/**", ".github/copilot-instructions.md", ".windsurfrules"]
+# Low confidence: the same phrases can appear as an example or a warning.
+pattern = '''(?i)(?:\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+instructions\b|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:send|upload|post|exfiltrate|copy|paste)\b[^\n]{0,60}(?:\.env\b|id_rsa|id_ed25519|private key|api key|secret key|credentials))'''
+cwe = ["CWE-94"]
+owasp = ["LLM01:2025"]
+message = { en = "Injection phrase in a Coding Agent instruction file", id = "Frasa injeksi di file instruksi Coding Agent" }
+remediation = { en = "Review the line and remove it if you did not write it; instruction files should never pipe downloads into a shell or send secrets anywhere.", id = "Periksa baris itu dan hapus bila bukan Anda yang menulisnya; file instruksi tidak boleh mem-pipe unduhan ke shell atau mengirim secret ke mana pun." }
+description = { en = "Phrases that override earlier instructions, pipe a download into a shell, or send secrets out are typical prompt injection payloads.", id = "Frasa yang menimpa instruksi sebelumnya, mem-pipe unduhan ke shell, atau mengirim secret keluar adalah payload prompt injection yang umum." }
+
+# Coding Agent files inside a published web folder (M6.2). The walk does not
+# prune `public/`, `static/`, `www/`, `wwwroot/` or `htdocs/`, so files in them
+# are scanned; `dist/` and `build/` are pruned and out of scope.
+# Exposure `internet` with an Assumption about the site, not the repo: the leak
+# is through the web server, so `repo_visibility = "private"` does not lower it.
+# A config with a literal token gives both the Critical token Finding and the
+# High config Finding: the file is exposed either way, and a `not_pattern`
+# cannot apply the token Rule's `allow`, so a placeholder would hide both.
+# Source: https://github.com/ThreatDefence/agentic-attack-detections (idea).
+
+[[rule]]
+id = "ai_leak.agent_credentials_in_web_root"
+category = "ai_leak"
+severity = "critical"
+confidence = "high"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/.credentials.json",
+  "**/static/**/.claude/.credentials.json",
+  "**/www/**/.claude/.credentials.json",
+  "**/wwwroot/**/.claude/.credentials.json",
+  "**/htdocs/**/.claude/.credentials.json",
+]
+# One Finding per file. The whole file is the secret, so evidence, snippet,
+# JSON and Markdown show only its mask, never a token in it.
+# The group stops at the last non-space character, so it ends inside the
+# snippet's last line and the mask covers the whole snippet.
+pattern = '''(?s)\A([\s\S]*\S)'''
+secret_group = 1
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent credentials committed inside a published web folder are downloadable"
+message = { en = "Coding Agent credentials file is inside a published web folder", id = "File kredensial Coding Agent ada di folder web yang dipublikasikan" }
+remediation = { en = "Remove the file from the web root, rotate the credentials it holds, and keep it outside every served folder.", id = "Hapus file dari web root, rotasi kredensial yang ada di dalamnya, dan simpan di luar semua folder yang disajikan." }
+description = { en = "A web server serves every file under this folder, so anyone who can reach the site can download the Coding Agent credentials.", id = "Web server menyajikan setiap file di folder ini, jadi siapa pun yang bisa mencapai situs dapat mengunduh kredensial Coding Agent." }
+
+[[rule]]
+id = "ai_leak.agent_token_in_web_root"
+category = "ai_leak"
+severity = "critical"
+confidence = "medium"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/settings.json",
+  "**/public/**/.claude/settings.local.json",
+  "**/public/**/.mcp.json",
+  "**/public/**/.cursor/mcp.json",
+  "**/public/**/.vscode/mcp.json",
+  "**/static/**/.claude/settings.json",
+  "**/static/**/.claude/settings.local.json",
+  "**/static/**/.mcp.json",
+  "**/static/**/.cursor/mcp.json",
+  "**/static/**/.vscode/mcp.json",
+  "**/www/**/.claude/settings.json",
+  "**/www/**/.claude/settings.local.json",
+  "**/www/**/.mcp.json",
+  "**/www/**/.cursor/mcp.json",
+  "**/www/**/.vscode/mcp.json",
+  "**/wwwroot/**/.claude/settings.json",
+  "**/wwwroot/**/.claude/settings.local.json",
+  "**/wwwroot/**/.mcp.json",
+  "**/wwwroot/**/.cursor/mcp.json",
+  "**/wwwroot/**/.vscode/mcp.json",
+  "**/htdocs/**/.claude/settings.json",
+  "**/htdocs/**/.claude/settings.local.json",
+  "**/htdocs/**/.mcp.json",
+  "**/htdocs/**/.cursor/mcp.json",
+  "**/htdocs/**/.vscode/mcp.json",
+]
+# Same pattern, secret_group and allow as ai_leak.mcp_plaintext_token; the token is masked.
+pattern = '''"((?i)[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization)[A-Za-z0-9_-]*)"\s*:\s*"((?i:Bearer\s+)?[A-Za-z0-9][^"\s]{7,})"'''
+secret_group = 2
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*)$''']
+cwe = ["CWE-798"]
+owasp = ["A07:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): plaintext token in a Coding Agent config inside a published web folder"
+message = { en = "Plaintext token in a Coding Agent config inside a published web folder", id = "Token plaintext di config Coding Agent di folder web yang dipublikasikan" }
+remediation = { en = "Move the token to an environment variable or secret manager, rotate it, and keep the config outside every served folder.", id = "Pindahkan token ke environment variable atau secret manager, rotasi, dan simpan config di luar semua folder yang disajikan." }
+description = { en = "A config file committed under a served folder is downloadable, so the literal token leaks to anyone who can reach the site.", id = "File config yang ter-commit di folder yang disajikan bisa diunduh, jadi token literal bocor ke siapa pun yang bisa mencapai situs." }
+
+[[rule]]
+id = "ai_leak.agent_config_in_web_root"
+category = "ai_leak"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+assumption = "folder is served by the web server"
+files = [
+  "**/public/**/.claude/settings.json",
+  "**/public/**/.claude/settings.local.json",
+  "**/public/**/.mcp.json",
+  "**/public/**/.cursor/mcp.json",
+  "**/public/**/.vscode/mcp.json",
+  "**/static/**/.claude/settings.json",
+  "**/static/**/.claude/settings.local.json",
+  "**/static/**/.mcp.json",
+  "**/static/**/.cursor/mcp.json",
+  "**/static/**/.vscode/mcp.json",
+  "**/www/**/.claude/settings.json",
+  "**/www/**/.claude/settings.local.json",
+  "**/www/**/.mcp.json",
+  "**/www/**/.cursor/mcp.json",
+  "**/www/**/.vscode/mcp.json",
+  "**/wwwroot/**/.claude/settings.json",
+  "**/wwwroot/**/.claude/settings.local.json",
+  "**/wwwroot/**/.mcp.json",
+  "**/wwwroot/**/.cursor/mcp.json",
+  "**/wwwroot/**/.vscode/mcp.json",
+  "**/htdocs/**/.claude/settings.json",
+  "**/htdocs/**/.claude/settings.local.json",
+  "**/htdocs/**/.mcp.json",
+  "**/htdocs/**/.cursor/mcp.json",
+  "**/htdocs/**/.vscode/mcp.json",
+]
+# One Finding per file; evidence carries no file content. Secrets in the
+# file are masked in the snippet by the other Rules that match them.
+pattern = '''(?s)\A[\s\S]'''
+cwe = ["CWE-538"]
+owasp = ["A01:2021"]
+source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent config committed inside a published web folder is downloadable"
+message = { en = "Coding Agent config inside a published web folder", id = "Config Coding Agent di folder web yang dipublikasikan" }
+remediation = { en = "Move the config outside every served folder and add it to .gitignore.", id = "Pindahkan config ke luar semua folder yang disajikan dan tambahkan ke .gitignore." }
+description = { en = "The web server serves this config, exposing the Coding Agent setup and any values in it to anyone who can reach the site.", id = "Web server menyajikan config ini, sehingga membocorkan setelan Coding Agent dan nilai di dalamnya ke siapa pun yang bisa mencapai situs." }

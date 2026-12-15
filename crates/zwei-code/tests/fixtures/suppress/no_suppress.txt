@@ -1,0 +1,6 @@
+const a = "token"; // zwei-ignore: secrets.alpha
+// zwei-ignore: secrets.beta valid reason
+const b = "token";
+// zwei-ignore: secrets.gamma valid reason
+const between = "token";
+const c = "token";

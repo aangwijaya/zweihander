@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zwei-core",
+    "crates/zwei-code",
+    "crates/zwei-coding-agent",
+    "crates/zwei-tui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+# Not published to crates.io: install with `cargo install --path crates/zwei-tui`. Lets
+# cargo-deny accept the path dependencies between the crates (allow-wildcard-paths).
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+regex = "1.13.2"
+ignore = "0.4.35"
+toml = "1.2.3"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

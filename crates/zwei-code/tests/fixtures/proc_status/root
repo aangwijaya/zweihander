@@ -1,0 +1,8 @@
+Name:	sudo-cat
+Umask:	0022
+State:	R (running)
+Pid:	4243
+PPid:	4100
+Uid:	1000	0	0	0
+Gid:	0	0	0	0
+FDSize:	64

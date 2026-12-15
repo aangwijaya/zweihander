@@ -1,0 +1,27 @@
+# Test Rules for scan_files / scan_codebase (M2.8), passed via
+# `ScanOpts::extra_rules`. Every secret-shaped value in scan_repo/ contains
+# FAKE or EXAMPLE.
+
+[[rule]]
+id = "secrets.scan_token"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "repo"
+pattern = '''\bzst_[A-Za-z0-9]{24}\b'''
+keywords = ["zst_"]
+cwe = ["CWE-798"]
+message = { en = "Hardcoded scan token", id = "Token scan tertulis langsung di kode" }
+remediation = { en = "Move the token to a secret manager.", id = "Pindahkan token ke secret manager." }
+
+[[rule]]
+id = "secrets.scan_password"
+category = "secrets"
+severity = "medium"
+confidence = "medium"
+exposure = "repo"
+pattern = '''scan_password\s*=\s*"([^"]{8,})"'''
+keywords = ["scan_password"]
+cwe = ["CWE-259"]
+message = { en = "Hardcoded password", id = "Password tertulis langsung di kode" }
+remediation = { en = "Read the password from the environment.", id = "Baca password dari environment." }
