@@ -11,7 +11,15 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag (ADR 0007).
 
-> **Status:** early development. Nothing to install yet. The first release (v0.1) covers your repo and your own machine.
+> **Status:** v0.1.0, the first release. It covers your repo and your own machine.
+
+**Install.** Linux binaries (static, x86\_64 and aarch64) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
+
+```sh
+cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
+```
+
+Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
 - **Read-only.** It never changes the code or machines it audits (ADR 0006).
