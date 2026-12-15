@@ -185,7 +185,7 @@ pub(crate) fn is_minified(content: &str) -> bool {
 }
 
 /// True when `name` is a directory we always skip.
-pub(crate) fn is_pruned_dir(name: &OsStr) -> bool {
+pub fn is_pruned_dir(name: &OsStr) -> bool {
     PRUNED_DIRS.iter().any(|dir| name == OsStr::new(dir))
 }
 
