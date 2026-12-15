@@ -914,6 +914,66 @@ fn no_storage_except_the_language_key() {
     );
 }
 
+/// Top-level arguments of every call to `name(` in a TypeScript source.
+fn call_arguments(text: &str, name: &str) -> Vec<Vec<String>> {
+    let needle = format!("{name}(");
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut search = 0;
+    while let Some(found) = text[search..].find(&needle) {
+        let start = search + found;
+        let open = start + needle.len() - 1;
+        let prev_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        if !prev_ok {
+            search = open + 1;
+            continue;
+        }
+        let mut args = Vec::new();
+        let mut arg_start = open + 1;
+        let mut i = open + 1;
+        let mut depth = 1usize;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' | b'`' => quote = Some(b),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let arg = text[arg_start..i].trim();
+                        if !arg.is_empty() {
+                            args.push(arg.to_string());
+                        }
+                        break;
+                    }
+                }
+                b',' if depth == 1 => {
+                    args.push(text[arg_start..i].trim().to_string());
+                    arg_start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push(args);
+        search = i + 1;
+    }
+    out
+}
+
 #[test]
 fn every_ui_string_has_en_and_id() {
     let root = web_root();
@@ -966,7 +1026,71 @@ fn every_ui_string_has_en_and_id() {
                 );
             }
         }
+        for args in call_arguments(&text, "makeElement") {
+            if let Some(third) = args.get(2) {
+                let hardcoded = (third.starts_with('"') && third != "\"\"")
+                    || third.starts_with('\'')
+                    || third.starts_with('`');
+                assert!(
+                    !hardcoded,
+                    "{rel}: makeElement text uses a hardcoded UI string: {third}"
+                );
+            }
+        }
+        for args in call_arguments(&text, "createTextNode") {
+            if let Some(first) = args.first()
+                && (first.starts_with('"') || first.starts_with('\'') || first.starts_with('`'))
+            {
+                assert!(
+                    first.contains("${"),
+                    "{rel}: createTextNode uses a hardcoded UI string: {first}"
+                );
+            }
+        }
     }
+}
+
+#[test]
+fn language_choice_reaches_every_report_path() {
+    let main = read(&web_root().join("src/main.ts"));
+    for needle in [
+        "type: \"scan-begin\", lang: currentLang",
+        "type: \"scan-zip\", lang: currentLang",
+        "relabel(open.reportJson, currentLang)",
+        "reportMarkdown(relabeled, currentLang)",
+        "reportMarkdown(reportJson, currentLang)",
+        "paste(\"secrets\", text, currentLang)",
+        "paste(baasKind.value, text, currentLang)",
+        "langToggle.disabled = value;",
+    ] {
+        assert!(
+            main.contains(needle),
+            "main.ts must pass currentLang or lock the toggle while busy: `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn textareas_disable_autocomplete() {
+    let index = read(&web_root().join("index.html"));
+    let mut textareas = 0;
+    for (start, end) in tag_ranges(&index) {
+        let tag = &index[start..end];
+        if tag_name(tag) != "textarea" {
+            continue;
+        }
+        let attrs = parse_attrs(tag);
+        assert_eq!(
+            attr(&attrs, "autocomplete"),
+            Some("off"),
+            "index.html: textarea must set autocomplete=\"off\" so browsers do not restore pasted secrets: {tag}"
+        );
+        textareas += 1;
+    }
+    assert_eq!(
+        textareas, 3,
+        "index.html must have paste, JWT, and rules textareas"
+    );
 }
 
 #[test]

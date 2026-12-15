@@ -477,6 +477,7 @@ function resetView(): void {
 
 function setBusy(value: boolean): void {
   busy = value;
+  langToggle.disabled = value;
   folderInput.disabled = value;
   zipInput.disabled = value;
   dropZone.classList.toggle("busy", value);
@@ -1175,10 +1176,14 @@ function renderJwt(inspection: JwtInspection): void {
   );
   jwtResult.append(signature);
   if (inspection.iss !== null && inspection.iss !== undefined) {
+    const issuerText =
+      typeof inspection.iss === "string"
+        ? inspection.iss
+        : JSON.stringify(inspection.iss);
     const issuer = makeElement("p", "jwt-meta");
     issuer.append(
       makeElement("strong", undefined, t("jwt.issuer")),
-      document.createTextNode(`: ${String(inspection.iss)}`),
+      document.createTextNode(`: ${issuerText}`),
     );
     jwtResult.append(issuer);
   }
@@ -1221,7 +1226,7 @@ function selectTab(index: number): void {
 }
 
 async function setLang(next: Lang): Promise<void> {
-  if (next === currentLang) {
+  if (next === currentLang || busy) {
     return;
   }
   currentLang = next;
