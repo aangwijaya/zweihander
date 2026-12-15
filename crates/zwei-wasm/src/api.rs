@@ -17,6 +17,8 @@ use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{EXPOSURES, SEVERITIES, matrix, scores, top_outside};
 use zwei_core::{Area, Category, Finding, Lang, Report, Target, counts};
 
+use crate::zip;
+
 /// Most files the web build scans; more means "use the CLI" (ADR 0011).
 pub const MAX_FILES: usize = 20_000;
 /// Most bytes, summed over the selected files, the web build scans: 200 MB.
@@ -115,7 +117,7 @@ fn default_clock() -> Option<fn() -> u64> {
     }
 }
 
-fn skipped_json(s: &Skipped) -> Value {
+fn skipped_json(s: &Skipped, z: &zip::Skipped) -> Value {
     json!({
         "binary": s.binary,
         "too_large": s.too_large,
@@ -123,7 +125,14 @@ fn skipped_json(s: &Skipped) -> Value {
         "symlink": s.symlink,
         "duplicate": s.duplicate,
         "unreadable": s.unreadable,
-        "total": s.total(),
+        "encrypted": z.encrypted,
+        "zip64": z.zip64,
+        "unsupported": z.unsupported,
+        "unsafe_path": z.unsafe_path,
+        "bomb": z.bomb,
+        "crc": z.crc,
+        "corrupt": z.corrupt,
+        "total": s.total() + z.total(),
     })
 }
 
@@ -186,7 +195,7 @@ pub fn select(listing_json: &str, ignores_json: &str) -> Result<String, ApiError
     Ok(json!({
         "files": files,
         "total_bytes": total_bytes,
-        "skipped": skipped_json(&selection.skipped),
+        "skipped": skipped_json(&selection.skipped, &zip::Skipped::default()),
     })
     .to_string())
 }
@@ -198,6 +207,7 @@ pub struct Scanner {
     clock: Option<fn() -> u64>,
     files: BTreeMap<String, String>,
     skipped: Skipped,
+    zip_skipped: zip::Skipped,
     added: usize,
     bytes: u64,
 }
@@ -210,6 +220,7 @@ impl Scanner {
             clock: default_clock(),
             files: BTreeMap::new(),
             skipped: Skipped::default(),
+            zip_skipped: zip::Skipped::default(),
             added: 0,
             bytes: 0,
         })
@@ -253,9 +264,102 @@ impl Scanner {
         Ok(())
     }
 
+    /// Adds every selected file of a `.zip` archive (M6W, ADR 0011).
+    ///
+    /// The archive is parsed by [`crate::zip`]; unsafe paths, encrypted
+    /// entries, zip64 markers, unsupported methods, bombs, bad CRCs, and
+    /// corrupt entries are counted in [`Scanner::skipped`] instead of
+    /// failing. The remaining entries go through [`select`] (with the
+    /// archive's `.gitignore` files), then each selected entry is inflated
+    /// with the 1 MiB per-file cap and classified like [`Scanner::add_file`].
+    /// More than [`MAX_FILES`] selected entries or [`MAX_TOTAL_BYTES`]
+    /// uncompressed bytes is [`ApiError::UseCli`]; a malformed archive is
+    /// [`ApiError::BadInput`].
+    pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), ApiError> {
+        let archive = zip::read(bytes).map_err(|e| ApiError::BadInput(format!("zip: {e}")))?;
+        self.zip_skipped += archive.skipped;
+
+        let mut ignores: Vec<(String, String)> = Vec::new();
+        for entry in &archive.entries {
+            let Some(dir) = ignore_dir(&entry.path) else {
+                continue;
+            };
+            if entry.size > zip::MAX_FILE_BYTES {
+                continue;
+            }
+            if let Ok(data) = entry.data(bytes)
+                && let Ok(text) = String::from_utf8(data)
+            {
+                ignores.push((dir, text));
+            }
+        }
+
+        let listing: Vec<Entry> = archive
+            .entries
+            .iter()
+            .map(|e| Entry {
+                path: PathBuf::from(&e.path),
+                size: e.size,
+            })
+            .collect();
+        let selection = walk_rules::select(&listing, &ignores, &WalkOpts::default());
+        self.skipped.too_large += selection.skipped.too_large;
+        self.skipped.binary += selection.skipped.binary;
+        self.skipped.minified += selection.skipped.minified;
+        self.skipped.symlink += selection.skipped.symlink;
+        self.skipped.duplicate += selection.skipped.duplicate;
+        self.skipped.unreadable += selection.skipped.unreadable;
+
+        let mut by_path: BTreeMap<&str, Vec<&zip::Entry>> = BTreeMap::new();
+        for entry in &archive.entries {
+            by_path.entry(entry.path.as_str()).or_default().push(entry);
+        }
+        let mut selected: Vec<&zip::Entry> = Vec::new();
+        for path in &selection.files {
+            let key = path.to_string_lossy();
+            if let Some(entry) = by_path.get_mut(key.as_ref()).and_then(Vec::pop) {
+                selected.push(entry);
+            }
+        }
+
+        let total_bytes = selected
+            .iter()
+            .map(|e| e.size)
+            .fold(0u64, u64::saturating_add);
+        let added = self.added + selected.len();
+        let total = self.bytes.saturating_add(total_bytes);
+        check_cap(added, total)?;
+        self.added = added;
+        self.bytes = total;
+
+        for entry in selected {
+            match entry.data(bytes) {
+                Ok(data) => {
+                    if self.files.contains_key(&entry.path) {
+                        self.skipped.duplicate += 1;
+                        continue;
+                    }
+                    match classify(&data) {
+                        Kind::Text(text) => {
+                            self.files.insert(entry.path.clone(), text);
+                        }
+                        Kind::Binary => self.skipped.binary += 1,
+                        Kind::Minified => self.skipped.minified += 1,
+                        Kind::NotUtf8 => self.skipped.unreadable += 1,
+                    }
+                }
+                Err(zip::ExtractError::TooLarge) => self.skipped.too_large += 1,
+                Err(zip::ExtractError::Bomb) => self.zip_skipped.bomb += 1,
+                Err(zip::ExtractError::Crc) => self.zip_skipped.crc += 1,
+                Err(zip::ExtractError::Corrupt) => self.zip_skipped.corrupt += 1,
+            }
+        }
+        Ok(())
+    }
+
     /// Files skipped so far, as in [`select`]'s `skipped`.
     pub fn skipped(&self) -> String {
-        skipped_json(&self.skipped).to_string()
+        skipped_json(&self.skipped, &self.zip_skipped).to_string()
     }
 
     /// Scans every added text file (sorted by path; the root `.zweiignore`
@@ -277,6 +381,22 @@ impl Scanner {
         .map_err(|e| ApiError::Scan(e.to_string()))?;
         Ok(to_json(&report))
     }
+}
+
+/// The `(dir, text)` directory for a `.gitignore` or
+/// `.git/info/exclude` entry inside an archive, as `select` expects.
+fn ignore_dir(path: &str) -> Option<String> {
+    if path == ".gitignore" {
+        return Some(String::new());
+    }
+    if let Some(dir) = path.strip_suffix("/.gitignore") {
+        return Some(dir.to_string());
+    }
+    if path == ".git/info/exclude" {
+        return Some(".git/info".to_string());
+    }
+    path.strip_suffix("/.git/info/exclude")
+        .map(|repo| format!("{repo}/.git/info"))
 }
 
 fn codebase(path: &str) -> Target {
