@@ -2,6 +2,15 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.1.1
+2026-12-16
+- Versi web di browser (ADR 0011): Rule `zwei code` jalan di tab lewat WebAssembly, tanpa upload, backend, akun, atau analytics
+- Web: pilih folder, drag-and-drop, atau `.zip` (dibongkar di Rust, zip bomb dan symlink ditolak); batas 20.000 file atau 200 MB dengan pesan "gunakan CLI"
+- Web: matriks Exposure × Severity, 5 Outside Finding teratas, tabel Finding yang bisa difilter, unduh JSON dan Markdown
+- Web: Tempel & cek, JWT inspector, dan cek rules Supabase/Firebase; English dengan toggle Bahasa Indonesia
+- Web: CSP tanpa domain luar, dicek di CI pada hasil build; TypeScript dipin dengan hash
+- CI: job `web`; deploy GitHub Pages hanya dari tag `v*` yang commit-nya ada di `main`
+
 ## 0.1.0
 2026-12-15
 - `zwei code`: Rule Secrets (di-port dari gitleaks), Client exposure (Supabase, Firebase, variabel `NEXT_PUBLIC_*`/`VITE_*`), dan Config

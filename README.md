@@ -11,7 +11,9 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.1.0, the first release. It covers your repo and your own machine.
+> **Status:** v0.1.1. It covers your repo and your own machine.
+
+**Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
 **Install.** Linux binaries (static, x86\_64 and aarch64) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
 
