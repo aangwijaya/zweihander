@@ -1,0 +1,328 @@
+//! Acceptance tests for M6W.1: the Code file walk rules without a filesystem
+//! (`zwei_code::select`) and the injectable clock for `scan_files`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zwei_code::select::{Entry, Kind, classify, select};
+use zwei_code::walk::{WalkOpts, walk};
+use zwei_code::{ScanOpts, scan_files};
+use zwei_core::{ScanEvent, Target};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// A unique directory under the temp dir that removes itself on drop.
+struct Tmp {
+    base: PathBuf,
+}
+
+impl Tmp {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!(
+            "zwei-code-select-{}-{nanos}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base).expect("create temp base");
+        Tmp { base }
+    }
+
+    fn root(&self, name: &str) -> PathBuf {
+        let p = self.base.join(name);
+        std::fs::create_dir_all(&p).expect("create root");
+        p
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn write(root: &Path, rel: &str, content: &[u8]) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    std::fs::write(path, content).expect("write file");
+}
+
+fn write_str(root: &Path, rel: &str, content: &str) {
+    write(root, rel, content.as_bytes());
+}
+
+/// Every file under `root` as a relative path and its size, in the shape a
+/// browser folder picker sends to `select`.
+fn listing(root: &Path) -> Vec<Entry> {
+    fn visit(root: &Path, dir: &Path, out: &mut Vec<Entry>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("dir entry"))
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = entry.metadata().expect("metadata");
+            if meta.is_dir() {
+                visit(root, &path, out);
+            } else if meta.is_file() {
+                let rel = path.strip_prefix(root).expect("relative path");
+                out.push(Entry {
+                    path: PathBuf::from(rel),
+                    size: meta.len(),
+                });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(root, root, &mut out);
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+fn names(walked: &zwei_code::walk::Walked) -> Vec<String> {
+    walked
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn select_matches_walk_on_gitignore_prune_hidden_and_size_rules() {
+    let tmp = Tmp::new();
+    // The root itself is named `build` and must still be walked.
+    let root = tmp.root("build");
+
+    write_str(
+        &root,
+        ".gitignore",
+        "*.tmp\n*.log\n!important.log\nignored_dir/\n!ignored_dir/keep.txt\n/root-only.env\n",
+    );
+    write_str(&root, "sub/.gitignore", "!keep.tmp\n");
+    write_str(&root, ".git/info/exclude", "excluded-by-git.txt\n");
+    write_str(&root, ".git/config", "[core]\n");
+
+    write_str(&root, "README.md", "hello\n");
+    write_str(&root, ".env", "SECRET=fake\n");
+    write_str(&root, ".npmrc", "//registry.npmjs.org/:_authToken=FAKE\n");
+    write_str(&root, "sub/.hidden", "hidden\n");
+    write_str(&root, "sub/nested.txt", "nested\n");
+    write_str(&root, "src/main.rs", "fn main() {}\n");
+
+    // Ignore rules: root pattern, root negation, nested negation, and an
+    // ignored directory whose negation cannot re-include a child.
+    write_str(&root, "root.tmp", "ignored\n");
+    write_str(&root, "other.log", "ignored\n");
+    write_str(&root, "important.log", "kept\n");
+    write_str(&root, "root-only.env", "ignored\n");
+    write_str(&root, "excluded-by-git.txt", "ignored\n");
+    write_str(&root, "sub/keep.tmp", "kept by nested negation\n");
+    write_str(&root, "sub/drop.tmp", "ignored by root\n");
+    write_str(&root, "ignored_dir/keep.txt", "still ignored\n");
+    write_str(&root, "ignored_dir/drop.txt", "ignored\n");
+
+    // Pruned directories below the root.
+    write_str(&root, "src/node_modules/pkg/index.js", "x\n");
+    write_str(&root, "app/vendor/lib.js", "x\n");
+    write_str(&root, "app/dist/out.js", "x\n");
+    write_str(&root, "nested/build/out.txt", "x\n");
+
+    // Exactly at the size limit is kept; one byte over is skipped.
+    let exact: String = "x\n".repeat(512);
+    assert_eq!(exact.len(), 1024);
+    write_str(&root, "exact.txt", &exact);
+    let big: String = "x\n".repeat(512) + "y";
+    assert_eq!(big.len(), 1025);
+    write_str(&root, "big.txt", &big);
+
+    let opts = WalkOpts {
+        max_file_bytes: 1024,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&root, &opts).expect("walk");
+    let ignores = vec![
+        (
+            String::new(),
+            std::fs::read_to_string(root.join(".gitignore")).expect("root gitignore"),
+        ),
+        (
+            "sub".to_string(),
+            std::fs::read_to_string(root.join("sub/.gitignore")).expect("nested gitignore"),
+        ),
+        (
+            ".git/info".to_string(),
+            std::fs::read_to_string(root.join(".git/info/exclude")).expect("exclude"),
+        ),
+    ];
+    let selection = select(&listing(&root), &ignores, &opts);
+
+    let selected: Vec<String> = selection
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(selected, names(&walked), "select must match walk");
+    assert_eq!(selection.skipped.too_large, 1);
+    assert_eq!(walked.skipped.too_large, 1);
+
+    for kept in [
+        "README.md",
+        ".env",
+        ".npmrc",
+        ".gitignore",
+        "sub/.gitignore",
+        "sub/.hidden",
+        "sub/nested.txt",
+        "sub/keep.tmp",
+        "src/main.rs",
+        "important.log",
+        "exact.txt",
+    ] {
+        assert!(
+            selected.iter().any(|p| p == kept),
+            "{kept} must be selected: {selected:#?}"
+        );
+    }
+    for skipped in [
+        "root.tmp",
+        "sub/drop.tmp",
+        "other.log",
+        "root-only.env",
+        "excluded-by-git.txt",
+        "ignored_dir/keep.txt",
+        "ignored_dir/drop.txt",
+        "src/node_modules/pkg/index.js",
+        "app/vendor/lib.js",
+        "app/dist/out.js",
+        "nested/build/out.txt",
+        "big.txt",
+    ] {
+        assert!(
+            selected.iter().all(|p| p != skipped),
+            "{skipped} must not be selected: {selected:#?}"
+        );
+    }
+    assert!(selected.iter().all(|p| !p.starts_with(".git/")));
+}
+
+#[test]
+fn select_matches_walk_at_the_depth_limit() {
+    let tmp = Tmp::new();
+    let root = tmp.root("depth");
+    write_str(&root, "top.txt", "top\n");
+    write_str(&root, "a/b/ok.txt", "depth 3\n");
+    write_str(&root, "a/b/c/d/deep.txt", "depth 5\n");
+
+    let opts = WalkOpts {
+        max_depth: 3,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&root, &opts).expect("walk");
+    let selection = select(&listing(&root), &[], &opts);
+    let selected: Vec<String> = selection
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(selected, names(&walked));
+    assert_eq!(
+        selected,
+        vec!["a/b/ok.txt".to_string(), "top.txt".to_string()]
+    );
+}
+
+#[test]
+fn classify_matches_the_walk_skips() {
+    let tmp = Tmp::new();
+    let root = tmp.root("classify");
+    write(&root, "bin.dat", b"abc\x00def");
+    write_str(&root, "min.js", &"a".repeat(1001));
+    write(&root, "latin1.txt", b"caf\xe9 au lait\n");
+    write_str(&root, "ok.txt", "hello\n");
+
+    assert_eq!(
+        classify(b"abc\x00def"),
+        Kind::Binary,
+        "NUL in the first 8 KiB is binary"
+    );
+    assert_eq!(
+        classify(&"a".repeat(1001).into_bytes()),
+        Kind::Minified,
+        "a line over 1000 chars is minified"
+    );
+    assert_eq!(
+        classify(b"caf\xe9 au lait\n"),
+        Kind::NotUtf8,
+        "invalid UTF-8 is NotUtf8"
+    );
+    assert_eq!(classify(b"hello\n"), Kind::Text("hello\n".to_string()));
+    // NUL only after the 8 KiB sniff window does not make a file binary.
+    let mut late_nul = "abcdefgh\n".repeat(1000).into_bytes();
+    late_nul[8200] = 0;
+    assert!(matches!(classify(&late_nul), Kind::Text(_)));
+
+    let opts = WalkOpts::default();
+    let walked = walk(&root, &opts).expect("walk");
+    let selection = select(&listing(&root), &[], &opts);
+    let text_files: Vec<PathBuf> = selection
+        .files
+        .iter()
+        .filter(|p| {
+            matches!(
+                classify(&std::fs::read(root.join(p)).expect("read")),
+                Kind::Text(_)
+            )
+        })
+        .cloned()
+        .collect();
+
+    assert_eq!(text_files, walked.files, "classify skips must match walk");
+    assert_eq!(names(&walked), vec!["ok.txt".to_string()]);
+    assert_eq!(walked.skipped.binary, 1);
+    assert_eq!(walked.skipped.minified, 1);
+    assert_eq!(walked.skipped.total(), 3, "non-UTF-8 is skipped too");
+}
+
+#[test]
+fn scan_files_uses_the_injected_clock() {
+    let opts = ScanOpts {
+        clock: Some(|| 1_700_000_000),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let mut events = Vec::new();
+    let report = scan_files(
+        vec![("a.txt".to_string(), "hello\n".to_string())],
+        target,
+        None,
+        &opts,
+        &mut |e| events.push(e),
+    )
+    .expect("scan_files");
+
+    assert_eq!(report.started_at, 1_700_000_000);
+    assert_eq!(report.finished_at, 1_700_000_000);
+    assert!(matches!(
+        events.first(),
+        Some(ScanEvent::Started {
+            started_at: 1_700_000_000,
+            ..
+        })
+    ));
+    assert!(matches!(
+        events.last(),
+        Some(ScanEvent::Finished {
+            finished_at: 1_700_000_000
+        })
+    ));
+}

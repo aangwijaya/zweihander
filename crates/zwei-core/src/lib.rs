@@ -18,6 +18,7 @@ pub mod exposure;
 pub mod fingerprint;
 pub mod jsonc;
 pub mod report;
+#[cfg(unix)]
 pub mod safe_read;
 pub mod score;
 pub mod summary;

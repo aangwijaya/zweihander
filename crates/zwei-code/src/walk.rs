@@ -7,7 +7,6 @@
 //! scanned repo is executed.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -17,70 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ignore::WalkBuilder;
 
-/// Default maximum file size in bytes: 1 MiB.
-pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;
-/// Default maximum number of entries (files and directories): 300,000.
-pub const DEFAULT_MAX_ENTRIES: u64 = 300_000;
-/// Default maximum directory depth below the root: 64.
-pub const DEFAULT_MAX_DEPTH: usize = 64;
-/// First bytes inspected to classify a file as binary.
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-/// A single line longer than this many characters marks a file as minified.
-const MINIFIED_LINE_CHARS: usize = 1000;
-/// Directories always skipped at any depth.
-const PRUNED_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
-
-/// Options for [`walk`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WalkOpts {
-    /// Files larger than this many bytes are skipped.
-    pub max_file_bytes: u64,
-    /// Stop the walk after this many entries and flag the limit.
-    pub max_entries: u64,
-    /// Entries deeper than this below the root are neither listed nor
-    /// descended, and the limit is flagged.
-    pub max_depth: usize,
-}
-
-impl Default for WalkOpts {
-    fn default() -> Self {
-        WalkOpts {
-            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
-            max_entries: DEFAULT_MAX_ENTRIES,
-            max_depth: DEFAULT_MAX_DEPTH,
-        }
-    }
-}
-
-/// Files skipped by [`walk`], grouped by reason.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Skipped {
-    /// A NUL byte within the first 8 KiB.
-    pub binary: u64,
-    /// Larger than [`WalkOpts::max_file_bytes`].
-    pub too_large: u64,
-    /// A line longer than 1000 characters.
-    pub minified: u64,
-    /// A symbolic link, to a file or a directory, or a file swapped between
-    /// the walk and the open.
-    pub symlink: u64,
-    /// Another path to a file already listed (same `(dev, ino)`, a hard link).
-    pub duplicate: u64,
-    /// Metadata or content could not be read.
-    pub unreadable: u64,
-}
-
-impl Skipped {
-    /// Total number of skipped files.
-    pub fn total(&self) -> u64 {
-        self.binary
-            + self.too_large
-            + self.minified
-            + self.symlink
-            + self.duplicate
-            + self.unreadable
-    }
-}
+pub use crate::select::{
+    DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES, Skipped, WalkOpts,
+};
+use crate::select::{is_binary, is_minified, is_pruned_dir};
 
 /// Result of [`walk`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,12 +179,18 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
             }
         };
 
-        if content[..content.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        if is_binary(&content) {
             walked.skipped.binary += 1;
             continue;
         }
 
-        if is_minified(&String::from_utf8_lossy(&content)) {
+        let Ok(text) = std::str::from_utf8(&content) else {
+            // The scan core only takes UTF-8 text; count it as unreadable.
+            walked.skipped.unreadable += 1;
+            continue;
+        };
+
+        if is_minified(text) {
             walked.skipped.minified += 1;
             continue;
         }
@@ -298,16 +243,4 @@ fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
 fn file_id(_meta: &std::fs::Metadata) -> (u64, u64) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     (u64::MAX, NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-/// True when `name` is a directory we always skip.
-fn is_pruned_dir(name: &OsStr) -> bool {
-    PRUNED_DIRS.iter().any(|dir| name == OsStr::new(dir))
-}
-
-/// True when any line is longer than [`MINIFIED_LINE_CHARS`] characters.
-fn is_minified(content: &str) -> bool {
-    content
-        .lines()
-        .any(|line| line.chars().count() > MINIFIED_LINE_CHARS)
 }
