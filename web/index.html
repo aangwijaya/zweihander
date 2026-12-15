@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Zweihander</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <h1>Zweihander</h1>
+    <p class="tagline">Check a codebase for leaked secrets and exposed client rules in your browser.</p>
+  </header>
+
+  <main>
+    <section id="input-panel" aria-labelledby="input-title">
+      <h2 id="input-title">Pick a codebase</h2>
+      <div id="drop-zone" class="drop-zone" tabindex="0">
+        <p>Drop a folder or a .zip file here</p>
+        <div class="pickers">
+          <label class="pick-button">
+            Choose folder
+            <input id="folder-input" type="file" webkitdirectory multiple>
+          </label>
+          <label class="pick-button">
+            Choose .zip
+            <input id="zip-input" type="file" accept=".zip,application/zip">
+          </label>
+        </div>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <progress id="progress" max="100" value="0" hidden></progress>
+    </section>
+
+    <section id="use-cli" class="notice" hidden>
+      <h2>Use the CLI</h2>
+      <p id="use-cli-detail">This selection is too large for the browser. Use the CLI for larger repositories.</p>
+      <p><a href="https://github.com/aangwijaya/zweihander">Install the CLI</a></p>
+    </section>
+
+    <section id="report" hidden>
+      <div class="report-head">
+        <h2>Report</h2>
+        <p id="report-meta" class="status"></p>
+      </div>
+
+      <div class="summary-grid">
+        <div>
+          <h3>Exposure × Severity</h3>
+          <table id="matrix" class="matrix"></table>
+        </div>
+        <div>
+          <h3>Top 5 Outside Findings</h3>
+          <ol id="top-outside" class="top-outside"></ol>
+        </div>
+      </div>
+
+      <h3>Findings</h3>
+      <div class="filters">
+        <label>
+          Severity
+          <select id="filter-severity">
+            <option value="">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+            <option value="info">Info</option>
+          </select>
+        </label>
+        <label>
+          Category
+          <select id="filter-category">
+            <option value="">All categories</option>
+          </select>
+        </label>
+        <label class="filter-text">
+          Text
+          <input id="filter-text" type="search" placeholder="Filter findings">
+        </label>
+        <span id="findings-count" class="status"></span>
+      </div>
+
+      <div class="table-wrap">
+        <table id="findings-table" class="findings">
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Category</th>
+              <th>Finding</th>
+              <th>Location</th>
+              <th>Status</th>
+              <th>Exposure</th>
+            </tr>
+          </thead>
+          <tbody id="findings-body"></tbody>
+        </table>
+      </div>
+
+      <div class="downloads">
+        <button id="download-json" type="button">Download JSON</button>
+        <button id="download-markdown" type="button">Download Markdown</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
