@@ -5,10 +5,11 @@ members = [
     "crates/zwei-code",
     "crates/zwei-coding-agent",
     "crates/zwei-tui",
+    "crates/zwei-wasm",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.98"
 # Not published to crates.io: install with `cargo install --path crates/zwei-tui`. Lets
@@ -34,3 +35,9 @@ strip = true
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The web build (M6W): like release, but keeps the `target_features` section
+# that wasm-bindgen reads; wasm-bindgen drops the remaining names itself.
+[profile.wasm]
+inherits = "release"
+strip = false

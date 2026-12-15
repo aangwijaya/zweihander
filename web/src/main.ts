@@ -1,0 +1,1351 @@
+import init, {
+  jwt_inspect,
+  markdown as reportMarkdown,
+  paste,
+  relabel,
+  summary as reportSummary,
+} from "./zwei_wasm.js";
+import { loadLang, saveLang, translate } from "./i18n.js";
+import type {
+  ApiErrorBody,
+  FindingSummary,
+  IgnoreFile,
+  Lang,
+  ListingEntry,
+  MainToWorker,
+  ProgressMessage,
+  Report,
+  Skipped,
+  Summary,
+  WorkerToMain,
+} from "./protocol.js";
+
+interface PickedFile {
+  path: string;
+  file: File;
+}
+
+interface ReportState {
+  reportJson: string;
+  markdown: string;
+  findings: FindingSummary[];
+  skipped: Skipped;
+  fromTool: boolean;
+}
+
+interface JwtInspection {
+  header: unknown;
+  payload: unknown;
+  signature_len: number;
+  warnings: string[];
+  iss: unknown;
+}
+
+type ReportMessage = Extract<WorkerToMain, { type: "report" }>;
+type SelectedMessage = Extract<WorkerToMain, { type: "selected" }>;
+
+interface Waiter {
+  types: string[];
+  resolve: (message: WorkerToMain) => void;
+  reject: (error: ApiErrorBody) => void;
+}
+
+let currentLang: Lang = loadLang();
+
+function t(key: string, vars?: Record<string, string>): string {
+  return translate(currentLang, key, vars);
+}
+
+class Session {
+  private readonly worker: Worker;
+  private readonly queue: WorkerToMain[] = [];
+  private readonly waiters: Waiter[] = [];
+  private failure: ApiErrorBody | null = null;
+  onProgress: ((update: ProgressMessage) => void) | null = null;
+
+  constructor() {
+    this.worker = new Worker(new URL("./worker.js", import.meta.url), {
+      type: "module",
+    });
+    this.worker.onmessage = (event: MessageEvent<WorkerToMain>) => {
+      this.receive(event.data);
+    };
+    this.worker.onerror = (event: ErrorEvent) => {
+      this.fail({
+        error: "scan",
+        message: event.message || t("status.workerError"),
+      });
+    };
+  }
+
+  send(message: MainToWorker, transfer?: Transferable[]): void {
+    if (transfer !== undefined && transfer.length > 0) {
+      this.worker.postMessage(message, transfer);
+    } else {
+      this.worker.postMessage(message);
+    }
+  }
+
+  wait<T extends WorkerToMain["type"]>(
+    type: T,
+  ): Promise<Extract<WorkerToMain, { type: T }>> {
+    if (this.failure !== null) {
+      return Promise.reject(this.failure);
+    }
+    const index = this.queue.findIndex((message) => message.type === type);
+    if (index >= 0) {
+      const [message] = this.queue.splice(index, 1);
+      return Promise.resolve(message as Extract<WorkerToMain, { type: T }>);
+    }
+    return new Promise<Extract<WorkerToMain, { type: T }>>((resolve, reject) => {
+      this.waiters.push({
+        types: [type],
+        resolve: (message) =>
+          resolve(message as Extract<WorkerToMain, { type: T }>),
+        reject,
+      });
+    });
+  }
+
+  terminate(): void {
+    this.worker.terminate();
+    this.fail({ error: "scan", message: t("status.scanCancelled") });
+  }
+
+  private receive(message: WorkerToMain): void {
+    if (message.type === "progress") {
+      this.onProgress?.(message);
+      return;
+    }
+    if (message.type === "error") {
+      this.fail(message.error);
+      return;
+    }
+    if (this.failure !== null) {
+      return;
+    }
+    const index = this.waiters.findIndex((waiter) =>
+      waiter.types.includes(message.type),
+    );
+    if (index >= 0) {
+      const [waiter] = this.waiters.splice(index, 1);
+      waiter.resolve(message);
+    } else {
+      this.queue.push(message);
+    }
+  }
+
+  private fail(error: ApiErrorBody): void {
+    this.failure = error;
+    this.queue.length = 0;
+    const pending = this.waiters.splice(0, this.waiters.length);
+    for (const waiter of pending) {
+      waiter.reject(error);
+    }
+  }
+}
+
+function byId<T extends HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (element === null) {
+    throw new Error(`missing element #${id}`);
+  }
+  return element as T;
+}
+
+const langToggle = byId<HTMLButtonElement>("lang-toggle");
+const dropZone = byId<HTMLDivElement>("drop-zone");
+const folderInput = byId<HTMLInputElement>("folder-input");
+const zipInput = byId<HTMLInputElement>("zip-input");
+const statusLine = byId<HTMLParagraphElement>("status");
+const progressBar = byId<HTMLProgressElement>("progress");
+const useCliSection = byId<HTMLElement>("use-cli");
+const useCliDetail = byId<HTMLParagraphElement>("use-cli-detail");
+const toolStatus = byId<HTMLParagraphElement>("tool-status");
+const tabButtons = [
+  byId<HTMLButtonElement>("tab-paste"),
+  byId<HTMLButtonElement>("tab-jwt"),
+  byId<HTMLButtonElement>("tab-baas"),
+];
+const tabPanels = [
+  byId<HTMLElement>("panel-paste"),
+  byId<HTMLElement>("panel-jwt"),
+  byId<HTMLElement>("panel-baas"),
+];
+const pasteText = byId<HTMLTextAreaElement>("paste-text");
+const pasteCheckButton = byId<HTMLButtonElement>("paste-check");
+const jwtText = byId<HTMLTextAreaElement>("jwt-text");
+const jwtCheckButton = byId<HTMLButtonElement>("jwt-check");
+const jwtResult = byId<HTMLDivElement>("jwt-result");
+const baasKind = byId<HTMLSelectElement>("baas-kind");
+const baasText = byId<HTMLTextAreaElement>("baas-text");
+const baasCheckButton = byId<HTMLButtonElement>("baas-check");
+const reportSection = byId<HTMLElement>("report");
+const reportMeta = byId<HTMLParagraphElement>("report-meta");
+const matrixTable = byId<HTMLTableElement>("matrix");
+const topOutsideList = byId<HTMLOListElement>("top-outside");
+const severityFilter = byId<HTMLSelectElement>("filter-severity");
+const categoryFilter = byId<HTMLSelectElement>("filter-category");
+const textFilter = byId<HTMLInputElement>("filter-text");
+const findingsCount = byId<HTMLSpanElement>("findings-count");
+const findingsBody = byId<HTMLTableSectionElement>("findings-body");
+const downloadJsonButton = byId<HTMLButtonElement>("download-json");
+const downloadMarkdownButton = byId<HTMLButtonElement>("download-markdown");
+
+let busy = false;
+let current: ReportState | null = null;
+let lastJwt: JwtInspection | null = null;
+let lastCliError: ApiErrorBody | null = null;
+let wasmStarted: Promise<unknown> | null = null;
+
+function applyText(): void {
+  document.documentElement.lang = currentLang;
+  document.title = t("app.pageTitle");
+  for (const element of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
+    const key = element.getAttribute("data-i18n");
+    if (key !== null) {
+      element.textContent = t(key);
+    }
+  }
+  for (const element of document.querySelectorAll<
+    HTMLInputElement | HTMLTextAreaElement
+  >("[data-i18n-placeholder]")) {
+    const key = element.getAttribute("data-i18n-placeholder");
+    if (key !== null) {
+      element.placeholder = t(key);
+    }
+  }
+  for (const element of document.querySelectorAll<HTMLElement>(
+    "[data-i18n-aria-label]",
+  )) {
+    const key = element.getAttribute("data-i18n-aria-label");
+    if (key !== null) {
+      element.setAttribute("aria-label", t(key));
+    }
+  }
+  if (lastCliError !== null && !useCliSection.hidden) {
+    useCliDetail.textContent = cliErrorDetail(lastCliError);
+  }
+}
+
+function formatNumber(value: number): string {
+  return value.toLocaleString(currentLang === "id" ? "id-ID" : "en-US");
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1024 * 1024) {
+    return t("unit.mb", { value: (value / (1024 * 1024)).toFixed(1) });
+  }
+  if (value >= 1024) {
+    return t("unit.kb", { value: (value / 1024).toFixed(1) });
+  }
+  return t("unit.bytes", { value: formatNumber(value) });
+}
+
+function fallbackLabel(value: string): string {
+  const spaced = value.replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function severityLabel(value: string): string {
+  switch (value) {
+    case "critical":
+      return t("severity.critical");
+    case "high":
+      return t("severity.high");
+    case "medium":
+      return t("severity.medium");
+    case "low":
+      return t("severity.low");
+    case "info":
+      return t("severity.info");
+    default:
+      return fallbackLabel(value);
+  }
+}
+
+function statusLabel(value: string): string {
+  switch (value) {
+    case "pass":
+      return t("finding.status.pass");
+    case "fail":
+      return t("finding.status.fail");
+    case "info":
+      return t("finding.status.info");
+    case "skipped":
+      return t("finding.status.skipped");
+    case "error":
+      return t("finding.status.error");
+    default:
+      return fallbackLabel(value);
+  }
+}
+
+function exposureLabel(value: string): string {
+  switch (value) {
+    case "internet":
+      return t("exposure.internet");
+    case "repo":
+      return t("exposure.repo");
+    case "content":
+      return t("exposure.content");
+    case "network":
+      return t("exposure.network");
+    case "local":
+      return t("exposure.local");
+    default:
+      return fallbackLabel(value);
+  }
+}
+
+function categoryLabel(value: string): string {
+  switch (value) {
+    case "secrets":
+      return t("category.secrets");
+    case "client_exposure":
+      return t("category.client_exposure");
+    case "config":
+      return t("category.config");
+    case "ai_leak":
+      return t("category.ai_leak");
+    case "llm_app":
+      return t("category.llm_app");
+    case "cost":
+      return t("category.cost");
+    case "auth":
+      return t("category.auth");
+    case "crypto":
+      return t("category.crypto");
+    case "injection":
+      return t("category.injection");
+    case "dependencies":
+      return t("category.dependencies");
+    case "supply_chain":
+      return t("category.supply_chain");
+    default:
+      return fallbackLabel(value);
+  }
+}
+
+function warningText(warning: string): string {
+  switch (warning) {
+    case "alg_none":
+      return t("jwt.warning.algNone");
+    case "service_role":
+      return t("jwt.warning.serviceRole");
+    case "no_exp":
+      return t("jwt.warning.noExp");
+    case "expired":
+      return t("jwt.warning.expired");
+    default:
+      return warning;
+  }
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function stripRootSegment(path: string): string {
+  const clean = normalizePath(path);
+  const slash = clean.indexOf("/");
+  return slash === -1 ? clean : clean.slice(slash + 1);
+}
+
+/**
+ * Directories the CLI walk never enters. Must equal
+ * `zwei_code::select::PRUNED_DIRS` (checked by `web_policy.rs`).
+ */
+const PRUNED_DIRS = [".git", "node_modules", "vendor", "dist", "build"];
+/**
+ * Largest `.zip` read into memory. The archive is copied into the Worker's
+ * wasm memory, so a bigger one could crash the tab before `add_zip` can
+ * apply the 20,000-file / 200 MB cap.
+ */
+const MAX_ZIP_BYTES = 512 * 1024 * 1024;
+/** Largest file the walk reads, ignore files included: 1 MiB. */
+const MAX_FILE_BYTES = 1024 * 1024;
+
+function isPrunedDir(name: string): boolean {
+  return PRUNED_DIRS.includes(name);
+}
+
+/**
+ * True when the walk would never read this ignore file: a directory above
+ * it (the repository, for `.git/info/exclude`) is pruned.
+ */
+function ignoreUnderPrunedDir(path: string): boolean {
+  const base = path.endsWith(".git/info/exclude")
+    ? path.slice(0, -".git/info/exclude".length)
+    : path;
+  const slash = base.lastIndexOf("/");
+  const dir = slash === -1 ? "" : base.slice(0, slash);
+  return dir.split("/").some(isPrunedDir);
+}
+
+function addSkipped(a: Skipped, b: Skipped): Skipped {
+  const sum = { ...a };
+  for (const key of Object.keys(b) as (keyof Skipped)[]) {
+    sum[key] = (a[key] ?? 0) + (b[key] ?? 0);
+  }
+  return sum;
+}
+
+function zeroSkipped(): Skipped {
+  return {
+    binary: 0,
+    too_large: 0,
+    minified: 0,
+    symlink: 0,
+    duplicate: 0,
+    unreadable: 0,
+    encrypted: 0,
+    zip64: 0,
+    unsupported: 0,
+    unsafe_path: 0,
+    bomb: 0,
+    crc: 0,
+    corrupt: 0,
+    total: 0,
+  };
+}
+
+function ignoreDir(path: string): string | null {
+  if (path === ".gitignore") {
+    return "";
+  }
+  if (path === ".git/info/exclude") {
+    return ".git/info";
+  }
+  if (path.endsWith("/.gitignore")) {
+    return path.slice(0, -"/.gitignore".length);
+  }
+  if (path.endsWith("/.git/info/exclude")) {
+    return `${path.slice(0, -"/.git/info/exclude".length)}/.git/info`;
+  }
+  return null;
+}
+
+function parseErrorBody(value: unknown): ApiErrorBody | null {
+  if (value !== null && typeof value === "object") {
+    const record = value as { error?: unknown; message?: unknown };
+    if (
+      (record.error === "use_cli" ||
+        record.error === "bad_input" ||
+        record.error === "scan") &&
+      typeof record.message === "string"
+    ) {
+      return value as ApiErrorBody;
+    }
+  }
+  return null;
+}
+
+function toApiError(error: unknown): ApiErrorBody {
+  if (typeof error === "string") {
+    try {
+      const parsed: unknown = JSON.parse(error);
+      const body = parseErrorBody(parsed);
+      if (body !== null) {
+        return body;
+      }
+    } catch {
+      // Plain string from the wasm bridge or the browser.
+    }
+    return { error: "bad_input", message: error };
+  }
+  const body = parseErrorBody(error);
+  if (body !== null) {
+    return body;
+  }
+  if (error instanceof Error) {
+    return { error: "scan", message: error.message };
+  }
+  return { error: "scan", message: String(error) };
+}
+
+function resetView(): void {
+  current = null;
+  lastCliError = null;
+  reportSection.hidden = true;
+  useCliSection.hidden = true;
+  progressBar.hidden = true;
+  progressBar.removeAttribute("value");
+  progressBar.value = 0;
+  statusLine.textContent = "";
+}
+
+function setBusy(value: boolean): void {
+  busy = value;
+  langToggle.disabled = value;
+  folderInput.disabled = value;
+  zipInput.disabled = value;
+  dropZone.classList.toggle("busy", value);
+  pasteCheckButton.disabled = value;
+  jwtCheckButton.disabled = value;
+  baasCheckButton.disabled = value;
+}
+
+function handleProgress(update: ProgressMessage): void {
+  progressBar.hidden = false;
+  if (update.total > 0) {
+    progressBar.max = 100;
+    progressBar.value = Math.min(
+      100,
+      Math.round((update.done / update.total) * 100),
+    );
+  } else {
+    progressBar.removeAttribute("value");
+  }
+  if (update.phase === "scanning" && update.total > 0) {
+    statusLine.textContent = t("status.scanningFiles", {
+      done: formatNumber(update.done),
+      total: formatNumber(update.total),
+    });
+  } else if (update.phase === "scanning") {
+    statusLine.textContent = t("status.scanning");
+  } else if (update.phase === "finishing") {
+    statusLine.textContent = t("status.finishing");
+  } else if (update.phase === "zip") {
+    statusLine.textContent = t("status.zip");
+  } else {
+    statusLine.textContent = t("status.loading");
+  }
+}
+
+function cliErrorDetail(error: ApiErrorBody): string {
+  const parts: string[] = [];
+  if (typeof error.files === "number") {
+    parts.push(t("cli.files", { count: formatNumber(error.files) }));
+  }
+  if (typeof error.bytes === "number") {
+    parts.push(formatBytes(error.bytes));
+  }
+  const limits: string[] = [];
+  if (typeof error.max_files === "number") {
+    limits.push(t("cli.files", { count: formatNumber(error.max_files) }));
+  }
+  if (typeof error.max_bytes === "number") {
+    limits.push(formatBytes(error.max_bytes));
+  }
+  const size = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+  const limit =
+    limits.length > 0
+      ? t("cli.limit", { limits: limits.join(t("cli.or")) })
+      : "";
+  const next =
+    typeof error.files === "number"
+      ? t("cli.nextFolder")
+      : t("cli.nextZip");
+  return t("cli.tooLarge", { size, limit, next });
+}
+
+function showError(error: ApiErrorBody): void {
+  reportSection.hidden = true;
+  progressBar.hidden = true;
+  if (error.error === "use_cli") {
+    lastCliError = error;
+    useCliSection.hidden = false;
+    useCliDetail.textContent = cliErrorDetail(error);
+    statusLine.textContent = t("cli.tooLargeShort");
+  } else {
+    lastCliError = null;
+    useCliSection.hidden = true;
+    statusLine.textContent = t("status.error", { message: error.message });
+  }
+}
+
+async function runWithSession(
+  task: (session: Session) => Promise<void>,
+): Promise<void> {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  resetView();
+  const session = new Session();
+  session.onProgress = handleProgress;
+  try {
+    await task(session);
+  } catch (error) {
+    showError(toApiError(error));
+  } finally {
+    session.terminate();
+    setBusy(false);
+  }
+}
+
+async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
+  const found = picked
+    .map((item) => ({ item, dir: ignoreDir(item.path) }))
+    .filter(
+      (entry): entry is { item: PickedFile; dir: string } =>
+        entry.dir !== null &&
+        entry.item.file.size <= MAX_FILE_BYTES &&
+        !ignoreUnderPrunedDir(entry.item.path),
+    )
+    .sort((a, b) => a.item.path.localeCompare(b.item.path));
+  const ignores: IgnoreFile[] = [];
+  for (const entry of found) {
+    try {
+      ignores.push({ dir: entry.dir, text: await entry.item.file.text() });
+    } catch {
+      // An unreadable ignore file does not stop the scan.
+    }
+  }
+  return ignores;
+}
+
+function startFolderScan(picked: PickedFile[]): Promise<void> {
+  return runWithSession(async (session) => {
+    if (picked.length === 0) {
+      statusLine.textContent = t("status.noFiles");
+      return;
+    }
+    statusLine.textContent = t("status.readingIgnores");
+    const ignores = await readIgnores(picked);
+    const listing: ListingEntry[] = picked.map((item) => ({
+      path: item.path,
+      size: item.file.size,
+    }));
+    session.send({ type: "select", listing, ignores });
+    const selected: SelectedMessage = await session.wait("selected");
+    if (selected.files.length === 0) {
+      statusLine.textContent = t("status.noScannable");
+    }
+    const byPath = new Map<string, File>();
+    for (const item of picked) {
+      byPath.set(item.path, item.file);
+    }
+    const chosen: PickedFile[] = [];
+    for (const path of selected.files) {
+      const file = byPath.get(path);
+      if (file !== undefined) {
+        chosen.push({ path, file });
+      }
+    }
+    statusLine.textContent = t("status.scanningCount", {
+      count: formatNumber(chosen.length),
+    });
+    progressBar.hidden = false;
+    progressBar.max = 100;
+    progressBar.value = 0;
+    session.send({ type: "scan-begin", lang: currentLang, total: chosen.length });
+    const batchSize = 25;
+    for (let offset = 0; offset < chosen.length; offset += batchSize) {
+      const batch = chosen.slice(offset, offset + batchSize);
+      const files = await Promise.all(
+        batch.map(async (item) => ({
+          path: item.path,
+          buffer: await item.file.arrayBuffer(),
+        })),
+      );
+      session.send(
+        { type: "scan-add", files },
+        files.map((file) => file.buffer),
+      );
+      await session.wait("added");
+    }
+    session.send({ type: "scan-finish" });
+    const report: ReportMessage = await session.wait("report");
+    // Files `select` left out count too, as `add_zip` counts them.
+    displayReport(
+      report.report,
+      report.summary,
+      report.markdown,
+      addSkipped(report.skipped, selected.skipped),
+      false,
+    );
+  });
+}
+
+function startZipScan(file: File): Promise<void> {
+  return runWithSession(async (session) => {
+    if (file.size > MAX_ZIP_BYTES) {
+      throw {
+        error: "use_cli",
+        message: t("cli.zipTooLarge"),
+        bytes: file.size,
+        max_bytes: MAX_ZIP_BYTES,
+      } satisfies ApiErrorBody;
+    }
+    statusLine.textContent = t("status.readingZip");
+    progressBar.hidden = false;
+    progressBar.removeAttribute("value");
+    const bytes = await file.arrayBuffer();
+    session.send({ type: "scan-zip", lang: currentLang, bytes }, [bytes]);
+    const report: ReportMessage = await session.wait("report");
+    displayReport(
+      report.report,
+      report.summary,
+      report.markdown,
+      report.skipped,
+      false,
+    );
+  });
+}
+
+function isZip(name: string): boolean {
+  return name.toLowerCase().endsWith(".zip");
+}
+
+function readAllEntries(
+  directory: FileSystemDirectoryEntry,
+): Promise<FileSystemEntry[]> {
+  const reader = directory.createReader();
+  return new Promise((resolve, reject) => {
+    const all: FileSystemEntry[] = [];
+    const next = (): void => {
+      reader.readEntries((batch) => {
+        if (batch.length === 0) {
+          resolve(all);
+          return;
+        }
+        all.push(...batch);
+        next();
+      }, reject);
+    };
+    next();
+  });
+}
+
+function excludeFile(git: FileSystemDirectoryEntry): Promise<File | null> {
+  return new Promise((resolve) => {
+    git.getFile(
+      "info/exclude",
+      {},
+      (entry) => {
+        entryFile(entry as FileSystemFileEntry).then(resolve, () => resolve(null));
+      },
+      () => resolve(null),
+    );
+  });
+}
+
+function entryFile(entry: FileSystemFileEntry): Promise<File> {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+async function walkEntry(
+  entry: FileSystemEntry,
+  parent: string,
+  out: PickedFile[],
+): Promise<void> {
+  const path = normalizePath(parent === "" ? entry.name : `${parent}/${entry.name}`);
+  if (entry.isFile) {
+    out.push({ path, file: await entryFile(entry as FileSystemFileEntry) });
+  } else if (entry.isDirectory && isPrunedDir(entry.name)) {
+    // Like the CLI walk: never enter it, but `.git/info/exclude` still
+    // applies to the files around it.
+    if (entry.name === ".git") {
+      const exclude = await excludeFile(entry as FileSystemDirectoryEntry);
+      if (exclude !== null) {
+        out.push({ path: `${path}/info/exclude`, file: exclude });
+      }
+    }
+  } else if (entry.isDirectory) {
+    const children = await readAllEntries(entry as FileSystemDirectoryEntry);
+    for (const child of children) {
+      await walkEntry(child, path, out);
+    }
+  }
+}
+
+async function handleDrop(transfer: DataTransfer): Promise<void> {
+  const items = Array.from(transfer.items ?? []);
+  const entries: FileSystemEntry[] = [];
+  for (const item of items) {
+    if (typeof item.webkitGetAsEntry === "function") {
+      const entry = item.webkitGetAsEntry();
+      if (entry !== null) {
+        entries.push(entry);
+      }
+    }
+  }
+  if (entries.length === 0) {
+    const files = Array.from(transfer.files ?? []);
+    if (files.length === 1 && isZip(files[0].name)) {
+      await startZipScan(files[0]);
+      return;
+    }
+    if (files.length > 0) {
+      const picked: PickedFile[] = files.map((file) => ({
+        path: file.name,
+        file,
+      }));
+      await startFolderScan(picked);
+      return;
+    }
+    statusLine.textContent = t("status.dropPrompt");
+    return;
+  }
+  if (entries.length === 1 && entries[0].isFile && isZip(entries[0].name)) {
+    const file = await entryFile(entries[0] as FileSystemFileEntry);
+    await startZipScan(file);
+    return;
+  }
+  const picked: PickedFile[] = [];
+  try {
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        const children = await readAllEntries(
+          entry as FileSystemDirectoryEntry,
+        );
+        for (const child of children) {
+          await walkEntry(child, "", picked);
+        }
+      } else if (entry.isFile) {
+        const file = await entryFile(entry as FileSystemFileEntry);
+        picked.push({ path: entry.name, file });
+      }
+    }
+  } catch (error) {
+    reportSection.hidden = true;
+    progressBar.hidden = true;
+    useCliSection.hidden = true;
+    lastCliError = null;
+    statusLine.textContent = t("status.dropError", {
+      message: String(error),
+    });
+    return;
+  }
+  if (picked.length === 0) {
+    statusLine.textContent = t("status.dropPrompt");
+    return;
+  }
+  await startFolderScan(picked);
+}
+
+function makeElement<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  if (className !== undefined) {
+    element.className = className;
+  }
+  if (text !== undefined) {
+    element.textContent = text;
+  }
+  return element;
+}
+
+function locationText(finding: FindingSummary): string {
+  if (finding.location === null) {
+    return "";
+  }
+  return `${finding.location.file}:${finding.location.line}`;
+}
+
+function severityBadge(severity: string): HTMLElement {
+  return makeElement(
+    "span",
+    `badge severity-${severity}`,
+    severityLabel(severity),
+  );
+}
+
+function renderMeta(summary: Summary, skipped: Skipped): void {
+  const counts = summary.counts;
+  const parts = [
+    t("meta.failing", { count: formatNumber(counts.fail) }),
+    t("meta.passing", { count: formatNumber(counts.pass) }),
+    t("meta.outside", { count: formatNumber(counts.outside) }),
+    t("meta.inside", { count: formatNumber(counts.inside) }),
+  ];
+  if (skipped.total > 0) {
+    parts.push(t("meta.skipped", { count: formatNumber(skipped.total) }));
+  }
+  reportMeta.textContent = parts.join(" · ");
+}
+
+function renderMatrix(summary: Summary): void {
+  matrixTable.replaceChildren();
+  const thead = makeElement("thead");
+  const headRow = makeElement("tr");
+  headRow.append(makeElement("th", undefined, t("report.matrixExposure")));
+  for (const severity of summary.severities) {
+    headRow.append(
+      makeElement("th", `severity-${severity}`, severityLabel(severity)),
+    );
+  }
+  headRow.append(makeElement("th", undefined, t("report.matrixTotal")));
+  thead.append(headRow);
+  matrixTable.append(thead);
+
+  const tbody = makeElement("tbody");
+  summary.exposures.forEach((exposure, rowIndex) => {
+    const row = makeElement("tr");
+    row.append(makeElement("th", undefined, exposureLabel(exposure)));
+    let total = 0;
+    summary.severities.forEach((severity, columnIndex) => {
+      const count = summary.matrix[rowIndex]?.[columnIndex] ?? 0;
+      total += count;
+      const className =
+        count > 0 ? `count-nonzero severity-${severity}` : undefined;
+      row.append(makeElement("td", className, String(count)));
+    });
+    row.append(
+      makeElement("td", total > 0 ? "count-nonzero" : undefined, String(total)),
+    );
+    tbody.append(row);
+  });
+  matrixTable.append(tbody);
+}
+
+function renderTopOutside(summary: Summary): void {
+  topOutsideList.replaceChildren();
+  if (summary.top_outside.length === 0) {
+    topOutsideList.append(
+      makeElement("li", "status", t("report.noOutside")),
+    );
+    return;
+  }
+  for (const finding of summary.top_outside) {
+    const item = makeElement("li");
+    const head = makeElement("div");
+    head.append(
+      severityBadge(finding.severity),
+      document.createTextNode(` ${finding.title}`),
+    );
+    const meta = makeElement("div", "meta");
+    const bits = [
+      finding.rule_id,
+      categoryLabel(finding.category),
+      locationText(finding),
+    ].filter((part) => part !== "");
+    meta.textContent = bits.join(" · ");
+    item.append(head, meta);
+    topOutsideList.append(item);
+  }
+}
+
+function populateCategories(findings: FindingSummary[]): void {
+  const categories = Array.from(
+    new Set(findings.map((finding) => finding.category)),
+  ).sort();
+  categoryFilter.replaceChildren();
+  const all = makeElement("option", undefined, t("filter.allCategories"));
+  all.value = "";
+  categoryFilter.append(all);
+  for (const category of categories) {
+    const option = makeElement("option", undefined, categoryLabel(category));
+    option.value = category;
+    categoryFilter.append(option);
+  }
+}
+
+function findingText(finding: FindingSummary): string {
+  return [
+    finding.title,
+    finding.description,
+    finding.rule_id,
+    finding.category,
+    finding.severity,
+    finding.status,
+    finding.exposure,
+    finding.confidence,
+    finding.evidence.join(" "),
+    finding.remediation,
+    finding.cwe.join(" "),
+    finding.assumptions.join(" "),
+    locationText(finding),
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
+function findingRow(finding: FindingSummary): HTMLTableRowElement {
+  const row = makeElement("tr");
+  const severityCell = makeElement("td");
+  severityCell.append(severityBadge(finding.severity));
+  const categoryCell = makeElement("td", undefined, categoryLabel(finding.category));
+  const findingCell = makeElement("td");
+  findingCell.append(makeElement("div", "finding-title", finding.title));
+  if (finding.description !== "") {
+    findingCell.append(
+      makeElement("div", "finding-description", finding.description),
+    );
+  }
+  const metaBits = [finding.rule_id, finding.cwe.join(", ")].filter(
+    (part) => part !== "",
+  );
+  if (metaBits.length > 0) {
+    findingCell.append(
+      makeElement("div", "finding-meta", metaBits.join(" · ")),
+    );
+  }
+  const locationCell = makeElement("td", undefined, locationText(finding));
+  const statusCell = makeElement("td", undefined, statusLabel(finding.status));
+  const exposureCell = makeElement("td", undefined, exposureLabel(finding.exposure));
+  row.append(
+    severityCell,
+    categoryCell,
+    findingCell,
+    locationCell,
+    statusCell,
+    exposureCell,
+  );
+  return row;
+}
+
+function applyFilters(): void {
+  if (current === null) {
+    return;
+  }
+  const severity = severityFilter.value;
+  const category = categoryFilter.value;
+  const query = textFilter.value.trim().toLowerCase();
+  const filtered = current.findings.filter((finding) => {
+    if (severity !== "" && finding.severity !== severity) {
+      return false;
+    }
+    if (category !== "" && finding.category !== category) {
+      return false;
+    }
+    if (query !== "" && !findingText(finding).includes(query)) {
+      return false;
+    }
+    return true;
+  });
+  findingsBody.replaceChildren();
+  if (filtered.length === 0) {
+    const row = makeElement("tr");
+    const cell = makeElement("td", "status", t("filter.noMatch"));
+    cell.colSpan = 6;
+    row.append(cell);
+    findingsBody.append(row);
+  } else {
+    for (const finding of filtered) {
+      findingsBody.append(findingRow(finding));
+    }
+  }
+  findingsCount.textContent = t("filter.showing", {
+    shown: formatNumber(filtered.length),
+    total: formatNumber(current.findings.length),
+  });
+}
+
+function displayReport(
+  reportJson: string,
+  summaryJson: string,
+  markdownText: string,
+  skipped: Skipped,
+  fromTool: boolean,
+): void {
+  const report = JSON.parse(reportJson) as Report;
+  const summary = JSON.parse(summaryJson) as Summary;
+  current = {
+    reportJson,
+    markdown: markdownText,
+    findings: report.findings,
+    skipped,
+    fromTool,
+  };
+  reportSection.hidden = false;
+  useCliSection.hidden = true;
+  lastCliError = null;
+  progressBar.hidden = true;
+  progressBar.value = 100;
+  statusLine.textContent = fromTool ? t("tool.done") : t("report.complete");
+  renderMeta(summary, skipped);
+  renderMatrix(summary);
+  renderTopOutside(summary);
+  populateCategories(report.findings);
+  severityFilter.value = "";
+  categoryFilter.value = "";
+  textFilter.value = "";
+  applyFilters();
+}
+
+function download(filename: string, content: string, type: string): void {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function ensureWasm(): Promise<unknown> {
+  if (wasmStarted === null) {
+    wasmStarted = init().catch((error: unknown) => {
+      wasmStarted = null;
+      throw error;
+    });
+  }
+  return wasmStarted;
+}
+
+function showToolReport(reportJson: string): void {
+  const summaryJson = reportSummary(reportJson);
+  const markdownText = reportMarkdown(reportJson, currentLang);
+  displayReport(
+    reportJson,
+    summaryJson,
+    markdownText,
+    zeroSkipped(),
+    true,
+  );
+}
+
+async function checkPaste(): Promise<void> {
+  if (busy) {
+    return;
+  }
+  const text = pasteText.value;
+  if (text.trim() === "") {
+    toolStatus.textContent = t("paste.empty");
+    return;
+  }
+  toolStatus.textContent = t("tool.checking");
+  try {
+    await ensureWasm();
+    const reportJson = paste("secrets", text, currentLang);
+    showToolReport(reportJson);
+    toolStatus.textContent = "";
+  } catch (error) {
+    const err = toApiError(error);
+    toolStatus.textContent = t("tool.error", { message: err.message });
+  }
+}
+
+async function checkBaas(): Promise<void> {
+  if (busy) {
+    return;
+  }
+  const text = baasText.value;
+  if (text.trim() === "") {
+    toolStatus.textContent = t("baas.empty");
+    return;
+  }
+  toolStatus.textContent = t("tool.checking");
+  try {
+    await ensureWasm();
+    const reportJson = paste(baasKind.value, text, currentLang);
+    showToolReport(reportJson);
+    toolStatus.textContent = "";
+  } catch (error) {
+    const err = toApiError(error);
+    toolStatus.textContent = t("tool.error", { message: err.message });
+  }
+}
+
+function renderJwt(inspection: JwtInspection): void {
+  jwtResult.replaceChildren();
+  jwtResult.append(makeElement("h3", undefined, t("jwt.warnings")));
+  if (inspection.warnings.length === 0) {
+    jwtResult.append(
+      makeElement("p", "status", t("jwt.noWarnings")),
+    );
+  } else {
+    const list = makeElement("ul", "jwt-warnings");
+    for (const warning of inspection.warnings) {
+      list.append(makeElement("li", undefined, warningText(warning)));
+    }
+    jwtResult.append(list);
+  }
+  jwtResult.append(makeElement("h3", undefined, t("jwt.header")));
+  jwtResult.append(
+    makeElement(
+      "pre",
+      "jwt-json",
+      JSON.stringify(inspection.header, null, 2),
+    ),
+  );
+  jwtResult.append(makeElement("h3", undefined, t("jwt.payload")));
+  jwtResult.append(
+    makeElement(
+      "pre",
+      "jwt-json",
+      JSON.stringify(inspection.payload, null, 2),
+    ),
+  );
+  const signature = makeElement("p", "jwt-meta");
+  signature.append(
+    makeElement("strong", undefined, t("jwt.signature")),
+    document.createTextNode(
+      `: ${t("jwt.signatureLength", {
+        len: String(inspection.signature_len),
+      })}`,
+    ),
+  );
+  jwtResult.append(signature);
+  if (inspection.iss !== null && inspection.iss !== undefined) {
+    const issuerText =
+      typeof inspection.iss === "string"
+        ? inspection.iss
+        : JSON.stringify(inspection.iss);
+    const issuer = makeElement("p", "jwt-meta");
+    issuer.append(
+      makeElement("strong", undefined, t("jwt.issuer")),
+      document.createTextNode(`: ${issuerText}`),
+    );
+    jwtResult.append(issuer);
+  }
+}
+
+async function checkJwt(): Promise<void> {
+  if (busy) {
+    return;
+  }
+  const text = jwtText.value;
+  if (text.trim() === "") {
+    jwtResult.replaceChildren();
+    lastJwt = null;
+    toolStatus.textContent = t("jwt.empty");
+    return;
+  }
+  toolStatus.textContent = t("tool.checking");
+  try {
+    await ensureWasm();
+    const resultJson = jwt_inspect(text, Date.now() / 1000);
+    const inspection = JSON.parse(resultJson) as JwtInspection;
+    lastJwt = inspection;
+    renderJwt(inspection);
+    toolStatus.textContent = "";
+  } catch (error) {
+    lastJwt = null;
+    jwtResult.replaceChildren();
+    const err = toApiError(error);
+    toolStatus.textContent = t("jwt.error", { message: err.message });
+  }
+}
+
+function selectTab(index: number): void {
+  tabButtons.forEach((button, position) => {
+    const active = position === index;
+    button.setAttribute("aria-selected", active ? "true" : "false");
+    button.classList.toggle("active", active);
+    tabPanels[position].hidden = !active;
+  });
+}
+
+async function setLang(next: Lang): Promise<void> {
+  if (next === currentLang || busy) {
+    return;
+  }
+  currentLang = next;
+  saveLang(next);
+  applyText();
+  const open = current;
+  if (open !== null) {
+    try {
+      await ensureWasm();
+      const relabeled = relabel(open.reportJson, currentLang);
+      const summaryJson = reportSummary(relabeled);
+      const markdownText = reportMarkdown(relabeled, currentLang);
+      displayReport(
+        relabeled,
+        summaryJson,
+        markdownText,
+        open.skipped,
+        open.fromTool,
+      );
+    } catch (error) {
+      const err = toApiError(error);
+      statusLine.textContent = t("status.error", { message: err.message });
+    }
+  }
+  if (lastJwt !== null) {
+    renderJwt(lastJwt);
+  }
+}
+
+folderInput.addEventListener("change", () => {
+  const list = folderInput.files;
+  if (list === null || list.length === 0) {
+    return;
+  }
+  const picked: PickedFile[] = [];
+  for (const file of Array.from(list)) {
+    const raw =
+      file.webkitRelativePath !== "" ? file.webkitRelativePath : file.name;
+    const path = stripRootSegment(raw);
+    if (path !== "") {
+      picked.push({ path, file });
+    }
+  }
+  folderInput.value = "";
+  void startFolderScan(picked);
+});
+
+zipInput.addEventListener("change", () => {
+  const file = zipInput.files?.[0];
+  zipInput.value = "";
+  if (file !== undefined) {
+    void startZipScan(file);
+  }
+});
+
+dropZone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  dropZone.classList.add("dragging");
+});
+
+dropZone.addEventListener("dragleave", () => {
+  dropZone.classList.remove("dragging");
+});
+
+dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  dropZone.classList.remove("dragging");
+  const transfer = event.dataTransfer;
+  if (transfer !== null) {
+    void handleDrop(transfer);
+  }
+});
+
+window.addEventListener("dragover", (event) => {
+  event.preventDefault();
+});
+
+window.addEventListener("drop", (event) => {
+  event.preventDefault();
+});
+
+severityFilter.addEventListener("change", applyFilters);
+categoryFilter.addEventListener("change", applyFilters);
+textFilter.addEventListener("input", applyFilters);
+
+downloadJsonButton.addEventListener("click", () => {
+  if (current === null) {
+    return;
+  }
+  download("zwei-report.json", current.reportJson, "application/json");
+});
+
+downloadMarkdownButton.addEventListener("click", () => {
+  if (current === null) {
+    return;
+  }
+  download("zwei-report.md", current.markdown, "text/markdown");
+});
+
+tabButtons.forEach((button, index) => {
+  button.addEventListener("click", () => selectTab(index));
+});
+
+pasteCheckButton.addEventListener("click", () => {
+  void checkPaste();
+});
+
+jwtCheckButton.addEventListener("click", () => {
+  void checkJwt();
+});
+
+baasCheckButton.addEventListener("click", () => {
+  void checkBaas();
+});
+
+langToggle.addEventListener("click", () => {
+  void setLang(currentLang === "en" ? "id" : "en");
+});
+
+applyText();
+selectTab(0);

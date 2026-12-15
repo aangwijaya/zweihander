@@ -9,9 +9,11 @@
 
 **Zweihander is a private, offline security auditor for developers.** It scans your repo and your dev machine for leaked secrets, exposed keys and risky config, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
 
-**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag (ADR 0007).
+**Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.1.0, the first release. It covers your repo and your own machine.
+> **Status:** v0.1.1. It covers your repo and your own machine.
+
+**Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
 **Install.** Linux binaries (static, x86\_64 and aarch64) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
 
@@ -22,8 +24,8 @@ cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
 Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
-- **Read-only.** It never changes the code or machines it audits (ADR 0006).
-- **No LLM inside.** Results are deterministic and repeatable (ADR 0008).
+- **Read-only.** It never changes the code or machines it audits.
+- **No LLM inside.** Results are deterministic and repeatable.
 - **Findings grouped by Exposure:** what the internet, a repo contributor, or a malicious document could reach, before what needs a foothold inside.
 
 <p align="center">

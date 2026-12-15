@@ -1,0 +1,59 @@
+# M6W: deploy the web version to GitHub Pages on a pushed tag v*, and only when the tagged commit
+# is on main (ADR 0011). Build and policy check first; only the deploy job may write to Pages.
+name: pages
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Full history so origin/main is there for the ancestor check.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag commit is on main
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
+      - name: Toolchain (same as the sandbox image, plus the wasm target)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.98.1
+      # Same version as the wasm-bindgen pin in crates/zwei-wasm/Cargo.toml.
+      - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: npm --prefix web run build
+      - name: Web policy over the built site
+        env:
+          ZWEI_WEB_DIST: web/dist
+        run: cargo test -p zwei-wasm --test web_policy
+      # v5.0.0 (pins its own upload-artifact by SHA)
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: web/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # v5.0.1 (node24)
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

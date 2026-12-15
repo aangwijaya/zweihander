@@ -30,6 +30,28 @@ jobs:
           cargo install --locked cargo-audit --version 0.23.0
       - run: cargo deny check
       - run: cargo audit
+  # M6W: build the web version and hold the built files to the same policy as the sources.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain (same as the sandbox image, plus the wasm target)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.98.1
+      # Same version as the wasm-bindgen pin in crates/zwei-wasm/Cargo.toml.
+      - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
+      # No install scripts: the lockfile pins typescript by hash, and nothing runs at install time.
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: npm --prefix web run build
+      - name: Web policy over the built site
+        env:
+          ZWEI_WEB_DIST: web/dist
+        run: cargo test -p zwei-wasm --test web_policy
   # Zweihander scans itself. Only this job may write security events.
   self-scan:
     runs-on: ubuntu-24.04

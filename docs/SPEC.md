@@ -711,7 +711,7 @@ zweihander/
 │  └─ adr/                     # keputusan arsitektur
 ├─ .github/workflows/ci.yml    # fmt, clippy -D warnings, test, cargo audit, cargo deny, zwei code . --fail-on high
 ├─ testbed/                    # docker-compose: web, API, dan host yang sengaja salah konfigurasi
-├─ web/                        # M6W: TypeScript polos + Vite, CSP ketat, GitHub Pages
+├─ web/                        # M6W: TypeScript polos + tsc, CSP ketat, GitHub Pages
 └─ crates/
    ├─ zwei-core/src/
    │  ├─ lib.rs                # tipe, builder, counts, format_utc, HostInfo
@@ -763,7 +763,7 @@ zweihander/
 | --- | --- |
 | `zwei-core` | `serde = { version = "1", features = ["derive"] }`, `serde_json`, `sha2` |
 | `zwei-code` | `zwei-core`, `serde_json`, `regex`, `ignore`, `toml`; opsional `gix` (fitur `history`), `ureq` (fitur `online`) |
-| `zwei-wasm` (M6W) | `zwei-core`, `zwei-code` (tanpa fitur `fs`), `serde_json`, `wasm-bindgen` |
+| `zwei-wasm` (M6W) | `zwei-core`, `zwei-code` (tanpa fitur `fs`), `serde`, `serde_json`, `wasm-bindgen`, `miniz_oxide` (inflate untuk `.zip`) |
 | `zwei-coding-agent` | `zwei-core`, `serde_json`, `toml` |
 | `zwei-host` | `zwei-core`, `zwei-coding-agent`, `serde_json`, `toml` |
 | `zwei-web` | `zwei-core`, `serde_json`, `toml`, `tokio`, `rustls` dengan provider `aws-lc-rs` (satu-satunya yang bisa menguji `X25519MLKEM768`; build default di Linux/musl hanya butuh compiler C), `reqwest` di atas rustls yang sama, `hickory-resolver` (DNS), `x509-parser`, `quick-xml` (output nmap), `serde_yaml` atau `openapiv3` (skema API) |
@@ -880,8 +880,8 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, akun, atau analytics.
 
 - [ ] `zwei-code` punya `scan_files` (murni, tanpa filesystem); walk, baca `.git`, dan cek root berada di belakang fitur Cargo `fs` (default aktif). `zwei-wasm` (`wasm-bindgen`) memanggil `scan_files` dan ter-build untuk `wasm32-unknown-unknown`.
-- [ ] `web/`: TypeScript polos + Vite, tanpa framework UI. Scan berjalan di Web Worker.
-- [ ] Input: pilih folder, drag-and-drop folder, dan file `.zip`. Aturan walk sama dengan CLI (`.gitignore`, `node_modules`, biner, > 1 MiB, minified), ditambah batas total 20.000 file atau 200 MB dengan pesan "gunakan CLI".
+- [ ] `web/`: TypeScript polos yang dikompilasi `tsc`, tanpa framework UI dan tanpa bundler; satu-satunya devDependency adalah `typescript`. Scan berjalan di Web Worker.
+- [ ] Input: pilih folder, drag-and-drop folder, dan file `.zip`. Aturan walk sama dengan CLI (`.gitignore`, `node_modules`, biner, > 1 MiB, minified), ditambah batas total 20.000 file atau 200 MB, dihitung setelah aturan walk, dengan pesan "gunakan CLI". File `.zip` dibongkar di `zwei-wasm` dengan batas yang sama, dan zip bomb ditolak.
 - [ ] Laporan: matriks Exposure × Severity, 5 Outside Finding teratas, tabel Finding yang bisa difilter, serta unduh JSON dan Markdown (generator yang sama dengan CLI). Tanpa SARIF.
 - [ ] Tiga alat kecil: Tempel & cek (Rule Secrets pada teks yang ditempel), JWT inspector (decode lokal; peringatan untuk `role: service_role`, `alg: none`, dan tanpa `exp`), serta Cek Supabase/Firebase (Rule Client exposure pada migration SQL atau rules yang ditempel).
 - [ ] Content-Security-Policy lewat tag meta tanpa domain luar (`default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'`). Test CI gagal kalau hasil build memuat URL ke domain lain atau memuat analytics.

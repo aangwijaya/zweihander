@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title data-i18n="app.pageTitle">Zweihander — code check in your browser</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <div class="header-row">
+      <h1 data-i18n="app.title">Zweihander</h1>
+      <button id="lang-toggle" type="button" data-i18n="lang.toggle" data-i18n-aria-label="lang.toggleLabel" aria-label="Switch language to Bahasa Indonesia">Bahasa Indonesia</button>
+    </div>
+    <p class="tagline" data-i18n="app.tagline">Check a codebase for leaked secrets and exposed client rules in your browser.</p>
+  </header>
+
+  <main>
+    <section id="input-panel" aria-labelledby="input-title">
+      <h2 id="input-title" data-i18n="scan.title">Pick a codebase</h2>
+      <div id="drop-zone" class="drop-zone" tabindex="0">
+        <p data-i18n="scan.drop">Drop a folder or a .zip file here</p>
+        <div class="pickers">
+          <label class="pick-button">
+            <span data-i18n="scan.chooseFolder">Choose folder</span>
+            <input id="folder-input" type="file" webkitdirectory multiple>
+          </label>
+          <label class="pick-button">
+            <span data-i18n="scan.chooseZip">Choose .zip</span>
+            <input id="zip-input" type="file" accept=".zip,application/zip">
+          </label>
+        </div>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <progress id="progress" max="100" value="0" hidden></progress>
+
+      <div id="page-text" class="page-text">
+        <p data-i18n="page.local">Runs on your device. Check the Network tab yourself: no code, pasted text or result is sent anywhere.</p>
+        <h3 data-i18n="page.limitsTitle">Static analysis limits</h3>
+        <ul id="limits">
+          <li data-i18n="page.limit.lead">A Finding is a lead, not proof. Patterns can miss a secret built at runtime, and can flag something harmless. Confidence says how sure a Rule is; zwei-ignore and .zweiignore record what you decided to accept.</li>
+          <li data-i18n="page.limit.exposure">Exposure is a best guess. Without your infrastructure, Zweihander assumes the most open case (a public repo, a served folder, no cloud firewall), writes that Assumption next to the Finding, and lowers its confidence. zwei.toml [context] tells it what is actually true.</li>
+          <li data-i18n="page.limit.disk">Only what is on disk. Settings that live only in a dashboard (Supabase, Firebase) are out of sight, and Coding Agent settings kept in SQLite are reported as skipped, not guessed.</li>
+          <li data-i18n="page.limit.clean">A clean report is not a security audit. It means none of these Rules matched.</li>
+        </ul>
+        <p>
+          <span data-i18n="page.cliOnly">Coding Agents and Host are CLI only.</span>
+          <a href="https://github.com/aangwijaya/zweihander" data-i18n="page.cliLink">Install the CLI</a>
+        </p>
+      </div>
+    </section>
+
+    <section id="use-cli" class="notice" hidden>
+      <h2 data-i18n="cli.title">Use the CLI</h2>
+      <p id="use-cli-detail" data-i18n="cli.detail">This selection is too large for the browser. Use the CLI for larger repositories.</p>
+      <p><a href="https://github.com/aangwijaya/zweihander" data-i18n="page.cliLink">Install the CLI</a></p>
+    </section>
+
+    <section id="tools" class="tools" aria-labelledby="tools-title">
+      <h2 id="tools-title" data-i18n="tools.title">Small tools</h2>
+      <div class="tabs" role="tablist" aria-label="Small tools" data-i18n-aria-label="tools.title">
+        <button id="tab-paste" type="button" role="tab" aria-controls="panel-paste" aria-selected="true" data-i18n="tools.tab.paste">Paste &amp; check</button>
+        <button id="tab-jwt" type="button" role="tab" aria-controls="panel-jwt" aria-selected="false" data-i18n="tools.tab.jwt">JWT inspector</button>
+        <button id="tab-baas" type="button" role="tab" aria-controls="panel-baas" aria-selected="false" data-i18n="tools.tab.baas">Supabase/Firebase check</button>
+      </div>
+
+      <div id="panel-paste" class="tab-panel" role="tabpanel" aria-labelledby="tab-paste">
+        <label for="paste-text" data-i18n="paste.label">Text to check</label>
+        <textarea id="paste-text" rows="6" autocomplete="off" spellcheck="false" placeholder="Paste any text to scan for secrets" data-i18n-placeholder="paste.placeholder"></textarea>
+        <button id="paste-check" type="button" data-i18n="paste.button">Check text</button>
+      </div>
+
+      <div id="panel-jwt" class="tab-panel" role="tabpanel" aria-labelledby="tab-jwt" hidden>
+        <label for="jwt-text" data-i18n="jwt.label">JWT</label>
+        <textarea id="jwt-text" rows="4" autocomplete="off" spellcheck="false" placeholder="Paste a JWT to decode locally" data-i18n-placeholder="jwt.placeholder"></textarea>
+        <button id="jwt-check" type="button" data-i18n="jwt.button">Inspect token</button>
+        <div id="jwt-result" class="jwt-result" aria-live="polite"></div>
+      </div>
+
+      <div id="panel-baas" class="tab-panel" role="tabpanel" aria-labelledby="tab-baas" hidden>
+        <label for="baas-kind" data-i18n="baas.kindLabel">Rules kind</label>
+        <select id="baas-kind">
+          <option value="supabase_sql" data-i18n="baas.kind.supabaseSql">Supabase SQL migration</option>
+          <option value="firestore_rules" data-i18n="baas.kind.firestoreRules">Firestore rules</option>
+          <option value="rtdb_json" data-i18n="baas.kind.rtdbJson">Realtime Database rules (JSON)</option>
+        </select>
+        <label for="baas-text" data-i18n="baas.label">Rules text</label>
+        <textarea id="baas-text" rows="6" autocomplete="off" spellcheck="false" placeholder="Paste a SQL migration or rules file" data-i18n-placeholder="baas.placeholder"></textarea>
+        <button id="baas-check" type="button" data-i18n="baas.button">Check rules</button>
+      </div>
+
+      <p id="tool-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="report" hidden>
+      <div class="report-head">
+        <h2 data-i18n="report.title">Report</h2>
+        <p id="report-meta" class="status"></p>
+      </div>
+
+      <div class="summary-grid">
+        <div>
+          <h3 data-i18n="report.matrix">Exposure × Severity</h3>
+          <table id="matrix" class="matrix"></table>
+        </div>
+        <div>
+          <h3 data-i18n="report.topOutside">Top 5 Outside Findings</h3>
+          <ol id="top-outside" class="top-outside"></ol>
+        </div>
+      </div>
+
+      <h3 data-i18n="report.findings">Findings</h3>
+      <div class="filters">
+        <label>
+          <span data-i18n="filter.severity">Severity</span>
+          <select id="filter-severity">
+            <option value="" data-i18n="filter.allSeverities">All severities</option>
+            <option value="critical" data-i18n="severity.critical">Critical</option>
+            <option value="high" data-i18n="severity.high">High</option>
+            <option value="medium" data-i18n="severity.medium">Medium</option>
+            <option value="low" data-i18n="severity.low">Low</option>
+            <option value="info" data-i18n="severity.info">Info</option>
+          </select>
+        </label>
+        <label>
+          <span data-i18n="filter.category">Category</span>
+          <select id="filter-category">
+            <option value="" data-i18n="filter.allCategories">All categories</option>
+          </select>
+        </label>
+        <label class="filter-text">
+          <span data-i18n="filter.text">Text</span>
+          <input id="filter-text" type="search" placeholder="Filter findings" data-i18n-placeholder="filter.textPlaceholder">
+        </label>
+        <span id="findings-count" class="status"></span>
+      </div>
+
+      <div class="table-wrap">
+        <table id="findings-table" class="findings">
+          <thead>
+            <tr>
+              <th data-i18n="table.severity">Severity</th>
+              <th data-i18n="table.category">Category</th>
+              <th data-i18n="table.finding">Finding</th>
+              <th data-i18n="table.location">Location</th>
+              <th data-i18n="table.status">Status</th>
+              <th data-i18n="table.exposure">Exposure</th>
+            </tr>
+          </thead>
+          <tbody id="findings-body"></tbody>
+        </table>
+      </div>
+
+      <div class="downloads">
+        <button id="download-json" type="button" data-i18n="action.downloadJson">Download JSON</button>
+        <button id="download-markdown" type="button" data-i18n="action.downloadMarkdown">Download Markdown</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
