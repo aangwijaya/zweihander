@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod zip;
 
 use wasm_bindgen::prelude::*;
 
@@ -55,6 +56,11 @@ impl Scanner {
     /// See [`api::Scanner::add_file`].
     pub fn add_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), JsValue> {
         self.0.add_file(path, bytes).map_err(js_err)
+    }
+
+    /// See [`api::Scanner::add_zip`].
+    pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.0.add_zip(bytes).map_err(js_err)
     }
 
     /// See [`api::Scanner::skipped`].

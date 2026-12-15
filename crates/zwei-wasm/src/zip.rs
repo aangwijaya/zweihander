@@ -1,0 +1,543 @@
+//! Minimal `.zip` reader for the web build (M6W, ADR 0011).
+//!
+//! The central directory and local headers are parsed here, without
+//! `unsafe` code; only stored and deflate entries are supported, inflated by
+//! `miniz_oxide`. Entry names are normalised to `/`, unsafe names are
+//! rejected, and one common top-level directory (GitHub archives) is
+//! stripped unless it is a directory the walk always skips. Encrypted
+//! entries, zip64 markers, other compression methods, and overlapping local
+//! records are counted in [`Skipped`] instead of failing the archive. Limits
+//! and walk rules are applied by the caller after [`read`].
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fmt;
+use std::ops::AddAssign;
+
+use zwei_code::select::is_pruned_dir;
+
+/// Most files the web build scans; also the most entries after `select`.
+pub const MAX_ENTRIES: usize = 20_000;
+/// Most uncompressed bytes, summed over selected files, the web build scans.
+pub const MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
+/// Most bytes inflated for one file.
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// A deflate entry whose output is more than this multiple of its input is
+/// treated as a zip bomb.
+pub const MAX_RATIO: u64 = 100;
+
+const EOCD_SIG: u32 = 0x0605_4b50;
+const CD_SIG: u32 = 0x0201_4b50;
+const LOCAL_SIG: u32 = 0x0403_4b50;
+const EOCD_LEN: usize = 22;
+const MAX_COMMENT: usize = 65_535;
+const ZIP64_EXTRA_ID: u16 = 0x0001;
+/// "Version made by" host 3: the external attributes hold a Unix mode.
+const UNIX_HOST: u16 = 3;
+const S_IFMT: u32 = 0o170_000;
+const S_IFLNK: u32 = 0o120_000;
+
+/// Why the archive could not be read as a zip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZipError {
+    /// No end-of-central-directory record was found.
+    NotZip,
+    /// The archive ends before a record it claims to contain.
+    Truncated(&'static str),
+    /// A central-directory record has an unexpected signature or length.
+    BadCentralDirectory(&'static str),
+}
+
+impl fmt::Display for ZipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ZipError::NotZip => write!(f, "not a zip archive"),
+            ZipError::Truncated(what) => write!(f, "truncated zip {what}"),
+            ZipError::BadCentralDirectory(what) => write!(f, "bad zip central directory: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for ZipError {}
+
+/// Why one inflated entry was not returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractError {
+    /// The entry is larger than [`MAX_FILE_BYTES`].
+    TooLarge,
+    /// The entry's inflated size exceeds [`MAX_RATIO`] times its compressed
+    /// size.
+    Bomb,
+    /// The CRC-32 did not match the central directory.
+    Crc,
+    /// The local header, compressed stream, or declared size is corrupt.
+    Corrupt,
+}
+
+/// Entries and archive-level problems the reader left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Skipped {
+    /// General-purpose bit 0 (traditional or strong encryption) was set.
+    pub encrypted: u64,
+    /// A zip64 sentinel or extra field was present.
+    pub zip64: u64,
+    /// A compression method other than stored (0) or deflate (8).
+    pub unsupported: u64,
+    /// A name that was absolute, contained `..` or NUL, or could not be
+    /// decoded.
+    pub unsafe_path: u64,
+    /// A deflate entry with a ratio over [`MAX_RATIO`] to 1.
+    pub bomb: u64,
+    /// A bad CRC-32 found while inflating.
+    pub crc: u64,
+    /// A malformed local header or compressed payload.
+    pub corrupt: u64,
+    /// A Unix symlink entry; the CLI walk skips symlinks too.
+    pub symlink: u64,
+}
+
+impl Skipped {
+    /// Total number of skipped entries.
+    pub fn total(&self) -> u64 {
+        self.encrypted
+            + self.zip64
+            + self.unsupported
+            + self.unsafe_path
+            + self.bomb
+            + self.crc
+            + self.corrupt
+            + self.symlink
+    }
+}
+
+impl AddAssign for Skipped {
+    fn add_assign(&mut self, rhs: Skipped) {
+        self.encrypted += rhs.encrypted;
+        self.zip64 += rhs.zip64;
+        self.unsupported += rhs.unsupported;
+        self.unsafe_path += rhs.unsafe_path;
+        self.bomb += rhs.bomb;
+        self.crc += rhs.crc;
+        self.corrupt += rhs.corrupt;
+        self.symlink += rhs.symlink;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Stored,
+    Deflate,
+}
+
+/// One regular file in the archive, with its bytes not inflated yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Normalised path relative to the archive root, with `/`.
+    pub path: String,
+    /// Declared uncompressed size in bytes.
+    pub size: u64,
+    compressed: usize,
+    data_start: usize,
+    method: Method,
+    crc: u32,
+}
+
+impl Entry {
+    /// Inflates the entry, checking the output cap, ratio, declared size,
+    /// and CRC-32. Output past the declared size is [`ExtractError::TooLarge`].
+    pub fn data(&self, archive: &[u8]) -> Result<Vec<u8>, ExtractError> {
+        let end = self
+            .data_start
+            .checked_add(self.compressed)
+            .ok_or(ExtractError::Corrupt)?;
+        let compressed = archive
+            .get(self.data_start..end)
+            .ok_or(ExtractError::Corrupt)?;
+        if self.size > MAX_FILE_BYTES {
+            return Err(ExtractError::TooLarge);
+        }
+        let out = match self.method {
+            Method::Stored => {
+                if compressed.len() as u64 != self.size {
+                    return Err(ExtractError::Corrupt);
+                }
+                compressed.to_vec()
+            }
+            // Inflate no further than the declared size, so an entry that
+            // lies about its size costs no more work than an honest one.
+            Method::Deflate => {
+                match miniz_oxide::inflate::decompress_to_vec_with_limit(
+                    compressed,
+                    self.size as usize,
+                ) {
+                    Ok(data) => data,
+                    Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => {
+                        return Err(ExtractError::TooLarge);
+                    }
+                    Err(_) => return Err(ExtractError::Corrupt),
+                }
+            }
+        };
+        if out.len() as u64 != self.size {
+            return Err(ExtractError::Corrupt);
+        }
+        if self.method == Method::Deflate && !out.is_empty() {
+            let over_ratio = if self.compressed == 0 {
+                true
+            } else {
+                out.len() as u64 > self.compressed as u64 * MAX_RATIO
+            };
+            if over_ratio {
+                return Err(ExtractError::Bomb);
+            }
+        }
+        if crc32(&out) != self.crc {
+            return Err(ExtractError::Crc);
+        }
+        Ok(out)
+    }
+}
+
+/// What [`read`] found: files to hand to `select`, plus skipped entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Archive {
+    /// Safe regular files, in central-directory order.
+    pub entries: Vec<Entry>,
+    /// Entries left out while reading the central directory.
+    pub skipped: Skipped,
+}
+
+/// Reads the central directory of a zip archive.
+///
+/// Paths have `\` turned into `/`; absolute paths, `..` segments, and NUL
+/// bytes are skipped. If every entry lives under one common top-level
+/// directory other than a pruned walk directory, that directory is stripped.
+/// Directory entries and entries whose local record overlaps an earlier one
+/// are skipped.
+pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
+    let eocd = find_eocd(bytes).ok_or(ZipError::NotZip)?;
+    let disk = u16le(bytes, eocd + 4);
+    let cd_disk = u16le(bytes, eocd + 6);
+    let entries_disk = u16le(bytes, eocd + 8);
+    let total = u16le(bytes, eocd + 10);
+    let cd_size = u32le(bytes, eocd + 12) as u64;
+    let cd_offset = u32le(bytes, eocd + 16) as u64;
+
+    let mut skipped = Skipped::default();
+    if total == u16::MAX
+        || entries_disk == u16::MAX
+        || disk == u16::MAX
+        || cd_disk == u16::MAX
+        || cd_size == u32::MAX as u64
+        || cd_offset == u32::MAX as u64
+    {
+        skipped.zip64 += 1;
+        return Ok(Archive {
+            entries: Vec::new(),
+            skipped,
+        });
+    }
+    if disk != 0 || cd_disk != 0 || entries_disk != total {
+        skipped.unsupported += 1;
+        return Ok(Archive {
+            entries: Vec::new(),
+            skipped,
+        });
+    }
+
+    let cd_start =
+        usize::try_from(cd_offset).map_err(|_| ZipError::BadCentralDirectory("offset overflow"))?;
+    let cd_len =
+        usize::try_from(cd_size).map_err(|_| ZipError::BadCentralDirectory("size overflow"))?;
+    let cd_end = cd_start
+        .checked_add(cd_len)
+        .ok_or(ZipError::BadCentralDirectory("size overflow"))?;
+    if cd_start > bytes.len() || cd_end > bytes.len() {
+        return Err(ZipError::Truncated("central directory"));
+    }
+
+    let mut entries = Vec::new();
+    let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut pos = cd_start;
+    for _ in 0..total {
+        if pos + 46 > cd_end {
+            return Err(ZipError::Truncated("central directory entry"));
+        }
+        if u32le(bytes, pos) != CD_SIG {
+            return Err(ZipError::BadCentralDirectory("entry signature"));
+        }
+        let made_by = u16le(bytes, pos + 4);
+        let flags = u16le(bytes, pos + 8);
+        let method = u16le(bytes, pos + 10);
+        let crc = u32le(bytes, pos + 16);
+        let comp_size = u32le(bytes, pos + 20) as u64;
+        let uncomp_size = u32le(bytes, pos + 24) as u64;
+        let name_len = u16le(bytes, pos + 28) as usize;
+        let extra_len = u16le(bytes, pos + 30) as usize;
+        let comment_len = u16le(bytes, pos + 32) as usize;
+        let disk_start = u16le(bytes, pos + 34);
+        let external = u32le(bytes, pos + 38);
+        let local_offset = u32le(bytes, pos + 42) as u64;
+
+        let name_start = pos + 46;
+        let extra_start = name_start
+            .checked_add(name_len)
+            .ok_or(ZipError::BadCentralDirectory("entry length"))?;
+        let entry_end = extra_start
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or(ZipError::BadCentralDirectory("entry length"))?;
+        if entry_end > cd_end {
+            return Err(ZipError::Truncated("central directory entry"));
+        }
+        let name = &bytes[name_start..name_start + name_len];
+        let extra = &bytes[extra_start..extra_start + extra_len];
+        pos = entry_end;
+
+        if flags & 1 != 0 {
+            skipped.encrypted += 1;
+            continue;
+        }
+        if comp_size == u32::MAX as u64
+            || uncomp_size == u32::MAX as u64
+            || local_offset == u32::MAX as u64
+            || disk_start == u16::MAX
+            || has_zip64_extra(extra)
+        {
+            skipped.zip64 += 1;
+            continue;
+        }
+        let method = match method {
+            0 => Method::Stored,
+            8 => Method::Deflate,
+            _ => {
+                skipped.unsupported += 1;
+                continue;
+            }
+        };
+        let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
+        let Some(path) = normalize_path(name) else {
+            skipped.unsafe_path += 1;
+            continue;
+        };
+        if is_dir {
+            continue;
+        }
+        if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
+            skipped.symlink += 1;
+            continue;
+        }
+        if method == Method::Deflate {
+            let over_ratio = if comp_size == 0 {
+                uncomp_size > 0
+            } else {
+                uncomp_size > comp_size.saturating_mul(MAX_RATIO)
+            };
+            if over_ratio {
+                skipped.bomb += 1;
+                continue;
+            }
+        }
+        let offset = match usize::try_from(local_offset) {
+            Ok(offset) => offset,
+            Err(_) => {
+                skipped.corrupt += 1;
+                continue;
+            }
+        };
+        let Some(local) = offset
+            .checked_add(30)
+            .and_then(|end| bytes.get(offset..end))
+        else {
+            skipped.corrupt += 1;
+            continue;
+        };
+        if u32::from_le_bytes([local[0], local[1], local[2], local[3]]) != LOCAL_SIG {
+            skipped.corrupt += 1;
+            continue;
+        }
+        let local_name_len = u16::from_le_bytes([local[26], local[27]]) as usize;
+        let local_extra_len = u16::from_le_bytes([local[28], local[29]]) as usize;
+        let data_start = offset
+            .checked_add(30)
+            .and_then(|v| v.checked_add(local_name_len))
+            .and_then(|v| v.checked_add(local_extra_len));
+        let compressed = usize::try_from(comp_size).ok();
+        let (Some(data_start), Some(compressed)) = (data_start, compressed) else {
+            skipped.corrupt += 1;
+            continue;
+        };
+        let Some(end) = data_start
+            .checked_add(compressed)
+            .filter(|&end| end <= bytes.len())
+        else {
+            skipped.corrupt += 1;
+            continue;
+        };
+        if method == Method::Stored && comp_size != uncomp_size {
+            skipped.corrupt += 1;
+            continue;
+        }
+        if overlaps(&ranges, offset, end) {
+            skipped.corrupt += 1;
+            continue;
+        }
+        ranges.insert(offset, end);
+        entries.push(Entry {
+            path,
+            size: uncomp_size,
+            compressed,
+            data_start,
+            method,
+            crc,
+        });
+    }
+    strip_common_top_directory(&mut entries);
+    Ok(Archive { entries, skipped })
+}
+
+fn find_eocd(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < EOCD_LEN {
+        return None;
+    }
+    let min_pos = bytes.len().saturating_sub(EOCD_LEN + MAX_COMMENT);
+    let mut pos = bytes.len() - EOCD_LEN;
+    loop {
+        if u32le(bytes, pos) == EOCD_SIG {
+            let comment_len = u16le(bytes, pos + 20) as usize;
+            if pos + EOCD_LEN + comment_len == bytes.len() {
+                return Some(pos);
+            }
+        }
+        if pos == min_pos {
+            return None;
+        }
+        pos -= 1;
+    }
+}
+
+/// True when `start..end` intersects any already accepted local record.
+fn overlaps(ranges: &BTreeMap<usize, usize>, start: usize, end: usize) -> bool {
+    if ranges
+        .range(..start)
+        .next_back()
+        .is_some_and(|(_, &prev_end)| prev_end > start)
+    {
+        return true;
+    }
+    ranges
+        .range(start..)
+        .next()
+        .is_some_and(|(&next_start, _)| next_start < end)
+}
+
+fn has_zip64_extra(mut extra: &[u8]) -> bool {
+    while extra.len() >= 4 {
+        let id = u16::from_le_bytes([extra[0], extra[1]]);
+        let len = u16::from_le_bytes([extra[2], extra[3]]) as usize;
+        if id == ZIP64_EXTRA_ID {
+            return true;
+        }
+        let Some(rest) = extra.get(4 + len..) else {
+            return false;
+        };
+        extra = rest;
+    }
+    false
+}
+
+fn normalize_path(name: &[u8]) -> Option<String> {
+    if name.is_empty() || name.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(name).ok()?;
+    let text = text.replace('\\', "/");
+    if text.starts_with('/') {
+        return None;
+    }
+    let raw = text.as_bytes();
+    if raw.len() >= 2 && raw[0].is_ascii_alphabetic() && raw[1] == b':' {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in text.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn strip_common_top_directory(entries: &mut [Entry]) {
+    let Some(first) = entries.first() else {
+        return;
+    };
+    let Some((top, _)) = first.path.split_once('/') else {
+        return;
+    };
+    if top.is_empty() || is_pruned_dir(OsStr::new(top)) {
+        return;
+    }
+    let common = entries.iter().all(|entry| {
+        matches!(entry.path.split_once('/'), Some((dir, rest)) if dir == top && !rest.is_empty())
+    });
+    if !common {
+        return;
+    }
+    let prefix = top.len() + 1;
+    for entry in entries.iter_mut() {
+        entry.path = entry.path[prefix..].to_string();
+    }
+}
+
+fn u16le(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn u32le(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+const CRC_TABLE: [u32; 256] = crc_table();
+
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+/// CRC-32 (IEEE 802.3, the zip polynomial) using a table built here.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+        crc = CRC_TABLE[index] ^ (crc >> 8);
+    }
+    !crc
+}
