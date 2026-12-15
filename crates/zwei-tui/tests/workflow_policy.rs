@@ -779,3 +779,25 @@ fn pages_write_permissions_only_in_the_deploy_job() {
         }
     }
 }
+
+// Verified against the GitHub API on 2026-12-16 (issue #121). Older majors are refused:
+// deploy-pages v4 runs on node20 and upload-pages-artifact v3 pulls upload-artifact@v4 by tag.
+const UPLOAD_PAGES_ARTIFACT: &str =
+    "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9";
+const DEPLOY_PAGES: &str = "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346";
+
+#[test]
+fn pages_actions_use_the_verified_v5_pins() {
+    let text = pages();
+    let uses: Vec<String> = code_lines(&text)
+        .iter()
+        .filter_map(|l| l.trim_start_matches("- ").strip_prefix("uses: "))
+        .map(|s| s.split_whitespace().next().unwrap_or("").to_string())
+        .filter(|s| s.contains("-pages"))
+        .collect();
+    assert_eq!(
+        uses,
+        [UPLOAD_PAGES_ARTIFACT, DEPLOY_PAGES],
+        "pages actions must use the verified v5 SHAs"
+    );
+}
