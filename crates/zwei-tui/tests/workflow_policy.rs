@@ -801,3 +801,21 @@ fn pages_actions_use_the_verified_v5_pins() {
         "pages actions must use the verified v5 SHAs"
     );
 }
+
+#[test]
+fn site_build_steps_cannot_be_skipped_or_soft_fail() {
+    let ci_text = ci();
+    let pages_text = pages();
+    for (name, body) in [
+        ("ci.yml web", job(&ci_text, "web")),
+        ("pages.yml", pages_text.clone()),
+    ] {
+        for line in code_lines(&body) {
+            let key = line.trim_start_matches("- ");
+            assert!(
+                !key.starts_with("if:") && !key.starts_with("continue-on-error:"),
+                "{name}: `{line}` could skip or soften a build or policy step"
+            );
+        }
+    }
+}
