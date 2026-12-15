@@ -11,7 +11,7 @@
 # Crates in `offline` must not reach any `network_crates` through their
 # transitive dependency closure in Cargo.lock, skipping their own `optional`
 # dependencies (SPEC, Prinsip keamanan no. 9; ADR 0007).
-offline = ["zwei-core", "zwei-coding-agent", "zwei-code"]
+offline = ["zwei-core", "zwei-coding-agent", "zwei-code", "zwei-wasm"]
 
 network_crates = [
     "reqwest",

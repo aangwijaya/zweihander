@@ -498,3 +498,29 @@ fn bad_json_is_bad_input() {
     assert!(matches!(summary("nope"), Err(ApiError::BadInput(_))));
     assert!(matches!(Scanner::new("fr"), Err(ApiError::BadInput(_))));
 }
+
+#[test]
+fn paste_keeps_only_suppressions_of_its_own_category() {
+    // A secret inside pasted SQL, suppressed inline: the Supabase check reports
+    // Client exposure only, so the Secrets suppression must not show up either.
+    let sql = format!(
+        "-- zwei-ignore: secrets.github_pat test token\nselect '{}';\n{}",
+        fake_token(),
+        read("paste/supabase_vulnerable.sql")
+    );
+    let report = parse_report(&paste("supabase_sql", &sql, "en").unwrap());
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.category == Category::ClientExposure)
+    );
+    assert!(
+        report
+            .suppressed
+            .iter()
+            .all(|s| s.rule_id.starts_with("client_exposure.")),
+        "{:?}",
+        report.suppressed
+    );
+}
