@@ -325,3 +325,29 @@ fn non_zip_input_is_bad_input_not_a_panic() {
     assert!(matches!(err, ApiError::BadInput(_)), "{err:?}");
     assert_eq!(err.code(), "bad_input");
 }
+
+#[test]
+fn symlink_entries_are_skipped_like_the_walk() {
+    let (report, skipped) = scan_zip("symlink.zip");
+    assert_eq!(secret_locations(&report), ["ok.txt"]);
+    assert_eq!(skipped["symlink"], 1);
+    assert_eq!(skipped["total"], 1);
+}
+
+#[test]
+fn inflate_stops_at_the_declared_size() {
+    let bytes = fixture("short_liar.zip");
+    let archive = zip::read(&bytes).expect("read short_liar.zip");
+    let liar = archive
+        .entries
+        .iter()
+        .find(|e| e.path == "liar.txt")
+        .expect("liar.txt listed");
+    assert_eq!(liar.data(&bytes), Err(zip::ExtractError::TooLarge));
+    let empty = archive
+        .entries
+        .iter()
+        .find(|e| e.path == "empty.txt")
+        .expect("empty.txt listed");
+    assert_eq!(empty.data(&bytes), Ok(Vec::new()));
+}

@@ -6,12 +6,15 @@
 //! bytes of each selected file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zwei_code::select::{self as walk_rules, Entry, Kind, Skipped, WalkOpts, classify};
+use zwei_code::select::{
+    self as walk_rules, Entry, Kind, Skipped, WalkOpts, classify, is_pruned_dir,
+};
 use zwei_code::{ScanOpts, open_commands, repo_checks, rules::embedded_rules, scan_files};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{EXPOSURES, SEVERITIES, matrix, scores, top_outside};
@@ -122,7 +125,7 @@ fn skipped_json(s: &Skipped, z: &zip::Skipped) -> Value {
         "binary": s.binary,
         "too_large": s.too_large,
         "minified": s.minified,
-        "symlink": s.symlink,
+        "symlink": s.symlink + z.symlink,
         "duplicate": s.duplicate,
         "unreadable": s.unreadable,
         "encrypted": z.encrypted,
@@ -293,7 +296,8 @@ impl Scanner {
                 continue;
             }
             let parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
-            if parts.len() >= opts.max_depth || parts.iter().any(|part| PRUNED_DIRS.contains(part))
+            if parts.len() >= opts.max_depth
+                || parts.iter().any(|part| is_pruned_dir(OsStr::new(part)))
             {
                 continue;
             }
@@ -427,11 +431,6 @@ fn ignore_base(path: &str) -> Option<&str> {
     }
     path.strip_suffix("/.gitignore")
 }
-
-/// Directories the walk always skips; mirrors the private list in
-/// `zwei_code::select` so ignore entries in pruned directories are never
-/// inflated before `select` can drop them.
-const PRUNED_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
 
 fn codebase(path: &str) -> Target {
     Target::Codebase {

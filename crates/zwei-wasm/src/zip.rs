@@ -10,8 +10,11 @@
 //! and walk rules are applied by the caller after [`read`].
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::ops::AddAssign;
+
+use zwei_code::select::is_pruned_dir;
 
 /// Most files the web build scans; also the most entries after `select`.
 pub const MAX_ENTRIES: usize = 20_000;
@@ -29,9 +32,10 @@ const LOCAL_SIG: u32 = 0x0403_4b50;
 const EOCD_LEN: usize = 22;
 const MAX_COMMENT: usize = 65_535;
 const ZIP64_EXTRA_ID: u16 = 0x0001;
-/// Top-level directories the walk prunes at any depth; a single one of
-/// these is not treated as a GitHub archive wrapper and is left in place.
-const PRUNED_TOP_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
+/// "Version made by" host 3: the external attributes hold a Unix mode.
+const UNIX_HOST: u16 = 3;
+const S_IFMT: u32 = 0o170_000;
+const S_IFLNK: u32 = 0o120_000;
 
 /// Why the archive could not be read as a zip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +92,8 @@ pub struct Skipped {
     pub crc: u64,
     /// A malformed local header or compressed payload.
     pub corrupt: u64,
+    /// A Unix symlink entry; the CLI walk skips symlinks too.
+    pub symlink: u64,
 }
 
 impl Skipped {
@@ -100,6 +106,7 @@ impl Skipped {
             + self.bomb
             + self.crc
             + self.corrupt
+            + self.symlink
     }
 }
 
@@ -112,6 +119,7 @@ impl AddAssign for Skipped {
         self.bomb += rhs.bomb;
         self.crc += rhs.crc;
         self.corrupt += rhs.corrupt;
+        self.symlink += rhs.symlink;
     }
 }
 
@@ -136,7 +144,7 @@ pub struct Entry {
 
 impl Entry {
     /// Inflates the entry, checking the output cap, ratio, declared size,
-    /// and CRC-32.
+    /// and CRC-32. Output past the declared size is [`ExtractError::TooLarge`].
     pub fn data(&self, archive: &[u8]) -> Result<Vec<u8>, ExtractError> {
         let end = self
             .data_start
@@ -145,20 +153,22 @@ impl Entry {
         let compressed = archive
             .get(self.data_start..end)
             .ok_or(ExtractError::Corrupt)?;
+        if self.size > MAX_FILE_BYTES {
+            return Err(ExtractError::TooLarge);
+        }
         let out = match self.method {
             Method::Stored => {
-                if self.size > MAX_FILE_BYTES {
-                    return Err(ExtractError::TooLarge);
-                }
                 if compressed.len() as u64 != self.size {
                     return Err(ExtractError::Corrupt);
                 }
                 compressed.to_vec()
             }
+            // Inflate no further than the declared size, so an entry that
+            // lies about its size costs no more work than an honest one.
             Method::Deflate => {
                 match miniz_oxide::inflate::decompress_to_vec_with_limit(
                     compressed,
-                    MAX_FILE_BYTES as usize,
+                    self.size as usize,
                 ) {
                     Ok(data) => data,
                     Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => {
@@ -256,6 +266,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         if u32le(bytes, pos) != CD_SIG {
             return Err(ZipError::BadCentralDirectory("entry signature"));
         }
+        let made_by = u16le(bytes, pos + 4);
         let flags = u16le(bytes, pos + 8);
         let method = u16le(bytes, pos + 10);
         let crc = u32le(bytes, pos + 16);
@@ -265,6 +276,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let extra_len = u16le(bytes, pos + 30) as usize;
         let comment_len = u16le(bytes, pos + 32) as usize;
         let disk_start = u16le(bytes, pos + 34);
+        let external = u32le(bytes, pos + 38);
         let local_offset = u32le(bytes, pos + 42) as u64;
 
         let name_start = pos + 46;
@@ -309,6 +321,10 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             continue;
         };
         if is_dir {
+            continue;
+        }
+        if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
+            skipped.symlink += 1;
             continue;
         }
         if method == Method::Deflate {
@@ -466,7 +482,7 @@ fn strip_common_top_directory(entries: &mut [Entry]) {
     let Some((top, _)) = first.path.split_once('/') else {
         return;
     };
-    if top.is_empty() || PRUNED_TOP_DIRS.contains(&top) {
+    if top.is_empty() || is_pruned_dir(OsStr::new(top)) {
         return;
     }
     let common = entries.iter().all(|entry| {

@@ -85,7 +85,7 @@ function buildZip(entries) {
 
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(spec.madeBy ?? 20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(record.flags, 8);
     central.writeUInt16LE(record.method, 10);
@@ -99,7 +99,7 @@ function buildZip(entries) {
     central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34);
     central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(spec.externalAttr ?? 0, 38);
     central.writeUInt32LE(record.offset, 42);
     centralChunks.push(central, nameBuf, record.extra);
   }
@@ -320,4 +320,33 @@ write(
       crc: bigCrc,
     })),
   ),
+);
+
+// Unix symlink entry (made by host 3, mode 0o120777): skipped like the walk.
+write(
+  "symlink.zip",
+  buildZip([
+    {
+      name: "link.txt",
+      data: text(tokenFile),
+      madeBy: (3 << 8) | 30,
+      externalAttr: (0o120777 << 16) >>> 0,
+    },
+    { name: "ok.txt", data: text(tokenFile) },
+  ]),
+);
+
+// Declares 100 bytes, inflates to 500,000 (under the 1 MiB cap): inflating
+// stops at the declared size.
+write(
+  "short_liar.zip",
+  buildZip([
+    {
+      name: "liar.txt",
+      method: 8,
+      data: Buffer.alloc(500000, 0),
+      uncompressedSize: 100,
+    },
+    { name: "empty.txt", method: 8, data: Buffer.alloc(0) },
+  ]),
 );
