@@ -5,9 +5,10 @@
 //! claim honest: the CSP meta tag is exact, the npm dependency list holds
 //! only TypeScript, the sources do not use network APIs, and when
 //! `ZWEI_WEB_DIST` is set the built `.html`, `.js` and `.css` files pass the
-//! same checks. The Wasm binary itself is not scanned for URLs because it
-//! embeds Rule text with documentation links and cannot make requests on its
-//! own.
+//! same checks. `package-lock.json` is excluded from the URL scan because npm
+//! always records the registry tarball URL and its integrity hash. The Wasm
+//! binary itself is not scanned for URLs because it embeds Rule text with
+//! documentation links and cannot make requests on its own.
 
 use std::env;
 use std::fs;
@@ -312,6 +313,57 @@ fn check_urls(path: &Path, text: &str) {
     }
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+/// Start offsets of every `fetch` call, tolerating whitespace before `(`.
+fn fetch_calls(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 5 <= bytes.len() {
+        if &bytes[i..i + 5] == b"fetch" {
+            let before_is_ident = i > 0 && is_ident_byte(bytes[i - 1]);
+            let mut j = i + 5;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if !before_is_ident && j < bytes.len() && bytes[j] == b'(' {
+                out.push(i);
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_wasm_loader_call(text: &str, start: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = start + 5;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'(' {
+        return false;
+    }
+    i += 1;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let arg = "module_or_path";
+    if !text[i..].starts_with(arg) {
+        return false;
+    }
+    i += arg.len();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i < bytes.len() && bytes[i] == b')'
+}
+
 fn check_forbidden_apis(path: &Path, text: &str, allow_wasm_glue: bool) {
     for token in [
         "XMLHttpRequest",
@@ -326,8 +378,8 @@ fn check_forbidden_apis(path: &Path, text: &str, allow_wasm_glue: bool) {
             path.display()
         );
     }
-    let fetch_count = count_occurrences(text, "fetch(");
-    if fetch_count == 0 {
+    let calls = fetch_calls(text);
+    if calls.is_empty() {
         return;
     }
     let is_glue =
@@ -337,9 +389,12 @@ fn check_forbidden_apis(path: &Path, text: &str, allow_wasm_glue: bool) {
         "{}: fetch( is only allowed for the relative wasm path",
         path.display()
     );
-    let allowed = count_occurrences(text, "fetch(module_or_path)");
+    let allowed = calls
+        .iter()
+        .filter(|&&start| is_wasm_loader_call(text, start))
+        .count();
     assert_eq!(
-        fetch_count,
+        calls.len(),
         allowed,
         "{}: fetch( may only be the relative wasm loader",
         path.display()
@@ -432,13 +487,26 @@ fn package_and_toolchain_are_minimal() {
         Some("6.0.3"),
         "package-lock must pin typescript 6.0.3"
     );
+    let lock_typescript = packages
+        .get("node_modules/typescript")
+        .and_then(Value::as_object)
+        .expect("package-lock typescript entry");
     assert_eq!(
-        packages
-            .get("node_modules/typescript")
-            .and_then(|p| p.get("version"))
-            .and_then(Value::as_str),
+        lock_typescript.get("version").and_then(Value::as_str),
         Some("6.0.3"),
         "package-lock must resolve typescript 6.0.3"
+    );
+    assert_eq!(
+        lock_typescript.get("resolved").and_then(Value::as_str),
+        Some("https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz"),
+        "package-lock must keep the npm resolved URL"
+    );
+    assert!(
+        lock_typescript
+            .get("integrity")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("sha512-")),
+        "package-lock must keep the npm integrity hash"
     );
 
     let tsconfig = json(&root.join("tsconfig.json"));
@@ -577,6 +645,44 @@ fn shell_wires_folder_zip_worker_and_report() {
 }
 
 #[test]
+fn folder_scan_reads_ignores_and_scans_only_selected_files() {
+    let main = read(&web_root().join("src/main.ts"));
+    let ignores_call = "const ignores = await readIgnores(picked);";
+    let ignores_pos = main
+        .find(ignores_call)
+        .unwrap_or_else(|| panic!("main.ts must read .gitignore files from the picked folder"));
+    let select_message = "session.send({ type: \"select\", listing, ignores });";
+    let select_pos = main
+        .find(select_message)
+        .unwrap_or_else(|| panic!("main.ts must send the read ignores with the select listing"));
+    assert!(
+        ignores_pos < select_pos,
+        "main.ts must read ignore files before sending the listing to select"
+    );
+
+    let selected_wait = "await session.wait(\"selected\")";
+    let selected_pos = main
+        .find(selected_wait)
+        .expect("main.ts must await the worker's selected files");
+    let selected_loop = "for (const path of selected.files)";
+    let loop_pos = main
+        .find(selected_loop)
+        .unwrap_or_else(|| panic!("main.ts must read only the files returned in selected.files"));
+    assert!(
+        selected_pos < loop_pos,
+        "main.ts must wait for selected.files before choosing files to read"
+    );
+    let read_call = "await item.file.arrayBuffer()";
+    let read_pos = main
+        .find(read_call)
+        .expect("main.ts must read chosen files as ArrayBuffer");
+    assert!(
+        loop_pos < read_pos,
+        "main.ts must read bytes only after filtering to selected.files"
+    );
+}
+
+#[test]
 fn web_sources_follow_the_network_policy() {
     let root = web_root();
     assert!(
@@ -587,7 +693,10 @@ fn web_sources_follow_the_network_policy() {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        check_urls(&path, &text);
+        let is_lockfile = path.file_name().and_then(|n| n.to_str()) == Some("package-lock.json");
+        if !is_lockfile {
+            check_urls(&path, &text);
+        }
         check_forbidden_apis(&path, &text, false);
         if path.extension().and_then(|e| e.to_str()) == Some("html") {
             let html = text;

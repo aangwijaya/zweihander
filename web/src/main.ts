@@ -144,6 +144,8 @@ const findingsBody = byId<HTMLTableSectionElement>("findings-body");
 const downloadJsonButton = byId<HTMLButtonElement>("download-json");
 const downloadMarkdownButton = byId<HTMLButtonElement>("download-markdown");
 
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+
 let busy = false;
 let current: ReportState | null = null;
 
@@ -257,6 +259,8 @@ function cliErrorDetail(error: ApiErrorBody): string {
   const parts: string[] = [];
   if (typeof error.files === "number" && typeof error.bytes === "number") {
     parts.push(`${formatNumber(error.files)} files, ${formatBytes(error.bytes)}`);
+  } else if (typeof error.bytes === "number") {
+    parts.push(formatBytes(error.bytes));
   }
   const limits: string[] = [];
   if (typeof error.max_files === "number") {
@@ -372,12 +376,20 @@ function startFolderScan(picked: PickedFile[]): Promise<void> {
     }
     session.send({ type: "scan-finish" });
     const report: ReportMessage = await session.wait("report");
-    renderReport(report);
+    renderReport(report, selected.skipped);
   });
 }
 
 function startZipScan(file: File): Promise<void> {
   return runWithSession(async (session) => {
+    if (file.size > MAX_TOTAL_BYTES) {
+      throw {
+        error: "use_cli",
+        message: "archive is too large for the browser: use the CLI",
+        bytes: file.size,
+        max_bytes: MAX_TOTAL_BYTES,
+      } satisfies ApiErrorBody;
+    }
     statusLine.textContent = "Reading .zip…";
     progressBar.hidden = false;
     progressBar.removeAttribute("value");
@@ -518,6 +530,14 @@ function locationText(finding: FindingSummary): string {
 
 function severityBadge(severity: string): HTMLElement {
   return makeElement("span", `badge severity-${severity}`, severity);
+}
+
+function mergeSkipped(first: Skipped, second: Skipped): Skipped {
+  const merged: Skipped = { ...first };
+  for (const key of Object.keys(merged) as (keyof Skipped)[]) {
+    merged[key] = first[key] + second[key];
+  }
+  return merged;
 }
 
 function renderMeta(summary: Summary, skipped: Skipped): void {
@@ -702,9 +722,13 @@ function applyFilters(): void {
   findingsCount.textContent = `Showing ${formatNumber(filtered.length)} of ${formatNumber(current.findings.length)}`;
 }
 
-function renderReport(message: ReportMessage): void {
+function renderReport(message: ReportMessage, walkSkipped?: Skipped): void {
   const report = JSON.parse(message.report) as Report;
   const summary = JSON.parse(message.summary) as Summary;
+  const skipped =
+    walkSkipped === undefined
+      ? message.skipped
+      : mergeSkipped(walkSkipped, message.skipped);
   current = {
     reportJson: message.report,
     markdown: message.markdown,
@@ -715,7 +739,7 @@ function renderReport(message: ReportMessage): void {
   progressBar.hidden = true;
   progressBar.value = 100;
   statusLine.textContent = "Scan complete.";
-  renderMeta(summary, message.skipped);
+  renderMeta(summary, skipped);
   renderMatrix(summary);
   renderTopOutside(summary);
   populateCategories(report.findings);
