@@ -467,3 +467,315 @@ fn release_archive_ships_existing_license_and_notices() {
         );
     }
 }
+
+// ---- M6W.7: web job in ci.yml, pages.yml ----
+
+fn pages() -> String {
+    fs::read_to_string(root().join(".github/workflows/pages.yml")).expect("pages.yml")
+}
+
+/// Code lines of a job body, trimmed, comments dropped.
+fn code_lines(body: &str) -> Vec<String> {
+    body.lines()
+        .map(|l| code(l).trim().to_string())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+/// A step line without the leading `- ` and `run: `.
+fn cmd(line: &str) -> &str {
+    line.trim_start_matches("- ").trim_start_matches("run: ")
+}
+
+fn top_permissions(text: &str) -> Vec<String> {
+    text.lines()
+        .take_while(|l| !l.starts_with("jobs:"))
+        .skip_while(|l| !l.starts_with("permissions:"))
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// The `=x.y.z` requirement on `wasm-bindgen` in crates/zwei-wasm/Cargo.toml.
+fn wasm_bindgen_pin() -> String {
+    let text = fs::read_to_string(root().join("crates/zwei-wasm/Cargo.toml")).expect("Cargo.toml");
+    let line = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .find(|l| l.starts_with("wasm-bindgen ") || l.starts_with("wasm-bindgen="))
+        .expect("wasm-bindgen dependency in crates/zwei-wasm/Cargo.toml");
+    let value = line.split_once('=').expect("key = value").1.trim();
+    let pin = value.trim_matches('"');
+    assert!(
+        pin.starts_with('=') && pin[1..].split('.').count() == 3,
+        "wasm-bindgen must be pinned exactly (=x.y.z), found {value}"
+    );
+    pin.to_string()
+}
+
+/// The steps a site build needs, in order: wasm target, wasm-bindgen-cli at the crate pin,
+/// npm ci without scripts, the build, then web_policy over the built files.
+fn assert_builds_the_site(name: &str, body: &str) {
+    let lines = code_lines(body);
+    let find = |pred: &dyn Fn(&str) -> bool, what: &str| -> usize {
+        lines
+            .iter()
+            .position(|l| pred(l))
+            .unwrap_or_else(|| panic!("{name}: missing {what}"))
+    };
+    let toolchain = find(
+        &|l| {
+            l.contains("rustup toolchain install 1.98.1")
+                && l.contains("--target wasm32-unknown-unknown")
+        },
+        "rustup toolchain install 1.98.1 ... --target wasm32-unknown-unknown",
+    );
+    let default = find(&|l| l == "rustup default 1.98.1", "rustup default 1.98.1");
+    let bindgen_cmd = format!(
+        "cargo install wasm-bindgen-cli --version {} --locked",
+        wasm_bindgen_pin()
+    );
+    let bindgen = find(&|l| cmd(l) == bindgen_cmd, &format!("`{bindgen_cmd}`"));
+    let npm_ci = find(
+        &|l| cmd(l) == "npm ci --ignore-scripts",
+        "`npm ci --ignore-scripts`",
+    );
+    assert_eq!(
+        lines.get(npm_ci + 1).map(String::as_str),
+        Some("working-directory: web"),
+        "{name}: npm ci must run in web/"
+    );
+    let build = find(
+        &|l| cmd(l) == "npm --prefix web run build",
+        "`npm --prefix web run build`",
+    );
+    let dist = find(
+        &|l| l == "ZWEI_WEB_DIST: web/dist",
+        "ZWEI_WEB_DIST: web/dist",
+    );
+    let policy = find(
+        &|l| cmd(l) == "cargo test -p zwei-wasm --test web_policy",
+        "`cargo test -p zwei-wasm --test web_policy`",
+    );
+    assert!(
+        toolchain < default && default < bindgen && bindgen < build && npm_ci < build,
+        "{name}: toolchain, wasm-bindgen-cli and npm ci must come before the build"
+    );
+    assert!(
+        build < dist && dist < policy,
+        "{name}: web_policy must run with ZWEI_WEB_DIST after the build"
+    );
+}
+
+#[test]
+fn ci_web_job_builds_the_site_and_checks_it() {
+    let text = ci();
+    let web = job(&text, "web");
+    assert!(web.contains("runs-on: ubuntu-24.04"), "web job runner");
+    assert_builds_the_site("ci.yml web", &web);
+    assert!(
+        !web.contains("permissions:"),
+        "the web job needs nothing beyond the top-level contents: read"
+    );
+}
+
+#[test]
+fn every_wasm_bindgen_cli_install_matches_the_crate_pin() {
+    let pin = wasm_bindgen_pin();
+    let mut seen = Vec::new();
+    for (name, text) in workflows() {
+        for line in text.lines().map(code) {
+            let Some(at) = line.find("wasm-bindgen-cli") else {
+                continue;
+            };
+            seen.push(name.clone());
+            let words: Vec<&str> = line[at..].split_whitespace().collect();
+            let version = words.windows(2).find(|w| w[0] == "--version").map(|w| w[1]);
+            assert_eq!(
+                version,
+                Some(pin.as_str()),
+                "{name}: `{}` must install wasm-bindgen-cli {pin}, the pin in crates/zwei-wasm/Cargo.toml",
+                line.trim()
+            );
+            assert!(
+                words.contains(&"--locked"),
+                "{name}: wasm-bindgen-cli without --locked"
+            );
+        }
+    }
+    for want in ["ci.yml", "pages.yml"] {
+        assert!(
+            seen.iter().any(|n| n == want),
+            "{want} must install wasm-bindgen-cli"
+        );
+    }
+}
+
+#[test]
+fn every_npm_install_skips_scripts() {
+    for (name, text) in workflows() {
+        for line in text.lines().map(code) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let installs = words.windows(2).any(|w| {
+                w[0] == "npm" && matches!(w[1], "ci" | "install" | "i" | "add" | "clean-install")
+            });
+            if installs {
+                assert!(
+                    words.contains(&"--ignore-scripts"),
+                    "{name}: `{}` lacks --ignore-scripts",
+                    line.trim()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pages_triggers_only_on_version_tags() {
+    let text = pages();
+    let on: Vec<&str> = text
+        .lines()
+        .map(code)
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.is_empty() || l.starts_with(' '))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(on, ["push:", "tags: ['v*']"], "pages.yml triggers");
+    for bad in [
+        "pull_request",
+        "branches",
+        "workflow_dispatch",
+        "schedule",
+        "workflow_run",
+    ] {
+        assert!(!text.contains(bad), "pages.yml must not use `{bad}`");
+    }
+}
+
+#[test]
+fn pages_fails_unless_the_tag_commit_is_on_main() {
+    let text = pages();
+    let build = job(&text, "build");
+    let lines = code_lines(&build);
+    let checkout = lines
+        .iter()
+        .position(|l| l.contains("uses: actions/checkout@"))
+        .expect("checkout");
+    assert!(
+        lines[checkout + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("- "))
+            .any(|l| l == "fetch-depth: 0"),
+        "checkout needs fetch-depth: 0 so origin/main is present"
+    );
+    let check = lines
+        .iter()
+        .position(|l| l == "if ! git merge-base --is-ancestor HEAD origin/main; then")
+        .expect("`if ! git merge-base --is-ancestor HEAD origin/main; then`");
+    assert_eq!(
+        lines[check - 1],
+        "set -euo pipefail",
+        "the main check must run under set -euo pipefail"
+    );
+    let fi = lines[check..].iter().position(|l| l == "fi").expect("fi") + check;
+    let body = &lines[check + 1..fi];
+    assert!(
+        body.iter().any(|l| l == "exit 1") && !body.iter().any(|l| l.contains("exit 0")),
+        "a tag off main must fail the job"
+    );
+    let build_at = lines
+        .iter()
+        .position(|l| cmd(l) == "npm --prefix web run build")
+        .expect("build");
+    let upload_at = lines
+        .iter()
+        .position(|l| l.contains("uses: actions/upload-pages-artifact@"))
+        .expect("upload");
+    assert!(
+        check < build_at && build_at < upload_at,
+        "the main check must come before the build and the upload"
+    );
+}
+
+#[test]
+fn pages_builds_the_same_site_and_uploads_dist() {
+    let text = pages();
+    let build = job(&text, "build");
+    assert_builds_the_site("pages.yml build", &build);
+    let lines = code_lines(&build);
+    let upload = lines
+        .iter()
+        .position(|l| l.contains("uses: actions/upload-pages-artifact@"))
+        .expect("upload-pages-artifact");
+    assert!(
+        lines[upload + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("- "))
+            .any(|l| l == "path: web/dist"),
+        "upload-pages-artifact must upload web/dist"
+    );
+    let policy = lines
+        .iter()
+        .position(|l| l.ends_with("--test web_policy"))
+        .expect("web_policy");
+    assert!(policy < upload, "web_policy must pass before the upload");
+}
+
+#[test]
+fn pages_write_permissions_only_in_the_deploy_job() {
+    let text = pages();
+    assert_eq!(
+        top_permissions(&text),
+        ["contents: read"],
+        "top-level permissions"
+    );
+    let js = jobs(&text);
+    let names: Vec<&str> = js.iter().map(|(j, _)| j.as_str()).collect();
+    assert_eq!(names, ["build", "deploy"]);
+    for (job, body) in &js {
+        for p in ["pages: write", "id-token: write"] {
+            assert_eq!(body.contains(p), job == "deploy", "`{p}` in job `{job}`");
+        }
+    }
+    let deploy = job(&text, "deploy");
+    let perms: Vec<String> = deploy
+        .lines()
+        .skip_while(|l| l.trim() != "permissions:")
+        .skip(1)
+        .take_while(|l| l.starts_with("      "))
+        .map(|l| l.trim().to_string())
+        .collect();
+    assert_eq!(
+        perms,
+        ["pages: write", "id-token: write"],
+        "deploy job permissions"
+    );
+    assert!(deploy.contains("needs: build"), "deploy needs build");
+    assert!(
+        deploy
+            .lines()
+            .any(|l| code(l).trim() == "name: github-pages"),
+        "deploy runs in the github-pages environment"
+    );
+    assert!(
+        code_lines(&deploy)
+            .iter()
+            .any(|l| l.starts_with("uses: actions/deploy-pages@")),
+        "deploy uses actions/deploy-pages"
+    );
+    assert!(
+        !text.contains("secrets."),
+        "no secrets other than the token"
+    );
+    for (name, other) in workflows() {
+        if name != "pages.yml" {
+            assert!(
+                !other.contains("pages: write"),
+                "{name} grants pages: write"
+            );
+        }
+    }
+}
