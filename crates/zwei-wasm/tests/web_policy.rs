@@ -1042,7 +1042,7 @@ fn every_ui_string_has_en_and_id() {
                 && (first.starts_with('"') || first.starts_with('\'') || first.starts_with('`'))
             {
                 assert!(
-                    first.contains("${"),
+                    !strip_placeholders(first).chars().any(char::is_alphabetic),
                     "{rel}: createTextNode uses a hardcoded UI string: {first}"
                 );
             }
@@ -1071,7 +1071,7 @@ fn language_choice_reaches_every_report_path() {
 }
 
 #[test]
-fn textareas_disable_autocomplete() {
+fn textareas_disable_autocomplete_and_spellcheck() {
     let index = read(&web_root().join("index.html"));
     let mut textareas = 0;
     for (start, end) in tag_ranges(&index) {
@@ -1084,6 +1084,12 @@ fn textareas_disable_autocomplete() {
             attr(&attrs, "autocomplete"),
             Some("off"),
             "index.html: textarea must set autocomplete=\"off\" so browsers do not restore pasted secrets: {tag}"
+        );
+        // Cloud spell checkers (Chrome enhanced, Edge) send the text away.
+        assert_eq!(
+            attr(&attrs, "spellcheck"),
+            Some("false"),
+            "index.html: textarea must set spellcheck=\"false\" so pasted secrets stay local: {tag}"
         );
         textareas += 1;
     }
@@ -1197,4 +1203,58 @@ fn tools_tabs_language_toggle_and_page_text_are_wired() {
     ] {
         assert!(main.contains(needle), "main.ts must use `{needle}`");
     }
+}
+
+/// A string or template literal with every `${...}` removed, braces matched.
+fn strip_placeholders(literal: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut chars = literal.chars().peekable();
+    while let Some(c) = chars.next() {
+        if depth == 0 && c == '$' && chars.peek() == Some(&'{') {
+            chars.next();
+            depth = 1;
+        } else if depth > 0 {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn page_limits_match_the_readme() {
+    let entries = parse_text_entries(&read(&web_root().join("src/i18n.ts")));
+    let readme = read(&workspace_root().join("README.md"));
+    let section = readme
+        .split("\n## Limits\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must have a Limits section");
+    let bullets: Vec<String> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(|l| l.replace("**", "").replace('`', ""))
+        .collect();
+    let page: Vec<&str> = [
+        "page.limit.lead",
+        "page.limit.exposure",
+        "page.limit.disk",
+        "page.limit.clean",
+    ]
+    .iter()
+    .map(|key| {
+        entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .map(|(_, en, _)| en.as_str())
+            .unwrap_or_else(|| panic!("missing {key}"))
+    })
+    .collect();
+    assert_eq!(page, bullets, "page Limits text must match README Limits");
 }

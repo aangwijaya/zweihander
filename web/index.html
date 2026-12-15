@@ -67,13 +67,13 @@
 
       <div id="panel-paste" class="tab-panel" role="tabpanel" aria-labelledby="tab-paste">
         <label for="paste-text" data-i18n="paste.label">Text to check</label>
-        <textarea id="paste-text" rows="6" autocomplete="off" placeholder="Paste any text to scan for secrets" data-i18n-placeholder="paste.placeholder"></textarea>
+        <textarea id="paste-text" rows="6" autocomplete="off" spellcheck="false" placeholder="Paste any text to scan for secrets" data-i18n-placeholder="paste.placeholder"></textarea>
         <button id="paste-check" type="button" data-i18n="paste.button">Check text</button>
       </div>
 
       <div id="panel-jwt" class="tab-panel" role="tabpanel" aria-labelledby="tab-jwt" hidden>
         <label for="jwt-text" data-i18n="jwt.label">JWT</label>
-        <textarea id="jwt-text" rows="4" autocomplete="off" placeholder="Paste a JWT to decode locally" data-i18n-placeholder="jwt.placeholder"></textarea>
+        <textarea id="jwt-text" rows="4" autocomplete="off" spellcheck="false" placeholder="Paste a JWT to decode locally" data-i18n-placeholder="jwt.placeholder"></textarea>
         <button id="jwt-check" type="button" data-i18n="jwt.button">Inspect token</button>
         <div id="jwt-result" class="jwt-result" aria-live="polite"></div>
       </div>
@@ -86,7 +86,7 @@
           <option value="rtdb_json" data-i18n="baas.kind.rtdbJson">Realtime Database rules (JSON)</option>
         </select>
         <label for="baas-text" data-i18n="baas.label">Rules text</label>
-        <textarea id="baas-text" rows="6" autocomplete="off" placeholder="Paste a SQL migration or rules file" data-i18n-placeholder="baas.placeholder"></textarea>
+        <textarea id="baas-text" rows="6" autocomplete="off" spellcheck="false" placeholder="Paste a SQL migration or rules file" data-i18n-placeholder="baas.placeholder"></textarea>
         <button id="baas-check" type="button" data-i18n="baas.button">Check rules</button>
       </div>
 
