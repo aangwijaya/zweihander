@@ -25,6 +25,7 @@ pub mod open_commands;
 pub mod repo_checks;
 pub mod rules;
 pub mod secrets;
+pub mod select;
 pub mod suppress;
 #[cfg(feature = "fs")]
 pub mod walk;
@@ -43,6 +44,10 @@ pub struct ScanOpts {
     /// Rules run in addition to [`embedded_rules`]. A Rule id that is already
     /// in use is an error.
     pub extra_rules: Vec<Rule>,
+    /// Clock for the Report and scan events, in Unix seconds. `None` uses the
+    /// system clock; `Some` is never mixed with it, so the web build can pass
+    /// `Date.now()` without `SystemTime` on wasm32.
+    pub clock: Option<fn() -> u64>,
     /// Limits for the file walk.
     #[cfg(feature = "fs")]
     pub walk: walk::WalkOpts,
@@ -189,7 +194,8 @@ fn scan_files_with(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
-    let started_at = now();
+    let clock = || now(opts);
+    let started_at = clock();
     let mut rules = embedded_rules().map_err(ScanError::Rules)?;
     rules.extend(opts.extra_rules.iter().cloned());
     ensure_unique_ids(&rules).map_err(ScanError::Rules)?;
@@ -311,7 +317,7 @@ fn scan_files_with(
     }
 
     sort_findings(&mut findings);
-    let finished_at = now().max(started_at);
+    let finished_at = clock().max(started_at);
     emit(ScanEvent::Finished { finished_at });
 
     Ok(Report {
@@ -341,8 +347,16 @@ fn sort_findings(findings: &mut [Finding]) {
     });
 }
 
+/// Unix seconds from [`ScanOpts::clock`], or the system clock when unset.
+fn now(opts: &ScanOpts) -> u64 {
+    match opts.clock {
+        Some(clock) => clock(),
+        None => system_now(),
+    }
+}
+
 /// Unix seconds now; 0 if the clock is before 1970.
-fn now() -> u64 {
+fn system_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
