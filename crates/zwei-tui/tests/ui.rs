@@ -991,3 +991,18 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
         "header: {first}"
     );
 }
+
+#[test]
+fn header_names_the_repo_while_the_scan_has_no_target_yet() {
+    let mut app = App::new();
+    let (term, _) = render(120, 40, &app);
+    let first = row_of(term.backend().buffer(), 0);
+    assert!(!first.contains('~'), "nothing to show yet: {first}");
+    app.set_code_root("~/projects/toko".into());
+    let (term, _) = render(120, 40, &app);
+    let first = row_of(term.backend().buffer(), 0);
+    assert!(
+        first.contains("ZWEIHANDER ─ ~/projects/toko"),
+        "header: {first}"
+    );
+}

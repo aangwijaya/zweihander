@@ -403,6 +403,12 @@ fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
             }
         }
     }
+    // Before the Code scan reports its Target, still show which repo is being scanned.
+    if let Some(root) = code_root
+        && !targets.iter().any(|t| matches!(t, Target::Codebase { .. }))
+    {
+        parts.insert(0, escape_invisible(root));
+    }
     parts.join(" · ")
 }
 
