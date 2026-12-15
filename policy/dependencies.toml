@@ -54,3 +54,16 @@ dependencies = [
     "ratatui",
 ]
 optional = []
+
+# M6W (ADR 0011): the web build. `zwei-code` without its `fs` feature;
+# `miniz_oxide` inflates `.zip` input in Rust.
+[crates.zwei-wasm]
+dependencies = [
+    "zwei-core",
+    "zwei-code",
+    "serde",
+    "serde_json",
+    "wasm-bindgen",
+    "miniz_oxide",
+]
+optional = []

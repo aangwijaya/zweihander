@@ -5,6 +5,7 @@ members = [
     "crates/zwei-code",
     "crates/zwei-coding-agent",
     "crates/zwei-tui",
+    "crates/zwei-wasm",
 ]
 
 [workspace.package]
