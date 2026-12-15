@@ -176,6 +176,39 @@ function stripRootSegment(path: string): string {
   return slash === -1 ? clean : clean.slice(slash + 1);
 }
 
+/**
+ * Directories the CLI walk never enters. Must equal
+ * `zwei_code::select::PRUNED_DIRS` (checked by `web_policy.rs`).
+ */
+const PRUNED_DIRS = [".git", "node_modules", "vendor", "dist", "build"];
+/** Largest file the walk reads, ignore files included: 1 MiB. */
+const MAX_FILE_BYTES = 1024 * 1024;
+
+function isPrunedDir(name: string): boolean {
+  return PRUNED_DIRS.includes(name);
+}
+
+/**
+ * True when the walk would never read this ignore file: a directory above
+ * it (the repository, for `.git/info/exclude`) is pruned.
+ */
+function ignoreUnderPrunedDir(path: string): boolean {
+  const base = path.endsWith(".git/info/exclude")
+    ? path.slice(0, -".git/info/exclude".length)
+    : path;
+  const slash = base.lastIndexOf("/");
+  const dir = slash === -1 ? "" : base.slice(0, slash);
+  return dir.split("/").some(isPrunedDir);
+}
+
+function addSkipped(a: Skipped, b: Skipped): Skipped {
+  const sum = { ...a };
+  for (const key of Object.keys(b) as (keyof Skipped)[]) {
+    sum[key] = (a[key] ?? 0) + (b[key] ?? 0);
+  }
+  return sum;
+}
+
 function ignoreDir(path: string): string | null {
   if (path === ".gitignore") {
     return "";
@@ -308,7 +341,9 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
     .map((item) => ({ item, dir: ignoreDir(item.path) }))
     .filter(
       (entry): entry is { item: PickedFile; dir: string } =>
-        entry.dir !== null,
+        entry.dir !== null &&
+        entry.item.file.size <= MAX_FILE_BYTES &&
+        !ignoreUnderPrunedDir(entry.item.path),
     )
     .sort((a, b) => a.item.path.localeCompare(b.item.path));
   const ignores: IgnoreFile[] = [];
@@ -372,7 +407,11 @@ function startFolderScan(picked: PickedFile[]): Promise<void> {
     }
     session.send({ type: "scan-finish" });
     const report: ReportMessage = await session.wait("report");
-    renderReport(report);
+    // Files `select` left out count too, as `add_zip` counts them.
+    renderReport({
+      ...report,
+      skipped: addSkipped(report.skipped, selected.skipped),
+    });
   });
 }
 
@@ -412,6 +451,19 @@ function readAllEntries(
   });
 }
 
+function excludeFile(git: FileSystemDirectoryEntry): Promise<File | null> {
+  return new Promise((resolve) => {
+    git.getFile(
+      "info/exclude",
+      {},
+      (entry) => {
+        entryFile(entry as FileSystemFileEntry).then(resolve, () => resolve(null));
+      },
+      () => resolve(null),
+    );
+  });
+}
+
 function entryFile(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
@@ -424,6 +476,15 @@ async function walkEntry(
   const path = normalizePath(parent === "" ? entry.name : `${parent}/${entry.name}`);
   if (entry.isFile) {
     out.push({ path, file: await entryFile(entry as FileSystemFileEntry) });
+  } else if (entry.isDirectory && isPrunedDir(entry.name)) {
+    // Like the CLI walk: never enter it, but `.git/info/exclude` still
+    // applies to the files around it.
+    if (entry.name === ".git") {
+      const exclude = await excludeFile(entry as FileSystemDirectoryEntry);
+      if (exclude !== null) {
+        out.push({ path: `${path}/info/exclude`, file: exclude });
+      }
+    }
   } else if (entry.isDirectory) {
     const children = await readAllEntries(entry as FileSystemDirectoryEntry);
     for (const child of children) {

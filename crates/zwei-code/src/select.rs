@@ -22,7 +22,7 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// A single line longer than this many characters marks a file as minified.
 const MINIFIED_LINE_CHARS: usize = 1000;
 /// Directories always skipped at any depth.
-const PRUNED_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
+pub const PRUNED_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
 
 /// Options for [`select`] and [`crate::walk::walk`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -638,3 +638,14 @@ fn built_dist_follows_the_same_policy_when_asked() {
         }
     }
 }
+
+#[test]
+fn pruned_dirs_match_the_cli_walk() {
+    let main = read(&web_root().join("src/main.ts"));
+    let line = main
+        .lines()
+        .find(|l| l.trim_start().starts_with("const PRUNED_DIRS = ["))
+        .expect("main.ts declares PRUNED_DIRS");
+    let names: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+    assert_eq!(names, zwei_code::select::PRUNED_DIRS, "main.ts PRUNED_DIRS");
+}
