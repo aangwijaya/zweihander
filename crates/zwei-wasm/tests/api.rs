@@ -51,6 +51,16 @@ fn repo_files(root: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// The fake GitHub token from the paste fixture, so no token sits in this file.
+fn fake_token() -> String {
+    read("paste/secrets_vulnerable.txt")
+        .lines()
+        .find_map(|l| l.strip_prefix("GITHUB_TOKEN="))
+        .expect("token line in fixture")
+        .trim()
+        .to_string()
+}
+
 fn parse_report(json: &str) -> Report {
     serde_json::from_str(json).expect("report JSON")
 }
@@ -114,16 +124,14 @@ fn scanner_equals_scan_files_on_the_same_files() {
     }
     assert_eq!(report.suppressed.len(), 1, "zwei-ignore comment applies");
     let raw = serde_json::to_string(&report).expect("serialize");
-    assert!(
-        !raw.contains("ghp_FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHtx"),
-        "secret is masked"
-    );
+    assert!(!raw.contains(&fake_token()), "secret is masked");
 }
 
 #[test]
 fn scanner_uses_zweiignore_like_scan_files() {
     let ignore = "# fake token for the test\nsrc/config.js\n";
-    let file = b"const t = \"ghp_FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHtx\";\n";
+    let file = format!("const t = \"{}\";\n", fake_token());
+    let file = file.as_bytes();
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
     scanner
         .add_file(".zweiignore", ignore.as_bytes())
@@ -234,11 +242,11 @@ fn summary_numbers_match_zwei_core_summary() {
 
 #[test]
 fn summary_caps_top_outside_at_five() {
+    let token = fake_token();
+    let stem = &token[..token.len() - 1];
     let mut files = String::new();
     for i in 0..7 {
-        files.push_str(&format!(
-            "t{i} = \"ghp_FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHt{i}\"\n"
-        ));
+        files.push_str(&format!("t{i} = \"{stem}{i}\"\n"));
     }
     let report = paste("secrets", &files, "en").expect("paste");
     let got: Value = serde_json::from_str(&summary(&report).expect("summary")).unwrap();
