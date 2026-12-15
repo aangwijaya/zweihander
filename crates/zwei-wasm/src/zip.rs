@@ -4,10 +4,12 @@
 //! `unsafe` code; only stored and deflate entries are supported, inflated by
 //! `miniz_oxide`. Entry names are normalised to `/`, unsafe names are
 //! rejected, and one common top-level directory (GitHub archives) is
-//! stripped. Encrypted entries, zip64 markers, and other compression methods
-//! are counted in [`Skipped`] instead of failing the archive. Limits and
-//! walk rules are applied by the caller after [`read`].
+//! stripped unless it is a directory the walk always skips. Encrypted
+//! entries, zip64 markers, other compression methods, and overlapping local
+//! records are counted in [`Skipped`] instead of failing the archive. Limits
+//! and walk rules are applied by the caller after [`read`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::AddAssign;
 
@@ -27,6 +29,9 @@ const LOCAL_SIG: u32 = 0x0403_4b50;
 const EOCD_LEN: usize = 22;
 const MAX_COMMENT: usize = 65_535;
 const ZIP64_EXTRA_ID: u16 = 0x0001;
+/// Top-level directories the walk prunes at any depth; a single one of
+/// these is not treated as a GitHub archive wrapper and is left in place.
+const PRUNED_TOP_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
 
 /// Why the archive could not be read as a zip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +201,9 @@ pub struct Archive {
 ///
 /// Paths have `\` turned into `/`; absolute paths, `..` segments, and NUL
 /// bytes are skipped. If every entry lives under one common top-level
-/// directory, that directory is stripped. Directory entries are ignored.
+/// directory other than a pruned walk directory, that directory is stripped.
+/// Directory entries and entries whose local record overlaps an earlier one
+/// are skipped.
 pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
     let eocd = find_eocd(bytes).ok_or(ZipError::NotZip)?;
     let disk = u16le(bytes, eocd + 4);
@@ -240,6 +247,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
     }
 
     let mut entries = Vec::new();
+    let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pos = cd_start;
     for _ in 0..total {
         if pos + 46 > cd_end {
@@ -343,17 +351,22 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             skipped.corrupt += 1;
             continue;
         };
-        if data_start
+        let Some(end) = data_start
             .checked_add(compressed)
-            .is_none_or(|end| end > bytes.len())
-        {
+            .filter(|&end| end <= bytes.len())
+        else {
             skipped.corrupt += 1;
             continue;
-        }
+        };
         if method == Method::Stored && comp_size != uncomp_size {
             skipped.corrupt += 1;
             continue;
         }
+        if overlaps(&ranges, offset, end) {
+            skipped.corrupt += 1;
+            continue;
+        }
+        ranges.insert(offset, end);
         entries.push(Entry {
             path,
             size: uncomp_size,
@@ -385,6 +398,21 @@ fn find_eocd(bytes: &[u8]) -> Option<usize> {
         }
         pos -= 1;
     }
+}
+
+/// True when `start..end` intersects any already accepted local record.
+fn overlaps(ranges: &BTreeMap<usize, usize>, start: usize, end: usize) -> bool {
+    if ranges
+        .range(..start)
+        .next_back()
+        .is_some_and(|(_, &prev_end)| prev_end > start)
+    {
+        return true;
+    }
+    ranges
+        .range(start..)
+        .next()
+        .is_some_and(|(&next_start, _)| next_start < end)
 }
 
 fn has_zip64_extra(mut extra: &[u8]) -> bool {
@@ -438,7 +466,7 @@ fn strip_common_top_directory(entries: &mut [Entry]) {
     let Some((top, _)) = first.path.split_once('/') else {
         return;
     };
-    if top.is_empty() {
+    if top.is_empty() || PRUNED_TOP_DIRS.contains(&top) {
         return;
     }
     let common = entries.iter().all(|entry| {

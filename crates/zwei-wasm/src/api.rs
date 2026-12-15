@@ -279,13 +279,30 @@ impl Scanner {
         let archive = zip::read(bytes).map_err(|e| ApiError::BadInput(format!("zip: {e}")))?;
         self.zip_skipped += archive.skipped;
 
+        let opts = WalkOpts::default();
         let mut ignores: Vec<(String, String)> = Vec::new();
+        let mut ignore_bytes = 0u64;
         for entry in &archive.entries {
             let Some(dir) = ignore_dir(&entry.path) else {
                 continue;
             };
-            if entry.size > zip::MAX_FILE_BYTES {
+            let Some(base) = ignore_base(&entry.path) else {
                 continue;
+            };
+            if entry.size > zip::MAX_FILE_BYTES || entry.size > opts.max_file_bytes {
+                continue;
+            }
+            let parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+            if parts.len() >= opts.max_depth || parts.iter().any(|part| PRUNED_DIRS.contains(part))
+            {
+                continue;
+            }
+            ignore_bytes = ignore_bytes.saturating_add(entry.size);
+            if ignore_bytes > MAX_TOTAL_BYTES {
+                return Err(ApiError::UseCli {
+                    files: 0,
+                    bytes: ignore_bytes,
+                });
             }
             if let Ok(data) = entry.data(bytes)
                 && let Ok(text) = String::from_utf8(data)
@@ -302,7 +319,7 @@ impl Scanner {
                 size: e.size,
             })
             .collect();
-        let selection = walk_rules::select(&listing, &ignores, &WalkOpts::default());
+        let selection = walk_rules::select(&listing, &ignores, &opts);
         self.skipped.too_large += selection.skipped.too_large;
         self.skipped.binary += selection.skipped.binary;
         self.skipped.minified += selection.skipped.minified;
@@ -398,6 +415,23 @@ fn ignore_dir(path: &str) -> Option<String> {
     path.strip_suffix("/.git/info/exclude")
         .map(|repo| format!("{repo}/.git/info"))
 }
+
+/// The directory an ignore entry's patterns start from: its own directory
+/// for `.gitignore`, or the repository root for `.git/info/exclude`.
+fn ignore_base(path: &str) -> Option<&str> {
+    if let Some(repo) = path.strip_suffix("/.git/info/exclude") {
+        return Some(repo);
+    }
+    if path == ".git/info/exclude" || path == ".gitignore" {
+        return Some("");
+    }
+    path.strip_suffix("/.gitignore")
+}
+
+/// Directories the walk always skips; mirrors the private list in
+/// `zwei_code::select` so ignore entries in pruned directories are never
+/// inflated before `select` can drop them.
+const PRUNED_DIRS: [&str; 5] = [".git", "node_modules", "vendor", "dist", "build"];
 
 fn codebase(path: &str) -> Target {
     Target::Codebase {

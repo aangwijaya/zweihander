@@ -273,6 +273,52 @@ fn cap_is_applied_after_walk_rules() {
 }
 
 #[test]
+fn pruned_top_directory_is_not_stripped() {
+    let bytes = fixture("pruned_top.zip");
+    let archive = zip::read(&bytes).expect("read pruned_top.zip");
+    assert_eq!(archive.skipped, zip::Skipped::default());
+    let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["node_modules/pkg/package.json", "node_modules/pkg/index.js"]
+    );
+
+    let (report, skipped) = scan_zip("pruned_top.zip");
+    assert_eq!(skipped["total"], 0);
+    assert_eq!(secret_locations(&report), Vec::<String>::new());
+    assert!(all_locations(&report).is_empty());
+    match &report.targets[0] {
+        zwei_core::Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 0),
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+#[test]
+fn overlapping_entries_are_skipped_as_corrupt() {
+    let bytes = fixture("overlapping.zip");
+    let archive = zip::read(&bytes).expect("read overlapping.zip");
+    assert_eq!(archive.skipped.corrupt, 1);
+    let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt"]);
+
+    let (report, skipped) = scan_zip("overlapping.zip");
+    assert_eq!(skipped["corrupt"], 1);
+    assert_eq!(secret_locations(&report), ["a.txt"]);
+}
+
+#[test]
+fn total_bytes_cap_is_200_mb_for_zips() {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    let err = scanner.add_zip(&fixture("too_big.zip")).unwrap_err();
+    assert!(matches!(err, ApiError::UseCli { .. }), "{err:?}");
+    assert_eq!(err.code(), "use_cli");
+    let body: Value = serde_json::from_str(&err.to_json()).unwrap();
+    assert_eq!(body["files"], 201);
+    assert_eq!(body["bytes"], 201 * 1024 * 1024);
+    assert_eq!(body["max_bytes"], zwei_wasm::api::MAX_TOTAL_BYTES);
+}
+
+#[test]
 fn non_zip_input_is_bad_input_not_a_panic() {
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
     let err = scanner.add_zip(b"not a zip archive").unwrap_err();

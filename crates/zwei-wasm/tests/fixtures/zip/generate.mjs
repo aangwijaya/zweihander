@@ -35,58 +35,73 @@ function zip64Extra() {
 function buildZip(entries) {
   const localChunks = [];
   const centralChunks = [];
+  const locals = [];
   let offset = 0;
   for (const spec of entries) {
     const nameBuf = Buffer.isBuffer(spec.name)
       ? spec.name
       : Buffer.from(spec.name, "utf8");
-    const method = spec.method ?? 0;
-    const data = spec.data ?? Buffer.alloc(0);
-    const raw = method === 8 ? deflateRawSync(data, { level: 9 }) : data;
-    const crc =
-      spec.crc === undefined ? crc32(data) : spec.crc >>> 0;
-    const flags = spec.flags ?? 0x0800;
-    const uncompressedSize =
-      spec.uncompressedSize === undefined ? data.length : spec.uncompressedSize;
-    const compressedSize =
-      spec.compressedSize === undefined ? raw.length : spec.compressedSize;
-    const extra = spec.extra ?? Buffer.alloc(0);
+    let record = spec.aliasOf === undefined ? undefined : locals[spec.aliasOf];
+    if (record === undefined) {
+      const method = spec.method ?? 0;
+      const data = spec.data ?? Buffer.alloc(0);
+      const raw =
+        spec.raw ?? (method === 8 ? deflateRawSync(data, { level: 9 }) : data);
+      const crc =
+        spec.crc === undefined ? crc32(data) : spec.crc >>> 0;
+      const flags = spec.flags ?? 0x0800;
+      const uncompressedSize =
+        spec.uncompressedSize === undefined ? data.length : spec.uncompressedSize;
+      const compressedSize =
+        spec.compressedSize === undefined ? raw.length : spec.compressedSize;
+      const extra = spec.extra ?? Buffer.alloc(0);
 
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(flags, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(DOS_DATE, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(compressedSize, 18);
-    local.writeUInt32LE(uncompressedSize, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(extra.length, 28);
-    localChunks.push(local, nameBuf, extra, raw);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(flags, 6);
+      local.writeUInt16LE(method, 8);
+      local.writeUInt16LE(0, 10);
+      local.writeUInt16LE(DOS_DATE, 12);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(compressedSize, 18);
+      local.writeUInt32LE(uncompressedSize, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      local.writeUInt16LE(extra.length, 28);
+      localChunks.push(local, nameBuf, extra, raw);
+
+      record = {
+        offset,
+        flags,
+        method,
+        crc,
+        compressedSize,
+        uncompressedSize,
+        extra,
+      };
+      offset += 30 + nameBuf.length + extra.length + raw.length;
+    }
+    locals.push(record);
 
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(flags, 8);
-    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(record.flags, 8);
+    central.writeUInt16LE(record.method, 10);
     central.writeUInt16LE(0, 12);
     central.writeUInt16LE(DOS_DATE, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(compressedSize, 20);
-    central.writeUInt32LE(uncompressedSize, 24);
+    central.writeUInt32LE(record.crc, 16);
+    central.writeUInt32LE(record.compressedSize, 20);
+    central.writeUInt32LE(record.uncompressedSize, 24);
     central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(extra.length, 30);
+    central.writeUInt16LE(record.extra.length, 30);
     central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34);
     central.writeUInt16LE(0, 36);
     central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-    centralChunks.push(central, nameBuf, extra);
-
-    offset += 30 + nameBuf.length + extra.length + raw.length;
+    central.writeUInt32LE(record.offset, 42);
+    centralChunks.push(central, nameBuf, record.extra);
   }
 
   const cd = Buffer.concat(centralChunks);
@@ -254,3 +269,55 @@ write(
 );
 
 write("too_many.zip", buildZip(manyEntries(20001)));
+
+write(
+  "pruned_top.zip",
+  buildZip([
+    { name: "node_modules/pkg/package.json", data: text('{"name":"pkg"}\n') },
+    { name: "node_modules/pkg/index.js", method: 8, data: text(tokenFile) },
+  ]),
+);
+
+write(
+  "overlapping.zip",
+  buildZip([
+    { name: "a.txt", method: 8, data: text(tokenFile) },
+    { name: "b.txt", aliasOf: 0 },
+  ]),
+);
+
+function repeatBlock(size, total) {
+  const block = Buffer.alloc(size);
+  let x = 0x12345678;
+  for (let i = 0; i < size; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    block[i] = x & 255;
+  }
+  const out = Buffer.alloc(total);
+  for (let i = 0; i < total; i++) {
+    out[i] = block[i % size];
+  }
+  return out;
+}
+
+const mib = 1024 * 1024;
+const bigData = repeatBlock(5000, mib);
+const bigRaw = deflateRawSync(bigData, { level: 9 });
+if (bigData.length > bigRaw.length * 100) {
+  throw new Error(`too_big data compress ratio is over 100:1 (${bigRaw.length} bytes)`);
+}
+const bigCrc = crc32(bigData);
+write(
+  "too_big.zip",
+  buildZip(
+    Array.from({ length: 201 }, (_, i) => ({
+      name: `f${i}.txt`,
+      method: 8,
+      data: bigData,
+      raw: bigRaw,
+      crc: bigCrc,
+    })),
+  ),
+);
