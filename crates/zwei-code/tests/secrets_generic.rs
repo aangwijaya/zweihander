@@ -199,3 +199,19 @@ fn dotenv_committed_skips_env_templates() {
         );
     }
 }
+
+/// gitleaks allowlist `^[a-zA-Z_.-]+$`: a reference such as
+/// `process.env.SUPABASE_SERVICE_ROLE_KEY` names a secret, it is not one.
+#[test]
+fn generic_api_key_skips_environment_variable_names() {
+    let findings = scan("generic-api-key", "env_reference.ts", "src/lib/supabase.ts");
+    assert!(
+        of_rule(&findings, "secrets.generic_api_key").is_empty(),
+        "env var names flagged: {findings:#?}"
+    );
+    let vulnerable = scan("generic-api-key", "vulnerable.txt", "src/config.ts");
+    assert!(
+        !of_rule(&vulnerable, "secrets.generic_api_key").is_empty(),
+        "real-looking values still fire"
+    );
+}
