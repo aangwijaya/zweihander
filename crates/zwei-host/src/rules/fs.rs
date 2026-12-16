@@ -1,5 +1,7 @@
 //! Group `fs`: setuid/setgid binaries, `/etc` permissions and temp dirs.
 
+use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -37,8 +39,8 @@ const TEMP_DIRS: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
 const ETC_DIR: &str = "/etc";
 const WALK_KEY: &str = "/";
 const FS_WALK: WalkLimits = WalkLimits {
-    max_entries: 100_000,
-    max_depth: 32,
+    max_entries: 300_000,
+    max_depth: 128,
 };
 
 /// Shells and interpreters with a documented privilege-escalation shell in
@@ -74,12 +76,14 @@ fn is_gtfobins_shell(name: &str) -> bool {
 /// Source: default setuid/setgid binaries shipped by Debian 12 and Ubuntu
 /// 24.04 (shadow, sudo, util-linux, iputils, polkit, OpenSSH and dbus) plus
 /// the equivalent tools on other common Linux distributions. Allowlisted
-/// names are only accepted from system binary directories (`/usr`, `/bin`,
-/// `/sbin`, `/lib`); a copy in `/home`, `/opt`, `/srv` or a temp directory is
-/// still reported. Seen on Ubuntu 26.04 (2026-12-17): `sudo.ws` (sudo next to
-/// sudo-rs), `pam_extrausers_chkpwd` (libpam-extrausers) and landscape's
-/// `apt-update`; `utempter`, `dotlockfile` and `plocate` are setgid helpers of
-/// libutempter0, liblockfile-bin and plocate on Debian and Ubuntu.
+/// names are only accepted from the distribution binary and library
+/// directories (`/usr/bin`, `/usr/sbin`, `/usr/lib`, `/usr/lib64`,
+/// `/usr/libexec`, `/bin`, `/sbin`, `/lib`, `/lib64`); a copy in `/usr/local`,
+/// `/home`, `/opt`, `/srv` or a temp directory is still reported. Seen on
+/// Ubuntu 26.04 (2026-12-17): `sudo.ws` (sudo next to sudo-rs),
+/// `pam_extrausers_chkpwd` (libpam-extrausers) and landscape's `apt-update`;
+/// `utempter`, `dotlockfile` and `plocate` are setgid helpers of libutempter0,
+/// liblockfile-bin and plocate on Debian and Ubuntu.
 const SUID_ALLOWLIST: &[&str] = &[
     "Xorg",
     "apt-update",
@@ -225,15 +229,44 @@ struct WalkOutcome {
     incomplete: Vec<Finding>,
 }
 
-fn walk_dirs(def: &RuleDef, ctx: &Ctx<'_>, dirs: &[&str]) -> WalkOutcome {
+const SYSTEM_BIN_DIRS: [&str; 9] = [
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/usr/lib/",
+    "/usr/lib64/",
+    "/usr/libexec/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+];
+
+fn relative_depth(path: &Path, dir: &str) -> usize {
+    path.strip_prefix(dir)
+        .map(|rel| rel.components().count())
+        .unwrap_or(usize::MAX)
+}
+
+fn root_uid(ctx: &Ctx<'_>) -> u32 {
+    ctx.lstat(Path::new("/")).map(|m| m.uid()).unwrap_or(0)
+}
+
+fn walk_dirs(def: &RuleDef, ctx: &Ctx<'_>, dirs: &[&str], limits: WalkLimits) -> WalkOutcome {
     let mut entries = Vec::new();
     let mut incomplete = Vec::new();
     for dir in dirs {
-        let walk = ctx.walk(Path::new(dir), &FS_WALK);
-        if let Some(first) = walk.denied.first() {
+        let walk = ctx.walk(Path::new(dir), &limits);
+        // A locked work dir inside rootless container storage hides nothing
+        // the SUID Rules report, so it does not make the walk incomplete.
+        let denied: Vec<&std::path::PathBuf> = walk
+            .denied
+            .iter()
+            .filter(|d| !in_rootless_storage(d))
+            .collect();
+        if let Some(first) = denied.first() {
             let key = first.display().to_string();
             let mut b = def.finding(ctx, None, None, &key);
-            for denied in &walk.denied {
+            for denied in &denied {
                 b = b.evidence(&format!("{}: cannot list directory", denied.display()));
             }
             incomplete.push(if ctx.is_root() {
@@ -249,6 +282,24 @@ fn walk_dirs(def: &RuleDef, ctx: &Ctx<'_>, dirs: &[&str]) -> WalkOutcome {
                     .skipped("directory walk truncated at entry cap"),
             );
         }
+        let depth_limited = walk
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.meta.file_type().is_dir()
+                    && relative_depth(&entry.path, dir) >= limits.max_depth
+            })
+            .count();
+        if depth_limited > 0 {
+            incomplete.push(
+                def.finding(ctx, None, None, dir)
+                    .evidence(&format!(
+                        "{dir}: {depth_limited} directories at depth limit {} were not walked",
+                        limits.max_depth
+                    ))
+                    .skipped("directory walk truncated at depth limit"),
+            );
+        }
         entries.extend(walk.entries);
     }
     WalkOutcome {
@@ -261,6 +312,19 @@ fn is_temp(path: &Path) -> bool {
     TEMP_DIRS.iter().any(|dir| path.starts_with(dir))
 }
 
+/// Image layers of rootless Podman and Docker under a home directory. They
+/// hold copies of every distribution's setuid binaries (`chfn`, `su`, ...)
+/// owned by the user's subordinate uids, which grant no extra privilege on the
+/// host, so they are not reported as host binaries.
+const ROOTLESS_STORAGE: [&str; 2] = ["/.local/share/containers/storage/", "/.local/share/docker/"];
+
+fn in_rootless_storage(path: &Path) -> bool {
+    path.starts_with("/home")
+        && path
+            .to_str()
+            .is_some_and(|p| ROOTLESS_STORAGE.iter().any(|d| p.contains(d)))
+}
+
 fn allowlisted_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -271,7 +335,7 @@ fn allowlisted_path(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;
     };
-    ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"]
+    SYSTEM_BIN_DIRS
         .iter()
         .any(|prefix| text.starts_with(prefix))
 }
@@ -285,35 +349,64 @@ fn bit_label(suid: bool, sgid: bool) -> &'static str {
     }
 }
 
+/// Decide whether a walked entry is a dangerous SUID/SGID file. `root_uid` is
+/// the owner of the scan root: 0 on a real host, the fixture owner under
+/// `Ctx::for_test`.
+pub fn suid_dangerous_reason(
+    name: &str,
+    is_file: bool,
+    is_temp: bool,
+    mode: u32,
+    uid: u32,
+    root_uid: u32,
+) -> Option<String> {
+    if !is_file {
+        return None;
+    }
+    let suid = mode & 0o4000 != 0;
+    let sgid = mode & 0o2000 != 0;
+    if !suid && !sgid {
+        return None;
+    }
+    if is_temp {
+        return Some(format!("{} in temporary directory", bit_label(suid, sgid)));
+    }
+    if suid && is_gtfobins_shell(name) && (uid == 0 || uid == root_uid) {
+        return Some(format!(
+            "SUID shell/interpreter `{name}` owned by root (GTFOBins)"
+        ));
+    }
+    None
+}
+
 fn suid_dangerous(ctx: &Ctx<'_>) -> Vec<Finding> {
-    let walked = walk_dirs(&SUID_DANGEROUS, ctx, &SUID_WALK_DIRS);
+    suid_dangerous_with_limits(ctx, FS_WALK)
+}
+
+/// Run `fs.suid_dangerous` with explicit walk limits.
+pub fn suid_dangerous_with_limits(ctx: &Ctx<'_>, limits: WalkLimits) -> Vec<Finding> {
+    let walked = walk_dirs(&SUID_DANGEROUS, ctx, &SUID_WALK_DIRS, limits);
+    let root = root_uid(ctx);
     let mut out = Vec::new();
     for entry in &walked.entries {
+        if in_rootless_storage(&entry.path) {
+            continue;
+        }
         let meta = &entry.meta;
-        // A setgid directory (e.g. /usr/local/share/fonts, 2775 root:staff on
-        // Debian) only sets the group of new files; only files are binaries.
-        if !meta.file_type().is_file() {
-            continue;
-        }
         let mode = meta.mode() & 0o7777;
-        let suid = mode & 0o4000 != 0;
-        let sgid = mode & 0o2000 != 0;
-        if !suid && !sgid {
-            continue;
-        }
         let name = entry
             .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        let reason = if is_temp(&entry.path) {
-            Some(format!("{} in temporary directory", bit_label(suid, sgid)))
-        } else if suid && is_gtfobins_shell(name) {
-            Some(format!("SUID shell/interpreter `{name}` (GTFOBins)"))
-        } else {
-            None
-        };
-        let Some(reason) = reason else {
+        let Some(reason) = suid_dangerous_reason(
+            name,
+            meta.file_type().is_file(),
+            is_temp(&entry.path),
+            mode,
+            meta.uid(),
+            root,
+        ) else {
             continue;
         };
         let key = entry.path.display().to_string();
@@ -343,9 +436,12 @@ fn suid_dangerous(ctx: &Ctx<'_>) -> Vec<Finding> {
 }
 
 fn suid_unknown(ctx: &Ctx<'_>) -> Vec<Finding> {
-    let walked = walk_dirs(&SUID_UNKNOWN, ctx, &SUID_WALK_DIRS);
+    let walked = walk_dirs(&SUID_UNKNOWN, ctx, &SUID_WALK_DIRS, FS_WALK);
     let mut out = Vec::new();
     for entry in &walked.entries {
+        if in_rootless_storage(&entry.path) {
+            continue;
+        }
         let meta = &entry.meta;
         if !meta.file_type().is_file() {
             continue;
@@ -390,7 +486,7 @@ fn suid_unknown(ctx: &Ctx<'_>) -> Vec<Finding> {
 }
 
 fn world_writable_etc(ctx: &Ctx<'_>) -> Vec<Finding> {
-    let walked = walk_dirs(&WORLD_WRITABLE_ETC, ctx, &[ETC_DIR]);
+    let walked = walk_dirs(&WORLD_WRITABLE_ETC, ctx, &[ETC_DIR], FS_WALK);
     let mut out = Vec::new();
     for entry in &walked.entries {
         let meta = &entry.meta;
@@ -431,10 +527,24 @@ fn tmp_sticky(ctx: &Ctx<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for dir in TEMP_DIRS {
         let path = Path::new(dir);
-        let meta = match ctx.lstat(path) {
-            Ok(meta) => meta,
+        let full = match ctx.resolve(path) {
+            Ok(full) => full,
             Err(e) => {
                 out.push(TMP_STICKY.unreadable(ctx, path, &e));
+                continue;
+            }
+        };
+        let meta = match fs::metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) => {
+                let b = TMP_STICKY.finding(ctx, None, None, dir);
+                out.push(if e.kind() == io::ErrorKind::PermissionDenied {
+                    b.root().skipped(&format!("needs root: cannot stat {dir}"))
+                } else if e.kind() == io::ErrorKind::NotFound {
+                    b.skipped(&format!("{dir}: not found"))
+                } else {
+                    b.skipped(&format!("{dir}: {e}"))
+                });
                 continue;
             }
         };

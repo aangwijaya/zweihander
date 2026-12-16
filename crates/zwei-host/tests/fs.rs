@@ -12,6 +12,7 @@ use zwei_host::Ctx;
 use zwei_host::WalkLimits;
 use zwei_host::engine::{self, Rule};
 use zwei_host::rules;
+use zwei_host::rules::fs::{suid_dangerous_reason, suid_dangerous_with_limits};
 use zwei_host::runner::CannedRunner;
 
 fn nonroot_uid() -> u32 {
@@ -91,7 +92,9 @@ fn suid_dangerous_fails_for_gtfobins_and_temp_suid_or_sgid() {
     let root = copy_fixture("fs/suid_dangerous_vulnerable");
     set_mode(&root, "usr/bin/bash", 0o4755);
     set_mode(&root, "usr/bin/passwd", 0o4755);
+    set_mode(&root, "usr/bin/python3.12", 0o4755);
     set_mode(&root, "opt/tools/python3", 0o4755);
+    set_mode(&root, "opt/tools/perl5.36", 0o4755);
     set_mode(&root, "home/alice/bin/zsh", 0o4755);
     set_mode(&root, "srv/app/bin/perl", 0o4755);
     set_mode(&root, "tmp/dropper", 0o4755);
@@ -103,7 +106,7 @@ fn suid_dangerous_fails_for_gtfobins_and_temp_suid_or_sgid() {
         .iter()
         .filter(|f| f.status == Status::Fail)
         .collect();
-    assert_eq!(fails.len(), 7, "{findings:#?}");
+    assert_eq!(fails.len(), 9, "{findings:#?}");
     for f in &fails {
         assert_eq!(f.severity, Severity::Critical);
         assert_eq!(f.exposure, Exposure::Local);
@@ -113,7 +116,9 @@ fn suid_dangerous_fails_for_gtfobins_and_temp_suid_or_sgid() {
     let evidence = fail_evidence(&findings);
     for path in [
         "/usr/bin/bash",
+        "/usr/bin/python3.12",
         "/opt/tools/python3",
+        "/opt/tools/perl5.36",
         "/home/alice/bin/zsh",
         "/srv/app/bin/perl",
         "/tmp/dropper",
@@ -139,7 +144,11 @@ fn suid_dangerous_passes_when_only_allowlisted_or_unprivileged_files_exist() {
     ] {
         set_mode(&root, rel, 0o4755);
     }
-    set_mode(&root, "usr/bin/bash", 0o755);
+    set_mode(&root, "usr/bin/bash", 0o2755);
+    set_mode(&root, "usr/lib/python3.12", 0o4755);
+    set_mode(&root, "usr/local/lib/python3.12/dist-packages", 0o2775);
+    set_mode(&root, "home/alice/shared", 0o2775);
+    set_mode(&root, "tmp/.shared", 0o2775);
     for rel in ["tmp/normal", "var/tmp/normal", "dev/shm/normal"] {
         set_mode(&root, rel, 0o644);
     }
@@ -162,6 +171,7 @@ fn suid_unknown_fails_for_binaries_outside_the_allowlist() {
     let root = copy_fixture("fs/suid_unknown_vulnerable");
     set_mode(&root, "usr/bin/passwd", 0o4755);
     set_mode(&root, "usr/local/bin/custom-helper", 0o4755);
+    set_mode(&root, "usr/local/bin/sudo", 0o4755);
     set_mode(&root, "opt/app/sgid-helper", 0o2755);
     set_mode(&root, "home/alice/sudo", 0o4755);
 
@@ -170,7 +180,7 @@ fn suid_unknown_fails_for_binaries_outside_the_allowlist() {
         .iter()
         .filter(|f| f.status == Status::Fail)
         .collect();
-    assert_eq!(fails.len(), 3, "{findings:#?}");
+    assert_eq!(fails.len(), 4, "{findings:#?}");
     for f in &fails {
         assert_eq!(f.severity, Severity::Medium);
         assert_eq!(f.exposure, Exposure::Local);
@@ -179,6 +189,7 @@ fn suid_unknown_fails_for_binaries_outside_the_allowlist() {
     let evidence = fail_evidence(&findings);
     for path in [
         "/usr/local/bin/custom-helper",
+        "/usr/local/bin/sudo",
         "/opt/app/sgid-helper",
         "/home/alice/sudo",
     ] {
@@ -203,6 +214,10 @@ fn suid_unknown_passes_when_every_binary_is_allowlisted() {
     for rel in ["usr/bin/wall", "usr/bin/crontab"] {
         set_mode(&root, rel, 0o2755);
     }
+    set_mode(&root, "usr/lib/python3.12", 0o4755);
+    set_mode(&root, "usr/local/lib/python3.12/dist-packages", 0o2775);
+    set_mode(&root, "home/alice/shared", 0o2775);
+    set_mode(&root, "tmp/.shared", 0o2775);
 
     let findings = run("fs.suid_unknown", &root, nonroot_uid());
     assert_eq!(findings.len(), 1, "{findings:#?}");
@@ -298,6 +313,103 @@ fn tmp_sticky_checks_each_temp_directory() {
     let safe = run("fs.tmp_sticky", &safe_root, nonroot_uid());
     assert_eq!(safe.len(), 3, "{safe:#?}");
     assert!(safe.iter().all(|f| f.status == Status::Pass), "{safe:#?}");
+}
+
+#[test]
+fn tmp_sticky_checks_the_sticky_bit_of_a_symlink_target() {
+    let root = temp_dir("fs-tmp-symlink");
+    for rel in ["run/shm", "tmp", "var/tmp", "dev"] {
+        fs::create_dir_all(root.join(rel)).unwrap();
+    }
+    symlink("../run/shm", root.join("dev/shm")).unwrap();
+    set_mode(&root, "run/shm", 0o1777);
+    set_mode(&root, "tmp", 0o1777);
+    set_mode(&root, "var/tmp", 0o1777);
+
+    let findings = run("fs.tmp_sticky", &root, nonroot_uid());
+    assert_eq!(findings.len(), 3, "{findings:#?}");
+    assert!(
+        findings.iter().all(|f| f.status == Status::Pass),
+        "{findings:#?}"
+    );
+    let evidence: String = findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(evidence.contains("/dev/shm"), "{evidence}");
+    assert!(evidence.contains("1777"), "{evidence}");
+
+    set_mode(&root, "run/shm", 0o0777);
+    let findings = run("fs.tmp_sticky", &root, nonroot_uid());
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    assert!(
+        fails[0].evidence.iter().any(|e| e.contains("/dev/shm")),
+        "{fails:#?}"
+    );
+}
+
+#[test]
+fn suid_dangerous_reason_checks_owner_bits_and_interpreters() {
+    assert!(suid_dangerous_reason("bash", true, false, 0o4755, 0, 0).is_some());
+    assert!(suid_dangerous_reason("bash", true, false, 0o4755, 1000, 0).is_none());
+    assert!(suid_dangerous_reason("python3.12", true, false, 0o4755, 0, 0).is_some());
+    assert!(suid_dangerous_reason("perl5.36", true, false, 0o4755, 0, 0).is_some());
+    assert!(suid_dangerous_reason("bash", true, false, 0o2755, 0, 0).is_none());
+    assert!(suid_dangerous_reason("bash", false, false, 0o4755, 0, 0).is_none());
+    assert!(suid_dangerous_reason("bash", true, true, 0o2755, 1000, 0).is_some());
+    assert!(suid_dangerous_reason("readme", true, true, 0o2755, 1000, 0).is_some());
+}
+
+#[test]
+fn suid_dangerous_reports_truncated_and_depth_limited_walks_as_incomplete() {
+    let root = copy_fixture("fs/suid_dangerous_safe");
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let truncated = suid_dangerous_with_limits(
+        &ctx,
+        WalkLimits {
+            max_entries: 1,
+            max_depth: 128,
+        },
+    );
+    assert!(!truncated.is_empty(), "{truncated:#?}");
+    assert!(
+        truncated.iter().all(|f| f.status == Status::Skipped),
+        "{truncated:#?}"
+    );
+    assert!(
+        truncated
+            .iter()
+            .any(|f| f.evidence.iter().any(|e| e.contains("entry cap"))),
+        "{truncated:#?}"
+    );
+
+    let depth_root = temp_dir("fs-depth-cap");
+    fs::create_dir_all(depth_root.join("srv/a/b/c")).unwrap();
+    fs::write(depth_root.join("srv/a/b/c/file"), "x").unwrap();
+    let depth_ctx = Ctx::for_test(depth_root, nonroot_uid(), &runner);
+    let depth_limited = suid_dangerous_with_limits(
+        &depth_ctx,
+        WalkLimits {
+            max_entries: 300_000,
+            max_depth: 2,
+        },
+    );
+    assert!(
+        depth_limited.iter().all(|f| f.status == Status::Skipped),
+        "{depth_limited:#?}"
+    );
+    assert!(
+        depth_limited
+            .iter()
+            .any(|f| f.evidence.iter().any(|e| e.contains("depth limit"))),
+        "{depth_limited:#?}"
+    );
 }
 
 #[test]
@@ -416,4 +528,41 @@ fn an_unlistable_directory_never_gives_a_pass() {
             "{id}: {findings:#?}"
         );
     }
+}
+
+#[test]
+fn rootless_container_layers_in_home_are_not_host_binaries() {
+    let root = copy_fixture("fs/suid_unknown_safe");
+    for rel in [
+        "home/alice/.local/share/containers/storage/overlay/abc/diff/usr/bin/chfn",
+        "home/alice/.local/share/docker/overlay2/abc/diff/usr/bin/su",
+    ] {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "FAKE").unwrap();
+        set_mode(&root, rel, 0o4755);
+    }
+    for id in ["fs.suid_unknown", "fs.suid_dangerous"] {
+        let ev = fail_evidence(&run(id, &root, nonroot_uid()));
+        assert!(!ev.contains(".local/share"), "{id}: {ev}");
+    }
+    // The same file elsewhere in a home directory is still reported.
+    let rel = "home/alice/bin/chfn";
+    fs::create_dir_all(root.join("home/alice/bin")).unwrap();
+    fs::write(root.join(rel), "FAKE").unwrap();
+    set_mode(&root, rel, 0o4755);
+    let ev = fail_evidence(&run("fs.suid_unknown", &root, nonroot_uid()));
+    assert!(ev.contains("/home/alice/bin/chfn"), "{ev}");
+}
+
+#[test]
+fn the_rootless_storage_exception_only_applies_under_home() {
+    let root = copy_fixture("fs/suid_unknown_safe");
+    let rel = "srv/.local/share/containers/storage/overlay/abc/diff/usr/bin/chfn";
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, "FAKE").unwrap();
+    set_mode(&root, rel, 0o4755);
+    let ev = fail_evidence(&run("fs.suid_unknown", &root, nonroot_uid()));
+    assert!(ev.contains("/srv/.local/share/containers"), "{ev}");
 }
