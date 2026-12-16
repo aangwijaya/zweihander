@@ -2,6 +2,12 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.1.3
+2026-12-16
+- Web: nama file hasil build memakai hash isi, jadi cache browser tidak lagi mencampur file versi lama dan baru
+- Web: area drop menampilkan spinner, nama pilihan, lalu tanda selesai atau gagal
+- Web: header kembali berupa teks; mark Zweihander tetap di area drop
+
 ## 0.1.2
 2026-12-16
 - Web: favicon, logo, dan mark Zweihander yang mengikuti tema terang atau gelap
