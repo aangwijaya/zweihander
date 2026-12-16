@@ -11,7 +11,7 @@
 # Crates in `offline` must not reach any `network_crates` through their
 # transitive dependency closure in Cargo.lock, skipping their own `optional`
 # dependencies (SPEC, Prinsip keamanan no. 9; ADR 0007).
-offline = ["zwei-core", "zwei-coding-agent", "zwei-code", "zwei-wasm"]
+offline = ["zwei-core", "zwei-coding-agent", "zwei-code", "zwei-wasm", "zwei-host"]
 
 network_crates = [
     "reqwest",
@@ -53,6 +53,12 @@ dependencies = [
     "toml",
     "ratatui",
 ]
+optional = []
+
+# M7: the Host Scanner. `zwei-coding-agent` and `toml` are allowed for the
+# Coding Agents scan of all users (v0.3) and stay unused until then.
+[crates.zwei-host]
+dependencies = ["zwei-core", "zwei-coding-agent", "serde", "serde_json", "toml"]
 optional = []
 
 # M6W (ADR 0011): the web build. `zwei-code` without its `fs` feature;
