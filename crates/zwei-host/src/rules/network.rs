@@ -189,12 +189,14 @@ const SENSITIVE_SERVICES: &[ServiceSpec] = &[
         name: "pgAdmin",
         severity: Severity::High,
     },
-    ServiceSpec {
-        port: 8080,
-        name: "Adminer/phpMyAdmin",
-        severity: Severity::High,
-    },
 ];
+
+/// Admin panels named only by their default port. These ports are also common
+/// for unrelated apps (Django and gunicorn on 8000, php-fpm and MinIO on 9000),
+/// so the name is an Assumption and confidence drops. 8080 is not listed: it
+/// is the default of too many servers (Tomcat, Jenkins, proxies) to name one.
+const PORT_ONLY_PANELS: [u16; 4] = [8000, 9000, 9443, 5050];
+pub const PORT_ONLY_ASSUMPTION: &str = "service identified by its default port only";
 
 fn sensitive_service(port: u16) -> Option<&'static ServiceSpec> {
     SENSITIVE_SERVICES.iter().find(|s| s.port == port)
@@ -252,6 +254,10 @@ struct ProcessScan {
     by_inode: BTreeMap<u64, Vec<ProcessInfo>>,
     denied: Vec<PathBuf>,
     truncated: bool,
+    /// Basename of `/proc/<pid>/exe` (`node`, `python3.12`), read without
+    /// following it. A runtime may rename its main thread (Node shows
+    /// `MainThread` in `status`), so the executable is the reliable name.
+    exe_by_pid: BTreeMap<u32, String>,
 }
 
 fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
@@ -259,6 +265,7 @@ fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
         by_inode: BTreeMap::new(),
         denied: Vec::new(),
         truncated: false,
+        exe_by_pid: BTreeMap::new(),
     };
     let Ok(proc_root) = ctx.resolve(Path::new("/proc")) else {
         return scan;
@@ -322,6 +329,9 @@ fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
         }
         match read_process_status(ctx, pid) {
             Ok(Some(info)) => {
+                if let Some(exe) = read_exe_name(ctx, pid) {
+                    scan.exe_by_pid.insert(pid, exe);
+                }
                 for inode in inodes {
                     scan.by_inode.entry(inode).or_default().push(info.clone());
                 }
@@ -332,6 +342,16 @@ fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
         }
     }
     scan
+}
+
+/// Basename of the `/proc/<pid>/exe` link target, without `" (deleted)"`.
+fn read_exe_name(ctx: &Ctx<'_>, pid: u32) -> Option<String> {
+    let full = ctx.resolve(Path::new(&format!("/proc/{pid}/exe"))).ok()?;
+    let target = fs::read_link(full).ok()?;
+    let text = target.to_str()?;
+    let text = text.strip_suffix(" (deleted)").unwrap_or(text);
+    let base = text.rsplit('/').next()?;
+    (!base.is_empty()).then(|| base.to_string())
 }
 
 fn read_process_status(
@@ -435,6 +455,7 @@ fn listeners(ctx: &Ctx<'_>) -> Vec<Finding> {
             by_inode: BTreeMap::new(),
             denied: Vec::new(),
             truncated: false,
+            exe_by_pid: BTreeMap::new(),
         }
     } else {
         scan_processes(ctx)
@@ -498,6 +519,7 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
             by_inode: BTreeMap::new(),
             denied: Vec::new(),
             truncated: false,
+            exe_by_pid: BTreeMap::new(),
         }
     } else {
         scan_processes(ctx)
@@ -513,16 +535,23 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
         if !seen_keys.insert(key.clone()) {
             continue;
         }
+        let mut b = EXPOSED_SERVICES
+            .finding(ctx, Some(spec.severity), None, &key)
+            .assume(NO_CLOUD_FIREWALL_ASSUMPTION);
+        if PORT_ONLY_PANELS.contains(&spec.port) {
+            // Two independent guesses (reachability and which service it is):
+            // `assume` lowers confidence once per Finding, so set Low here.
+            b = b
+                .assume(PORT_ONLY_ASSUMPTION)
+                .confidence(zwei_core::Confidence::Low);
+        }
         out.push(
-            EXPOSED_SERVICES
-                .finding(ctx, Some(spec.severity), None, &key)
-                .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
-                .evidence(&exposed_evidence(
-                    entry,
-                    spec,
-                    owners_for(&proc_scan, entry.inode),
-                ))
-                .fail(),
+            b.evidence(&exposed_evidence(
+                entry,
+                spec,
+                owners_for(&proc_scan, entry.inode),
+            ))
+            .fail(),
         );
     }
     let skipped = skipped_for_sources(&EXPOSED_SERVICES, ctx, &net);
@@ -613,7 +642,11 @@ fn app_root(ctx: &Ctx<'_>) -> Vec<Finding> {
             if process.uid != 0 || is_known_web_server_master(&process.name) {
                 continue;
             }
-            let Some(kind) = app_runtime(&process.name) else {
+            let exe = proc_scan.exe_by_pid.get(&process.pid);
+            let Some(kind) = exe
+                .and_then(|e| app_runtime(e))
+                .or_else(|| app_runtime(&process.name))
+            else {
                 continue;
             };
             let key = format!(

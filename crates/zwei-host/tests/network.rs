@@ -334,7 +334,9 @@ fn exposed_services_fails_for_sensitive_non_loopback_ports() {
         .iter()
         .filter(|f| f.status == Status::Fail)
         .collect();
-    assert_eq!(fails.len(), 15, "{findings:#?}");
+    // 14 sensitive ports; the 8080 listener in the fixture is not one of them.
+    assert_eq!(fails.len(), 14, "{findings:#?}");
+    assert!(!evidence(&findings).contains("0.0.0.0:8080"));
 
     let mut fingerprints = BTreeSet::new();
     for f in &fails {
@@ -352,7 +354,14 @@ fn exposed_services_fails_for_sensitive_non_loopback_ports() {
                 .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
             "{f:#?}"
         );
-        assert_eq!(f.confidence, Confidence::Medium, "{f:#?}");
+        // Panels named only by port carry a second Assumption and Low.
+        let port_only = f.assumptions.iter().any(|a| a.contains("default port"));
+        let want = if port_only {
+            Confidence::Low
+        } else {
+            Confidence::Medium
+        };
+        assert_eq!(f.confidence, want, "{f:#?}");
         assert!(
             fingerprints.insert(f.fingerprint.clone()),
             "duplicate fingerprint: {f:#?}"
@@ -414,7 +423,7 @@ fn exposed_services_passes_when_only_loopback_or_non_sensitive_ports_listen() {
 #[test]
 fn exposed_services_covers_the_spec_port_list() {
     let ports = [
-        2375, 2379, 23, 3306, 5432, 6379, 27017, 9200, 11211, 5900, 8000, 9000, 9443, 5050, 8080,
+        2375, 2379, 23, 3306, 5432, 6379, 27017, 9200, 11211, 5900, 8000, 9000, 9443, 5050,
     ];
     let root = temp_dir("network-spec-ports");
     fs::create_dir_all(root.join("proc/net")).unwrap();
@@ -651,4 +660,77 @@ fn finding_text_follows_language_and_fingerprint_does_not() {
         assert_ne!(e.remediation, i.remediation, "{:#?}", e.evidence);
         assert_eq!(e.fingerprint, i.fingerprint);
     }
+}
+
+#[test]
+fn panels_named_only_by_port_carry_an_assumption_and_8080_is_not_listed() {
+    let root = temp_dir("network-port-only");
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    let mut tcp = String::from(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+    );
+    for (i, port) in [9000u16, 6379, 8080].iter().enumerate() {
+        tcp.push_str(&tcp_line(i, "00000000", *port, "0A", 0, 7000 + i as u64));
+        tcp.push('\n');
+    }
+    fs::write(root.join("proc/net/tcp"), tcp).unwrap();
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    let by_port = |p: &str| {
+        findings
+            .iter()
+            .find(|f| f.status == Status::Fail && f.evidence.iter().any(|e| e.contains(p)))
+    };
+    let panel = by_port("0.0.0.0:9000").expect("9000 fails");
+    assert!(
+        panel.assumptions.iter().any(|a| a.contains("default port")),
+        "{panel:#?}"
+    );
+    let redis = by_port("0.0.0.0:6379").expect("6379 fails");
+    assert!(
+        !redis.assumptions.iter().any(|a| a.contains("default port")),
+        "{redis:#?}"
+    );
+    assert!(panel.confidence < redis.confidence, "{panel:#?} {redis:#?}");
+    assert!(
+        by_port("0.0.0.0:8080").is_none(),
+        "8080 is a generic app port: {findings:#?}"
+    );
+}
+
+#[test]
+fn app_root_names_the_runtime_from_the_executable_not_the_thread_name() {
+    // Node names its main thread `MainThread`, which is what `status` shows;
+    // the `exe` link still points at the node binary. Seen with a root Node
+    // server on 0.0.0.0:3000 in a Debian container (2026-12-17).
+    let root = temp_dir("network-exe-name");
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    let mut tcp = String::from(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+    );
+    tcp.push_str(&tcp_line(0, "00000000", 3000, "0A", 0, 8801));
+    tcp.push('\n');
+    fs::write(root.join("proc/net/tcp"), tcp).unwrap();
+    fs::create_dir_all(root.join("proc/880")).unwrap();
+    fs::write(
+        root.join("proc/880/status"),
+        "Name:\tMainThread\nUid:\t0\t0\t0\t0\n",
+    )
+    .unwrap();
+    symlink("/usr/local/bin/node", root.join("proc/880/exe")).unwrap();
+    add_socket(&root, 880, 3, 8801);
+    let findings = run("deploy.app_root", &root, nonroot_uid());
+    let ev = evidence(&findings);
+    assert!(
+        findings.iter().any(|f| f.status == Status::Fail),
+        "a root Node server must fail: {findings:#?}"
+    );
+    assert!(ev.contains("Node application process runs as root"), "{ev}");
+
+    // Without the exe link the thread name alone does not name a runtime.
+    fs::remove_file(root.join("proc/880/exe")).unwrap();
+    let findings = run("deploy.app_root", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status != Status::Fail),
+        "{findings:#?}"
+    );
 }
