@@ -344,3 +344,76 @@ fn walk_does_not_follow_a_symlink_loop_and_stops_at_the_entry_cap() {
     assert_eq!(capped.entries.len(), 3);
     assert!(capped.truncated);
 }
+
+#[test]
+fn setgid_directories_are_not_binaries() {
+    // Debian ships /usr/local/* and /var/mail as 2775 directories; a setgid
+    // directory only sets the group of new files.
+    let root = copy_fixture("fs/suid_unknown_safe");
+    for dir in ["usr/local/share/fonts", "tmp/shared-group"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        set_mode(&root, dir, 0o2775);
+    }
+    for id in ["fs.suid_dangerous", "fs.suid_unknown"] {
+        let findings = run(id, &root, nonroot_uid());
+        let ev = fail_evidence(&findings);
+        assert!(
+            !ev.contains("fonts") && !ev.contains("shared-group"),
+            "{id}: {ev}"
+        );
+    }
+    // The same bits on a file in a temp dir still fail.
+    fs::write(root.join("tmp/shared-group/tool"), "FAKE").unwrap();
+    set_mode(&root, "tmp/shared-group/tool", 0o2755);
+    let ev = fail_evidence(&run("fs.suid_dangerous", &root, nonroot_uid()));
+    assert!(ev.contains("/tmp/shared-group/tool"), "{ev}");
+}
+
+#[test]
+fn ubuntu_setuid_helpers_are_allowlisted() {
+    let root = copy_fixture("fs/suid_unknown_safe");
+    for (rel, mode) in [
+        ("usr/bin/sudo.ws", 0o4755),
+        ("usr/sbin/pam_extrausers_chkpwd", 0o2755),
+        ("usr/lib/landscape/apt-update", 0o4754),
+        ("usr/lib/x86_64-linux-gnu/utempter/utempter", 0o2755),
+        ("usr/bin/dotlockfile", 0o2755),
+        ("usr/bin/plocate", 0o2755),
+    ] {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "FAKE").unwrap();
+        set_mode(&root, rel, mode);
+    }
+    let findings = run("fs.suid_unknown", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status != Status::Fail),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn an_unlistable_directory_never_gives_a_pass() {
+    for id in ["fs.suid_dangerous", "fs.suid_unknown"] {
+        let root = copy_fixture("fs/suid_dangerous_safe");
+        let locked = root.join("opt/locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&locked).is_ok() {
+            eprintln!("skipping: process can list mode 000 directories");
+            return;
+        }
+        let findings = run(id, &root, nonroot_uid());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            findings.iter().all(|f| f.status != Status::Pass),
+            "{id}: {findings:#?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.status == Status::Skipped && f.needs_root),
+            "{id}: {findings:#?}"
+        );
+    }
+}

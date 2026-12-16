@@ -76,9 +76,13 @@ fn is_gtfobins_shell(name: &str) -> bool {
 /// the equivalent tools on other common Linux distributions. Allowlisted
 /// names are only accepted from system binary directories (`/usr`, `/bin`,
 /// `/sbin`, `/lib`); a copy in `/home`, `/opt`, `/srv` or a temp directory is
-/// still reported.
+/// still reported. Seen on Ubuntu 26.04 (2026-12-17): `sudo.ws` (sudo next to
+/// sudo-rs), `pam_extrausers_chkpwd` (libpam-extrausers) and landscape's
+/// `apt-update`; `utempter`, `dotlockfile` and `plocate` are setgid helpers of
+/// libutempter0, liblockfile-bin and plocate on Debian and Ubuntu.
 const SUID_ALLOWLIST: &[&str] = &[
     "Xorg",
+    "apt-update",
     "at",
     "bsd-write",
     "chage",
@@ -86,6 +90,7 @@ const SUID_ALLOWLIST: &[&str] = &[
     "chsh",
     "chrome-sandbox",
     "crontab",
+    "dotlockfile",
     "dbus-daemon-launch-helper",
     "ecryptfs-mount-private",
     "expiry",
@@ -106,10 +111,12 @@ const SUID_ALLOWLIST: &[&str] = &[
     "newgrp",
     "newuidmap",
     "ntfs-3g",
+    "pam_extrausers_chkpwd",
     "passwd",
     "ping",
     "ping6",
     "pkexec",
+    "plocate",
     "polkit-agent-helper-1",
     "pppd",
     "qemu-bridge-helper",
@@ -121,11 +128,13 @@ const SUID_ALLOWLIST: &[&str] = &[
     "staprun",
     "su",
     "sudo",
+    "sudo.ws",
     "traceroute",
     "traceroute6",
     "umount",
     "unix_chkpwd",
     "unix2_chkpwd",
+    "utempter",
     "wall",
     "write",
 ];
@@ -281,7 +290,9 @@ fn suid_dangerous(ctx: &Ctx<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for entry in &walked.entries {
         let meta = &entry.meta;
-        if meta.file_type().is_symlink() {
+        // A setgid directory (e.g. /usr/local/share/fonts, 2775 root:staff on
+        // Debian) only sets the group of new files; only files are binaries.
+        if !meta.file_type().is_file() {
             continue;
         }
         let mode = meta.mode() & 0o7777;
@@ -297,7 +308,7 @@ fn suid_dangerous(ctx: &Ctx<'_>) -> Vec<Finding> {
             .unwrap_or("");
         let reason = if is_temp(&entry.path) {
             Some(format!("{} in temporary directory", bit_label(suid, sgid)))
-        } else if meta.file_type().is_file() && suid && is_gtfobins_shell(name) {
+        } else if suid && is_gtfobins_shell(name) {
             Some(format!("SUID shell/interpreter `{name}` (GTFOBins)"))
         } else {
             None
@@ -336,7 +347,7 @@ fn suid_unknown(ctx: &Ctx<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for entry in &walked.entries {
         let meta = &entry.meta;
-        if meta.file_type().is_symlink() {
+        if !meta.file_type().is_file() {
             continue;
         }
         let mode = meta.mode() & 0o7777;
