@@ -1,0 +1,7 @@
+# NOPASSWD: fake comment
+Defaults env_reset
+root ALL=(ALL:ALL) ALL
+alice ALL=(ALL) PASSWD: ALL # NOPASSWD: inline comment
+bob ALL=(ALL) \
+    PASSWD: /usr/bin/systemctl restart app
+@includedir /etc/sudoers.d
