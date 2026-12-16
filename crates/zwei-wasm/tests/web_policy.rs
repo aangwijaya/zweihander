@@ -2210,3 +2210,23 @@ fn translate_inserts_values_literally() {
          use a replacer function:\n{translate}"
     );
 }
+
+#[test]
+fn a_scan_ends_in_a_done_or_error_drop_state() {
+    let main = read(&web_root().join("src/main.ts"));
+    let run = without_comments(function_body(&main, "runWithSession"));
+    let task = run
+        .find("await task(session);")
+        .expect("runWithSession awaits the scan task");
+    let done = run
+        .find("setDropState(\"done\", selection.name);")
+        .expect("a finished scan must show the done state");
+    let catch = run.find("} catch (error) {").expect("catch block");
+    let error = run
+        .find("setDropState(\"error\", selection.name);")
+        .expect("a failed scan must show the error state");
+    assert!(
+        task < done && done < catch && catch < error,
+        "done follows the task, error is in the catch:\n{run}"
+    );
+}
