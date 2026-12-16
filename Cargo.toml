@@ -4,6 +4,7 @@ members = [
     "crates/zwei-core",
     "crates/zwei-code",
     "crates/zwei-coding-agent",
+    "crates/zwei-host",
     "crates/zwei-tui",
     "crates/zwei-wasm",
 ]

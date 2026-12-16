@@ -1989,6 +1989,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zwei-host"
+version = "0.1.3"
+dependencies = [
+ "serde_json",
+ "zwei-core",
+]
+
+[[package]]
 name = "zwei-tui"
 version = "0.1.3"
 dependencies = [

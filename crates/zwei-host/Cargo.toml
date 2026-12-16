@@ -1,0 +1,20 @@
+[package]
+name = "zwei-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "zwei-host"
+path = "src/main.rs"
+
+[dependencies]
+zwei-core = { path = "../zwei-core" }
+serde_json = { workspace = true }
