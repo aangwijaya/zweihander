@@ -314,8 +314,19 @@ fn sudo_nopasswd_is_skipped_without_root() {
         return;
     }
     let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
-    assert_eq!(findings.len(), 1, "{findings:#?}");
-    let f = &findings[0];
+    // The unreadable main file is skipped; the readable sudoers.d file still
+    // reports its NOPASSWD rule instead of being hidden by the skip.
+    let skipped: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Skipped)
+        .collect();
+    assert_eq!(skipped.len(), 1, "{findings:#?}");
+    assert!(
+        findings.iter().any(|f| f.status == Status::Fail
+            && f.evidence.iter().any(|e| e.contains("90-cloud-init-users"))),
+        "{findings:#?}"
+    );
+    let f = skipped[0];
     assert_eq!(f.status, Status::Skipped);
     assert!(f.needs_root);
     assert!(
@@ -664,4 +675,127 @@ fn an_empty_shell_field_is_a_login_shell() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(ev.contains("dave"), "{ev}");
+}
+
+#[test]
+fn parser_sudoers_splits_a_user_list() {
+    let entries = parse_sudoers(
+        "alice, bob ALL=(ALL) NOPASSWD: ALL\ncarol,dave ,erin ALL = PASSWD: ALL\n%wheel,frank ALL=(ALL) NOPASSWD: ALL\n",
+    );
+    let users: Vec<(String, bool)> = entries
+        .iter()
+        .filter_map(|e| match e {
+            SudoersEntry::UserSpec { user, nopasswd, .. } => Some((user.clone(), *nopasswd)),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<(String, bool)> = [
+        ("alice", true),
+        ("bob", true),
+        ("carol", false),
+        ("dave", false),
+        ("erin", false),
+        ("%wheel", true),
+        ("frank", true),
+    ]
+    .iter()
+    .map(|(u, n)| (u.to_string(), *n))
+    .collect();
+    assert_eq!(users, want);
+}
+
+#[test]
+fn sudo_nopasswd_reports_every_user_in_a_list() {
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[(
+            "etc/sudoers.d/60-list",
+            "alice, bob ALL=(ALL) NOPASSWD: ALL\n",
+        )],
+    );
+    let ev = fail_evidence(&run("accounts.sudo_nopasswd", &root, nonroot_uid()));
+    assert!(ev.contains("`alice`") && ev.contains("`bob`"), "{ev}");
+}
+
+#[test]
+fn sudo_nopasswd_keeps_failures_when_another_file_is_unreadable() {
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[
+            (
+                "etc/sudoers.d/70-locked",
+                "locked ALL=(ALL) NOPASSWD: ALL\n",
+            ),
+            ("etc/sudoers.d/80-open", "open ALL=(ALL) NOPASSWD: ALL\n"),
+        ],
+    );
+    if !chmod_zero(&root.join("etc/sudoers.d/70-locked")) {
+        eprintln!("skipping: process can read mode 000 files");
+        return;
+    }
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    let ev = fail_evidence(&findings);
+    assert!(ev.contains("80-open"), "{findings:#?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.status == Status::Skipped && f.needs_root),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn sudo_nopasswd_follows_a_non_default_includedir_and_a_single_include() {
+    // Only files reached through the includes count; a NOPASSWD file in an
+    // unrelated directory does not.
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[
+            (
+                "etc/sudoers",
+                "root ALL=(ALL:ALL) ALL\n@includedir /etc/sudo-extra.d\n#include /etc/sudoers.local\n",
+            ),
+            ("etc/sudo-extra.d/10-ci", "ci ALL=(ALL) NOPASSWD: ALL\n"),
+            ("etc/sudoers.local", "local ALL=(ALL) NOPASSWD: ALL\n"),
+            ("etc/unrelated.d/10-x", "ghost ALL=(ALL) NOPASSWD: ALL\n"),
+        ],
+    );
+    let ev = fail_evidence(&run("accounts.sudo_nopasswd", &root, nonroot_uid()));
+    assert!(ev.contains("/etc/sudo-extra.d/10-ci:1"), "{ev}");
+    assert!(ev.contains("/etc/sudoers.local:1"), "{ev}");
+    assert!(!ev.contains("ghost"), "{ev}");
+}
+
+#[test]
+fn sudo_nopasswd_ignores_non_regular_entries_in_sudoers_d() {
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[("outside", "evil ALL=(ALL) NOPASSWD: ALL\n")],
+    );
+    std::os::unix::fs::symlink(root.join("outside"), root.join("etc/sudoers.d/99-link")).unwrap();
+    fs::create_dir_all(root.join("etc/sudoers.d/98-dir")).unwrap();
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status == Status::Pass),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn sudo_nopasswd_does_not_pass_when_a_file_could_not_be_read() {
+    let root = copy_fixture("accounts/sudo_nopasswd_safe");
+    if !chmod_zero(&root.join("etc/sudoers")) {
+        eprintln!("skipping: process can read mode 000 files");
+        return;
+    }
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status != Status::Pass),
+        "an unread sudoers file must not give a pass: {findings:#?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.status == Status::Skipped && f.needs_root)
+    );
 }

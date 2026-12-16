@@ -199,14 +199,10 @@ pub fn parse_sudoers(text: &str) -> Vec<SudoersEntry> {
         }
         buf.push_str(line);
         let logical = std::mem::take(&mut buf);
-        if let Some(entry) = parse_sudoers_logical(&logical, start_line) {
-            out.push(entry);
-        }
+        out.extend(parse_sudoers_logical(&logical, start_line));
     }
-    if !buf.is_empty()
-        && let Some(entry) = parse_sudoers_logical(&buf, start_line)
-    {
-        out.push(entry);
+    if !buf.is_empty() {
+        out.extend(parse_sudoers_logical(&buf, start_line));
     }
     out
 }
@@ -230,13 +226,19 @@ fn starts_hash_uid(t: &str) -> bool {
     )
 }
 
-fn parse_sudoers_logical(raw: &str, line: usize) -> Option<SudoersEntry> {
+/// One logical line: a directive, a `Defaults !authenticate`, or one
+/// [`SudoersEntry::UserSpec`] per user in the user list (`alice, bob ALL=…`).
+fn parse_sudoers_logical(raw: &str, line: usize) -> Vec<SudoersEntry> {
+    parse_logical_inner(raw, line).unwrap_or_default()
+}
+
+fn parse_logical_inner(raw: &str, line: usize) -> Option<Vec<SudoersEntry>> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
     }
     if let Some(entry) = parse_directive(t, line) {
-        return Some(entry);
+        return Some(vec![entry]);
     }
     let cleaned = strip_sudoers_comment(t);
     let t = cleaned.trim();
@@ -248,7 +250,7 @@ fn parse_sudoers_logical(raw: &str, line: usize) -> Option<SudoersEntry> {
         .next()
         .unwrap_or("");
     if first == "Defaults" {
-        return parse_defaults_no_auth(t, line);
+        return parse_defaults_no_auth(t, line).map(|e| vec![e]);
     }
     if matches!(
         first,
@@ -259,19 +261,32 @@ fn parse_sudoers_logical(raw: &str, line: usize) -> Option<SudoersEntry> {
     let eq = find_unquoted_eq(t)?;
     let left = t[..eq].trim();
     let right = t[eq + 1..].trim();
-    let user = left
-        .split_whitespace()
-        .next()?
-        .trim_end_matches(',')
-        .to_string();
-    if user.is_empty() {
-        return None;
+    // The user list ends at the first blank that is not next to a comma:
+    // `alice, bob ALL` has users `alice` and `bob`, host list `ALL`.
+    let mut users_end = left.len();
+    let lb = left.as_bytes();
+    for (i, &b) in lb.iter().enumerate() {
+        if b.is_ascii_whitespace() {
+            let before = left[..i].trim_end().ends_with(',');
+            let after = left[i..].trim_start().starts_with(',');
+            if !before && !after {
+                users_end = i;
+                break;
+            }
+        }
     }
-    Some(SudoersEntry::UserSpec {
-        user,
-        nopasswd: has_nopasswd_tag(right),
-        line,
-    })
+    let nopasswd = has_nopasswd_tag(right);
+    let users: Vec<SudoersEntry> = left[..users_end]
+        .split(',')
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(|u| SudoersEntry::UserSpec {
+            user: u.to_string(),
+            nopasswd,
+            line,
+        })
+        .collect();
+    (!users.is_empty()).then_some(users)
 }
 
 /// A `Defaults` line that turns `authenticate` off.

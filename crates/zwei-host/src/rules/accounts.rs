@@ -340,6 +340,10 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
     let mut dirs_seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut nopasswd: Vec<(String, String, usize)> = Vec::new();
     let mut files_read = 0usize;
+    // Files or directories that could not be read. They make the Rule
+    // `skipped` when nothing failed, and are reported next to any failure
+    // instead of hiding NOPASSWD rules already found elsewhere.
+    let mut unread: Vec<Finding> = Vec::new();
 
     while !pending_files.is_empty() || !pending_dirs.is_empty() {
         if let Some(path) = pending_files.pop_front() {
@@ -357,7 +361,10 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
             let text = match ctx.read_text(&path) {
                 Ok(t) => t,
                 Err(ReadError::NotFound) => continue,
-                Err(e) => return vec![SUDO_NOPASSWD.unreadable(ctx, &path, &e)],
+                Err(e) => {
+                    unread.push(SUDO_NOPASSWD.unreadable(ctx, &path, &e));
+                    continue;
+                }
             };
             files_read += 1;
             let path_str = path.display().to_string();
@@ -396,11 +403,12 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
         if let Some(denied) = walk.denied.first() {
             let key = denied.display().to_string();
             let b = SUDO_NOPASSWD.finding(ctx, None, None, &key);
-            return vec![if ctx.is_root() {
+            unread.push(if ctx.is_root() {
                 b.skipped(&format!("cannot list {key}: permission denied"))
             } else {
                 b.root().skipped(&format!("needs root: cannot list {key}"))
-            }];
+            });
+            continue;
         }
         if walk.truncated {
             return vec![
@@ -427,6 +435,9 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
         }
     }
 
+    if nopasswd.is_empty() && !unread.is_empty() {
+        return unread;
+    }
     if nopasswd.is_empty() {
         let evidence = if files_read == 0 {
             format!("{SUDOERS}: no sudoers files found; no NOPASSWD rules")
@@ -440,7 +451,7 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
                 .pass(),
         ];
     }
-    nopasswd
+    let mut out: Vec<Finding> = nopasswd
         .into_iter()
         .map(|(path, user, line)| {
             SUDO_NOPASSWD
@@ -453,7 +464,9 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
                 ))
                 .fail()
         })
-        .collect()
+        .collect();
+    out.extend(unread);
+    out
 }
 
 fn docker_group(ctx: &Ctx<'_>) -> Vec<Finding> {
