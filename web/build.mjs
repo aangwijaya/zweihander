@@ -6,6 +6,15 @@ import { fileURLToPath } from "node:url";
 const webDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(webDir, "..");
 const distDir = path.join(webDir, "dist");
+const brandDir = path.join(repoRoot, "assets", "brand", "v2");
+const brandFiles = [
+  "zweihander-icon-16.png",
+  "zweihander-icon-32.png",
+  "zweihander-logo.svg",
+  "zweihander-logo-dark.svg",
+  "zweihander-mark.svg",
+  "zweihander-mark-purple.svg",
+];
 const targetDir = process.env.CARGO_TARGET_DIR
   ? path.resolve(repoRoot, process.env.CARGO_TARGET_DIR)
   : path.join(repoRoot, "target");
@@ -73,12 +82,21 @@ run("wasm-bindgen", [
 
 copyFileSync(path.join(webDir, "index.html"), path.join(distDir, "index.html"));
 copyFileSync(path.join(webDir, "style.css"), path.join(distDir, "style.css"));
+for (const file of brandFiles) {
+  copyFileSync(path.join(brandDir, file), path.join(distDir, file));
+}
 
 for (const file of [
   "index.html",
   "style.css",
   "main.js",
   "worker.js",
+  "zweihander-icon-16.png",
+  "zweihander-icon-32.png",
+  "zweihander-logo.svg",
+  "zweihander-logo-dark.svg",
+  "zweihander-mark.svg",
+  "zweihander-mark-purple.svg",
   "zwei_wasm.js",
   "zwei_wasm_bg.wasm",
 ]) {

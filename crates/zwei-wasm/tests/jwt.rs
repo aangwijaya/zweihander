@@ -142,6 +142,48 @@ fn supabase_issuer_is_shown_as_is() {
 }
 
 #[test]
+fn bearer_prefix_is_stripped_case_insensitively() {
+    let token = read("safe.txt");
+    let bare = token.trim();
+    let expected = inspect(bare, NOW).expect("bare token");
+    for input in [
+        format!("Bearer {bare}"),
+        format!("bearer\t{bare}"),
+        format!("BEARER  {bare}"),
+        format!("  Bearer\t{bare}  "),
+    ] {
+        let got = inspect(&input, NOW).unwrap_or_else(|e| panic!("{input:?}: {e}"));
+        assert_eq!(got, expected, "{input:?}");
+    }
+    for bad in ["Bearer", "Bearer ", "  Bearer  ", "Bearerx.y.z"] {
+        let err = inspect(bad, NOW).expect_err(bad);
+        assert!(matches!(err, ApiError::BadInput(_)), "{bad:?}: {err:?}");
+    }
+    // "Bearer" glued to a real token is not a prefix: it must not be stripped.
+    let glued = format!("Bearer{bare}");
+    let err = inspect(&glued, NOW).expect_err("Bearer glued to the token");
+    assert!(matches!(err, ApiError::BadInput(_)), "{err:?}");
+}
+
+#[test]
+fn masked_token_asks_for_a_fresh_copy() {
+    let token = read("safe.txt");
+    let token = token.trim();
+    let parts: Vec<&str> = token.split('.').collect();
+    let masked = format!("{}••••••{}", parts[0], parts[2]);
+    for input in [masked.clone(), format!("Bearer {masked}")] {
+        let err = inspect(&input, NOW).expect_err(&input);
+        match err {
+            ApiError::BadInput(message) => assert_eq!(
+                message, "token looks masked (•); copy it again from the source",
+                "{input:?}"
+            ),
+            other => panic!("{input:?}: expected BadInput, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn malformed_tokens_are_errors_not_panics() {
     for file in [
         "two_parts.txt",
