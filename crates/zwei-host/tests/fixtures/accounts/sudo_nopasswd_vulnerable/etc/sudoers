@@ -1,0 +1,7 @@
+# sudoers with a fake secret: FAKE_SUDOERS_SECRET_COMMENT
+Defaults env_reset
+alice ALL=(ALL:ALL) NOPASSWD: /usr/bin/systemctl restart app FAKE_SUDOERS_SECRET_ARG
+# NOPASSWD: fake comment
+%sudo ALL=(ALL) \
+    NOPASSWD: ALL
+#includedir /etc/sudoers.d
