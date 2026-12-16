@@ -47,6 +47,12 @@ header h1 {
   margin: 0 0 0.25rem;
 }
 
+.brand-logo {
+  display: block;
+  height: 44px;
+  width: auto;
+}
+
 .tagline {
   margin: 0 0 1.5rem;
   color: var(--muted);
@@ -67,6 +73,13 @@ h3 {
 
 .drop-zone.dragging {
   border-color: var(--accent);
+}
+
+.drop-mark {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 0.5rem;
 }
 
 .pickers {

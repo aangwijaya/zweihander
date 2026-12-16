@@ -25,12 +25,18 @@ interface PickedFile {
   file: File;
 }
 
+type ReportSource =
+  | { kind: "folder"; name: string }
+  | { kind: "zip"; name: string }
+  | { kind: "paste" }
+  | { kind: "baas"; value: string };
+
 interface ReportState {
   reportJson: string;
   markdown: string;
   findings: FindingSummary[];
   skipped: Skipped;
-  fromTool: boolean;
+  source: ReportSource;
 }
 
 interface JwtInspection {
@@ -181,6 +187,7 @@ const baasKind = byId<HTMLSelectElement>("baas-kind");
 const baasText = byId<HTMLTextAreaElement>("baas-text");
 const baasCheckButton = byId<HTMLButtonElement>("baas-check");
 const reportSection = byId<HTMLElement>("report");
+const reportTitle = byId<HTMLHeadingElement>("report-title");
 const reportMeta = byId<HTMLParagraphElement>("report-meta");
 const matrixTable = byId<HTMLTableElement>("matrix");
 const topOutsideList = byId<HTMLOListElement>("top-outside");
@@ -221,6 +228,14 @@ function applyText(): void {
     const key = element.getAttribute("data-i18n-aria-label");
     if (key !== null) {
       element.setAttribute("aria-label", t(key));
+    }
+  }
+  for (const element of document.querySelectorAll<HTMLImageElement>(
+    "[data-i18n-alt]",
+  )) {
+    const key = element.getAttribute("data-i18n-alt");
+    if (key !== null) {
+      element.alt = t(key);
     }
   }
   if (lastCliError !== null && !useCliSection.hidden) {
@@ -339,6 +354,31 @@ function warningText(warning: string): string {
       return t("jwt.warning.expired");
     default:
       return warning;
+  }
+}
+
+function isToolSource(source: ReportSource): boolean {
+  return source.kind === "paste" || source.kind === "baas";
+}
+
+function sourceLabel(source: ReportSource): string {
+  switch (source.kind) {
+    case "folder":
+    case "zip":
+      return source.name;
+    case "paste":
+      return t("report.source.pasted");
+    case "baas":
+      switch (source.value) {
+        case "supabase_sql":
+          return t("report.source.supabaseSql");
+        case "firestore_rules":
+          return t("report.source.firestoreRules");
+        case "rtdb_json":
+          return t("report.source.rtdbJson");
+        default:
+          return fallbackLabel(source.value);
+      }
   }
 }
 
@@ -596,7 +636,10 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
   return ignores;
 }
 
-function startFolderScan(picked: PickedFile[]): Promise<void> {
+function startFolderScan(
+  picked: PickedFile[],
+  folderName: string,
+): Promise<void> {
   return runWithSession(async (session) => {
     if (picked.length === 0) {
       statusLine.textContent = t("status.noFiles");
@@ -654,7 +697,7 @@ function startFolderScan(picked: PickedFile[]): Promise<void> {
       report.summary,
       report.markdown,
       addSkipped(report.skipped, selected.skipped),
-      false,
+      { kind: "folder", name: folderName },
     );
   });
 }
@@ -680,7 +723,7 @@ function startZipScan(file: File): Promise<void> {
       report.summary,
       report.markdown,
       report.skipped,
-      false,
+      { kind: "zip", name: file.name },
     );
   });
 }
@@ -773,7 +816,7 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
         path: file.name,
         file,
       }));
-      await startFolderScan(picked);
+      await startFolderScan(picked, files[0].name);
       return;
     }
     statusLine.textContent = t("status.dropPrompt");
@@ -785,6 +828,7 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
     return;
   }
   const picked: PickedFile[] = [];
+  const folderName = entries[0].name;
   try {
     for (const entry of entries) {
       if (entry.isDirectory) {
@@ -813,7 +857,7 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
     statusLine.textContent = t("status.dropPrompt");
     return;
   }
-  await startFolderScan(picked);
+  await startFolderScan(picked, folderName);
 }
 
 function makeElement<K extends keyof HTMLElementTagNameMap>(
@@ -1032,22 +1076,27 @@ function displayReport(
   summaryJson: string,
   markdownText: string,
   skipped: Skipped,
-  fromTool: boolean,
+  source: ReportSource,
 ): void {
   const report = JSON.parse(reportJson) as Report;
   const summary = JSON.parse(summaryJson) as Summary;
+  const fromTool = isToolSource(source);
   current = {
     reportJson,
     markdown: markdownText,
     findings: report.findings,
     skipped,
-    fromTool,
+    source,
   };
   reportSection.hidden = false;
   useCliSection.hidden = true;
   lastCliError = null;
   progressBar.hidden = true;
   progressBar.value = 100;
+  reportTitle.textContent = t("report.titleWithSource", {
+    title: t("report.title"),
+    source: sourceLabel(source),
+  });
   statusLine.textContent = fromTool ? t("tool.done") : t("report.complete");
   renderMeta(summary, skipped);
   renderMatrix(summary);
@@ -1081,7 +1130,7 @@ function ensureWasm(): Promise<unknown> {
   return wasmStarted;
 }
 
-function showToolReport(reportJson: string): void {
+function showToolReport(reportJson: string, source: ReportSource): void {
   const summaryJson = reportSummary(reportJson);
   const markdownText = reportMarkdown(reportJson, currentLang);
   displayReport(
@@ -1089,7 +1138,7 @@ function showToolReport(reportJson: string): void {
     summaryJson,
     markdownText,
     zeroSkipped(),
-    true,
+    source,
   );
 }
 
@@ -1106,7 +1155,7 @@ async function checkPaste(): Promise<void> {
   try {
     await ensureWasm();
     const reportJson = paste("secrets", text, currentLang);
-    showToolReport(reportJson);
+    showToolReport(reportJson, { kind: "paste" });
     toolStatus.textContent = "";
   } catch (error) {
     const err = toApiError(error);
@@ -1127,7 +1176,7 @@ async function checkBaas(): Promise<void> {
   try {
     await ensureWasm();
     const reportJson = paste(baasKind.value, text, currentLang);
-    showToolReport(reportJson);
+    showToolReport(reportJson, { kind: "baas", value: baasKind.value });
     toolStatus.textContent = "";
   } catch (error) {
     const err = toApiError(error);
@@ -1216,7 +1265,18 @@ async function checkJwt(): Promise<void> {
   }
 }
 
+function clearToolReport(): void {
+  if (current === null || !isToolSource(current.source)) {
+    return;
+  }
+  current = null;
+  reportSection.hidden = true;
+  reportTitle.textContent = "";
+  reportMeta.textContent = "";
+}
+
 function selectTab(index: number): void {
+  clearToolReport();
   tabButtons.forEach((button, position) => {
     const active = position === index;
     button.setAttribute("aria-selected", active ? "true" : "false");
@@ -1244,7 +1304,7 @@ async function setLang(next: Lang): Promise<void> {
         summaryJson,
         markdownText,
         open.skipped,
-        open.fromTool,
+        open.source,
       );
     } catch (error) {
       const err = toApiError(error);
@@ -1262,16 +1322,20 @@ folderInput.addEventListener("change", () => {
     return;
   }
   const picked: PickedFile[] = [];
+  let folderName = "";
   for (const file of Array.from(list)) {
     const raw =
       file.webkitRelativePath !== "" ? file.webkitRelativePath : file.name;
+    if (folderName === "") {
+      folderName = raw.split("/")[0] ?? raw;
+    }
     const path = stripRootSegment(raw);
     if (path !== "") {
       picked.push({ path, file });
     }
   }
   folderInput.value = "";
-  void startFolderScan(picked);
+  void startFolderScan(picked, folderName);
 });
 
 zipInput.addEventListener("change", () => {
