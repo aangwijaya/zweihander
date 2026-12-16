@@ -1,0 +1,13 @@
+Package: bash
+Status: install ok installed
+Version: 5.2.21-2ubuntu4
+
+Package: openssh-server
+Status: install ok installed
+Architecture: amd64
+Version: 1:9.6p1-3ubuntu13.5
+Description: secure shell (SSH) server
+
+Package: openssh-client
+Status: install ok installed
+Version: 1:9.6p1-3ubuntu13.5

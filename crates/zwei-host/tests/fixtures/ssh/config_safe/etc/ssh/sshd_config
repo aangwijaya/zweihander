@@ -1,0 +1,9 @@
+# Safe sshd_config fixture: the included file wins and later values are ignored.
+Include sshd_config.d/*.conf
+PermitRootLogin yes
+PasswordAuthentication yes
+PermitEmptyPasswords yes
+PermitUserEnvironment yes
+X11Forwarding yes
+MaxAuthTries 10
+KexAlgorithms curve25519-sha256

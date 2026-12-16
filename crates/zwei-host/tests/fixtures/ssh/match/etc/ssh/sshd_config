@@ -1,0 +1,4 @@
+PermitRootLogin prohibit-password
+Match User alice
+  PermitRootLogin yes
+PasswordAuthentication no

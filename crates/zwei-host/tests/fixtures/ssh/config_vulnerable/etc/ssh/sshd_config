@@ -1,0 +1,9 @@
+# Vulnerable sshd_config fixture. No real secrets.
+PermitRootLogin=yes
+PasswordAuthentication yes
+PermitEmptyPasswords yes
+PermitUserEnvironment yes
+X11Forwarding yes
+MaxAuthTries 10
+KexAlgorithms curve25519-sha256,diffie-hellman-group14-sha256
+PermitRootLogin no
