@@ -7,13 +7,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{copy_fixture, fixture, my_uid};
-use zwei_core::{Area, Category, Exposure, Finding, Lang, Severity, Status};
+use zwei_core::{Area, Category, Confidence, Exposure, Finding, Lang, Severity, Status};
 use zwei_host::Ctx;
 use zwei_host::engine::{self, Rule};
 use zwei_host::parse::accounts::{
     PasswordState, SudoersEntry, group, parse_group, parse_passwd, parse_shadow, parse_sudoers,
     passwd, shadow, sudoers,
 };
+use zwei_host::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
 use zwei_host::rules::{self, accounts::file_permission_issue};
 use zwei_host::runner::CannedRunner;
 
@@ -128,6 +129,40 @@ fn empty_password_fails_on_empty_hash_and_never_shows_hashes() {
     for secret in ["FAKErootHASH", "FAKEbobHASH", "FAKEcarolHASH", "FAKEsalt"] {
         assert!(!json.contains(secret), "{secret} leaked: {json}");
     }
+}
+
+#[test]
+fn empty_password_is_internet_exposed_when_sshd_reachable_with_permit_empty() {
+    let findings = run_fixture("accounts.empty_password", "empty_password_internet");
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    let f = fails[0];
+    assert_eq!(f.exposure, Exposure::Internet);
+    assert_eq!(f.confidence, Confidence::Medium);
+    assert!(
+        f.assumptions
+            .iter()
+            .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+        "{:#?}",
+        f.assumptions
+    );
+}
+
+#[test]
+fn empty_password_stays_local_when_sshd_listens_only_on_loopback() {
+    let findings = run_fixture("accounts.empty_password", "empty_password_loopback");
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    let f = fails[0];
+    assert_eq!(f.exposure, Exposure::Local);
+    assert_eq!(f.confidence, Confidence::High);
+    assert!(f.assumptions.is_empty(), "{:#?}", f.assumptions);
 }
 
 #[test]
