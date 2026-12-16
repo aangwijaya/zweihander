@@ -1551,15 +1551,16 @@ fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
 #[test]
 fn select_tab_clears_a_tool_report() {
     let main = read(&web_root().join("src/main.ts"));
-    let select_tab = function_body(&main, "selectTab");
+    let select_tab = without_comments(function_body(&main, "selectTab"));
     assert!(
-        select_tab.contains("clearToolReport()"),
+        select_tab.contains("clearToolReport();"),
         "selectTab must clear a tool report:\n{select_tab}"
     );
-    let clear = function_body(&main, "clearToolReport");
+    let clear = without_comments(function_body(&main, "clearToolReport"));
     assert!(
-        clear.contains("isToolSource(current.source)"),
-        "clearToolReport must test whether the report came from a tool:\n{clear}"
+        clear
+            .contains("if (current === null || !isToolSource(current.source)) {\n    return;\n  }"),
+        "clearToolReport must return early unless the report came from a tool:\n{clear}"
     );
     assert!(
         clear.contains("current = null"),
@@ -1645,5 +1646,35 @@ fn report_heading_names_the_actual_source() {
     assert!(
         label.contains("return source.name;"),
         "folder and zip reports must show their name"
+    );
+}
+
+/// TypeScript source with `//` and `/* */` comments removed, so a call that is
+/// commented out does not count as present.
+fn without_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.find('\n').map_or("", |i| &after[i..]);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.find("*/").map_or("", |i| &after[i + 2..]);
+        } else {
+            let c = rest.chars().next().expect("non-empty");
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+#[test]
+fn translate_inserts_values_literally() {
+    let i18n = read(&web_root().join("src/i18n.ts"));
+    let translate = without_comments(function_body(&i18n, "translate"));
+    assert!(
+        translate.contains("replaceAll(`{${name}}`, () => value)"),
+        "a string replacement expands `$&`, `$`` and `$'` in folder or zip names; \
+         use a replacer function:\n{translate}"
     );
 }

@@ -162,7 +162,8 @@ export function translate(
   let text = entry[lang];
   if (vars !== undefined) {
     for (const [name, value] of Object.entries(vars)) {
-      text = text.replaceAll(`{${name}}`, value);
+      // A replacer function: a folder or zip name may hold `$&` and friends.
+      text = text.replaceAll(`{${name}}`, () => value);
     }
   }
   return text;
