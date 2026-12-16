@@ -1273,10 +1273,13 @@ function clearToolReport(): void {
   reportSection.hidden = true;
   reportTitle.textContent = "";
   reportMeta.textContent = "";
+  statusLine.textContent = "";
 }
 
 function selectTab(index: number): void {
-  clearToolReport();
+  if (tabButtons[index].getAttribute("aria-selected") !== "true") {
+    clearToolReport();
+  }
   tabButtons.forEach((button, position) => {
     const active = position === index;
     button.setAttribute("aria-selected", active ? "true" : "false");

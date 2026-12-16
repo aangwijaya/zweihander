@@ -159,6 +159,10 @@ fn bearer_prefix_is_stripped_case_insensitively() {
         let err = inspect(bad, NOW).expect_err(bad);
         assert!(matches!(err, ApiError::BadInput(_)), "{bad:?}: {err:?}");
     }
+    // "Bearer" glued to a real token is not a prefix: it must not be stripped.
+    let glued = format!("Bearer{bare}");
+    let err = inspect(&glued, NOW).expect_err("Bearer glued to the token");
+    assert!(matches!(err, ApiError::BadInput(_)), "{err:?}");
 }
 
 #[test]

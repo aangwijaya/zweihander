@@ -19,10 +19,12 @@ use serde_json::Value;
 const CSP: &str = "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
 const REPO_URL: &str = "https://github.com/aangwijaya/zweihander";
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const BRAND_FILES: [&str; 4] = [
+const BRAND_FILES: [&str; 6] = [
     "zweihander-icon-16.png",
     "zweihander-icon-32.png",
+    "zweihander-logo.svg",
     "zweihander-logo-dark.svg",
+    "zweihander-mark.svg",
     "zweihander-mark-purple.svg",
 ];
 /// The only URL `package-lock.json` may hold; it is build tooling, never
@@ -1352,7 +1354,7 @@ fn brand_assets_are_copied_and_linked() {
         }
         if name == "img" {
             let src = attr(&attrs, "src").unwrap_or("");
-            if src.ends_with("zweihander-logo-dark.svg") {
+            if src.ends_with("zweihander-logo.svg") {
                 logo = true;
                 if in_h1 {
                     logo_in_h1 = true;
@@ -1366,7 +1368,7 @@ fn brand_assets_are_copied_and_linked() {
                     "logo alt key `{alt_key}` missing from i18n"
                 );
             }
-            if src.ends_with("zweihander-mark-purple.svg") {
+            if src.ends_with("zweihander-mark.svg") {
                 mark = true;
                 assert_eq!(attr(&attrs, "alt"), Some(""), "mark is decorative");
                 let width = attr(&attrs, "width").and_then(|v| v.parse::<u32>().ok());
@@ -1575,5 +1577,73 @@ fn select_tab_clears_a_tool_report() {
     assert!(
         !is_tool.contains("\"folder\"") && !is_tool.contains("\"zip\""),
         "folder and zip scan reports must stay:\n{is_tool}"
+    );
+}
+
+/// The page follows the system theme, so each brand image is a `<picture>`:
+/// ink-only files for the light page, steel and purple for the dark one.
+#[test]
+fn brand_images_follow_the_color_scheme() {
+    let index = read(&web_root().join("index.html"));
+    for (dark, light) in [
+        ("zweihander-logo-dark.svg", "zweihander-logo.svg"),
+        ("zweihander-mark-purple.svg", "zweihander-mark.svg"),
+    ] {
+        let source = format!("<source media=\"(prefers-color-scheme: dark)\" srcset=\"./{dark}\">");
+        let at = index
+            .find(&source)
+            .unwrap_or_else(|| panic!("index.html must offer {dark} for the dark scheme"));
+        let picture = index[..at]
+            .rfind("<picture>")
+            .unwrap_or_else(|| panic!("{dark} must sit in a <picture>"));
+        let close = at + index[at..].find("</picture>").expect("</picture>");
+        let inner = &index[picture..close];
+        assert!(
+            inner.contains(&format!("src=\"./{light}\"")),
+            "the <picture> for {dark} must fall back to the ink-only {light}"
+        );
+    }
+    let main = read(&web_root().join("src/main.ts"));
+    let select_tab = function_body(&main, "selectTab");
+    assert!(
+        select_tab.contains("getAttribute(\"aria-selected\") !== \"true\""),
+        "clicking the tab that is already open must keep its report:\n{select_tab}"
+    );
+    let clear = function_body(&main, "clearToolReport");
+    assert!(
+        clear.contains("statusLine.textContent = \"\";"),
+        "clearing a tool report must clear its status line too"
+    );
+}
+
+#[test]
+fn report_heading_names_the_actual_source() {
+    let main = read(&web_root().join("src/main.ts"));
+    let display = function_body(&main, "displayReport");
+    assert!(
+        display.contains("source: sourceLabel(source)"),
+        "the Report heading must use the source of this report:\n{display}"
+    );
+    let label = function_body(&main, "sourceLabel");
+    for (kind, key) in [
+        ("\"supabase_sql\"", "report.source.supabaseSql"),
+        ("\"firestore_rules\"", "report.source.firestoreRules"),
+        ("\"rtdb_json\"", "report.source.rtdbJson"),
+    ] {
+        let at = label
+            .find(kind)
+            .unwrap_or_else(|| panic!("sourceLabel must handle {kind}"));
+        let next = label[at..]
+            .find("return ")
+            .map(|i| &label[at + i..])
+            .expect("return after case");
+        assert!(
+            next.starts_with(&format!("return t(\"{key}\")")),
+            "{kind} must map to {key}"
+        );
+    }
+    assert!(
+        label.contains("return source.name;"),
+        "folder and zip reports must show their name"
     );
 }

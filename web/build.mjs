@@ -10,7 +10,9 @@ const brandDir = path.join(repoRoot, "assets", "brand", "v2");
 const brandFiles = [
   "zweihander-icon-16.png",
   "zweihander-icon-32.png",
+  "zweihander-logo.svg",
   "zweihander-logo-dark.svg",
+  "zweihander-mark.svg",
   "zweihander-mark-purple.svg",
 ];
 const targetDir = process.env.CARGO_TARGET_DIR
@@ -91,7 +93,9 @@ for (const file of [
   "worker.js",
   "zweihander-icon-16.png",
   "zweihander-icon-32.png",
+  "zweihander-logo.svg",
   "zweihander-logo-dark.svg",
+  "zweihander-mark.svg",
   "zweihander-mark-purple.svg",
   "zwei_wasm.js",
   "zwei_wasm_bg.wasm",
