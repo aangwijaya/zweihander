@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use common::{copy_fixture, fixture, my_uid, temp_dir};
@@ -16,8 +16,8 @@ use zwei_host::parse::sshd::{
     parse_sshd, parse_sshd_config,
 };
 use zwei_host::rules::ssh::{
-    NO_CLOUD_FIREWALL_ASSUMPTION, empty_passwords_reachable_from_internet,
-    sshd_listens_non_loopback,
+    NO_CLOUD_FIREWALL_ASSUMPTION, SKIPPED_INCLUDE_ASSUMPTION,
+    empty_passwords_reachable_from_internet, sshd_listens_non_loopback,
 };
 use zwei_host::rules::{self, ssh as ssh_rules};
 use zwei_host::runner::{CannedRunner, CmdOutput};
@@ -294,7 +294,7 @@ fn openssh_version_detection_uses_dpkg_then_sshd_then_ssh() {
         Some(OpenSshVersion::new(9, 6))
     );
     let findings = run_fixture_with_runner("ssh.config", "no_dpkg", &runner);
-    assert_eq!(cfg(&findings, "KexAlgorithms").status, Status::Pass);
+    assert_eq!(cfg(&findings, "KexAlgorithms").status, Status::Fail);
     assert!(evidence(cfg(&findings, "KexAlgorithms")).contains("9.6"));
 
     // Then ssh -V.
@@ -304,6 +304,195 @@ fn openssh_version_detection_uses_dpkg_then_sshd_then_ssh() {
     assert_eq!(
         detect_openssh_version(&ctx),
         Some(OpenSshVersion::new(10, 0))
+    );
+}
+
+#[test]
+fn dpkg_status_ignores_removed_openssh_server() {
+    let removed =
+        "Package: openssh-server\nStatus: deinstall ok config-files\nVersion: 1:10.0p1-1\n";
+    assert_eq!(parse_dpkg_openssh_version(removed), None);
+    let not_installed =
+        "Package: openssh-server\nStatus: purge ok not-installed\nVersion: 1:9.6p1-1\n";
+    assert_eq!(parse_dpkg_openssh_version(not_installed), None);
+    let other_installed = "Package: openssh-server\nStatus: deinstall ok config-files\nVersion: 1:10.0p1-1\n\nPackage: bash\nStatus: install ok installed\nVersion: 5.2-1\n";
+    assert_eq!(parse_dpkg_openssh_version(other_installed), None);
+
+    let root = temp_dir("dpkg-removed");
+    fs::create_dir_all(root.join("etc/ssh")).unwrap();
+    fs::write(root.join("etc/ssh/sshd_config"), "KexAlgorithms ^curve\n").unwrap();
+    fs::create_dir_all(root.join("var/lib/dpkg")).unwrap();
+    fs::write(root.join("var/lib/dpkg/status"), removed).unwrap();
+    let runner =
+        CannedRunner::new().with("/usr/bin/ssh", &["-V"], b"OpenSSH_9.6p1 Ubuntu-3ubuntu1\n");
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    assert_eq!(
+        detect_openssh_version(&ctx),
+        Some(OpenSshVersion::new(9, 6)),
+        "a removed openssh-server package must not supply the version"
+    );
+}
+
+#[test]
+fn symlinked_include_is_recorded_with_evidence_and_assumption() {
+    let root = temp_dir("symlink-include");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::create_dir_all(root.join("var/lib/dpkg")).unwrap();
+    fs::write(root.join("etc/ssh/hidden.conf"), "PermitRootLogin yes\n").unwrap();
+    symlink(
+        "../hidden.conf",
+        root.join("etc/ssh/sshd_config.d/10-extra.conf"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("var/lib/dpkg/status"),
+        "Package: openssh-server\nStatus: install ok installed\nVersion: 1:10.0p1-1\n",
+    )
+    .unwrap();
+
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root.clone(), nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("parse symlinked include");
+    assert!(
+        config.get("PermitRootLogin").is_none(),
+        "symlinked include must not be followed: {config:#?}"
+    );
+    assert_eq!(config.skipped_includes.len(), 1, "{config:#?}");
+    assert_eq!(
+        config.skipped_includes[0].path,
+        "/etc/ssh/sshd_config.d/10-extra.conf"
+    );
+    assert!(
+        config.skipped_includes[0].reason.contains("symlink"),
+        "{}",
+        config.skipped_includes[0].reason
+    );
+
+    let findings = engine::run_rule(&rule("ssh.config"), &ctx);
+    assert_eq!(findings.len(), 7, "{findings:#?}");
+    for f in &findings {
+        let ev = evidence(f);
+        assert!(
+            ev.contains("/etc/ssh/sshd_config.d/10-extra.conf: skipped Include: "),
+            "{ev}"
+        );
+        assert!(
+            f.assumptions
+                .iter()
+                .any(|a| a == SKIPPED_INCLUDE_ASSUMPTION),
+            "{f:#?}"
+        );
+    }
+    let root_login = cfg(&findings, "PermitRootLogin");
+    assert_eq!(root_login.status, Status::Pass, "{root_login:#?}");
+    assert!(evidence(root_login).contains("built-in default"));
+    assert!(!evidence(root_login).contains("PermitRootLogin yes"));
+    let local = cfg(&findings, "PermitUserEnvironment");
+    assert_eq!(local.status, Status::Pass);
+    assert_eq!(
+        local.confidence,
+        Confidence::Medium,
+        "assumption lowers confidence"
+    );
+
+    let host_keys = engine::run_rule(&rule("ssh.host_keys"), &ctx);
+    assert_eq!(host_keys.len(), 1, "{host_keys:#?}");
+    let ev = evidence(&host_keys[0]);
+    assert!(ev.contains("/etc/ssh/sshd_config.d/10-extra.conf: skipped Include: "));
+    assert!(
+        host_keys[0]
+            .assumptions
+            .iter()
+            .any(|a| a == SKIPPED_INCLUDE_ASSUMPTION)
+    );
+}
+
+#[test]
+fn unreadable_include_is_recorded_and_main_directives_are_kept() {
+    let root = temp_dir("include-too-large");
+    fs::create_dir_all(root.join("etc/ssh")).unwrap();
+    fs::create_dir_all(root.join("var/lib/dpkg")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include big.conf\nPermitRootLogin yes\n",
+    )
+    .unwrap();
+    let big = root.join("etc/ssh/big.conf");
+    let file = fs::File::create(&big).unwrap();
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    fs::write(
+        root.join("var/lib/dpkg/status"),
+        "Package: openssh-server\nStatus: install ok installed\nVersion: 1:10.0p1-1\n",
+    )
+    .unwrap();
+
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("bad include must not abort the config");
+    assert_eq!(config.value("PermitRootLogin"), Some("yes"));
+    assert_eq!(config.skipped_includes.len(), 1, "{config:#?}");
+    assert_eq!(config.skipped_includes[0].path, "/etc/ssh/big.conf");
+    assert!(
+        config.skipped_includes[0]
+            .reason
+            .contains("larger than the read limit"),
+        "{}",
+        config.skipped_includes[0].reason
+    );
+
+    let findings = engine::run_rule(&rule("ssh.config"), &ctx);
+    assert_eq!(findings.len(), 7, "{findings:#?}");
+    let root_login = cfg(&findings, "PermitRootLogin");
+    assert_eq!(root_login.status, Status::Fail, "{root_login:#?}");
+    let ev = evidence(root_login);
+    assert!(ev.contains("/etc/ssh/big.conf: skipped Include: "), "{ev}");
+    assert!(ev.contains("PermitRootLogin yes"), "{ev}");
+    assert!(!ev.contains("built-in default"), "{ev}");
+    assert!(
+        root_login
+            .assumptions
+            .iter()
+            .any(|a| a == SKIPPED_INCLUDE_ASSUMPTION)
+    );
+    let x11 = cfg(&findings, "X11Forwarding");
+    assert_eq!(x11.status, Status::Pass);
+    let ev = evidence(x11);
+    assert!(ev.contains("/etc/ssh/big.conf: skipped Include: "), "{ev}");
+    assert!(ev.contains("built-in default"), "{ev}");
+    assert_eq!(x11.confidence, Confidence::Medium);
+}
+
+#[test]
+fn host_key_path_is_escaped_in_evidence() {
+    let root = temp_dir("host-key-escape");
+    fs::create_dir_all(root.join("etc/ssh")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "HostKey /etc/ssh/ssh_host_rsa_key\u{202E}\u{1B}\n",
+    )
+    .unwrap();
+    let runner = CannedRunner::new();
+    let findings = run_with_runner("ssh.host_keys", &root, &runner);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let ev = evidence(&findings[0]);
+    assert!(
+        ev.contains("ssh_host_rsa_key\\u{202E}\\u{1B}: RSA host key"),
+        "{ev:?}"
+    );
+    assert!(
+        !ev.contains('\u{202E}') && !ev.contains('\u{1B}'),
+        "raw invisible characters in evidence: {ev:?}"
+    );
+    let json = serde_json::to_string(&findings).unwrap();
+    assert!(
+        !json.contains('\u{202E}') && !json.contains('\u{1B}'),
+        "{json:?}"
     );
 }
 
@@ -339,7 +528,7 @@ fn unknown_or_old_openssh_fails_kex_with_assumption_only_when_unknown() {
 
 #[test]
 fn kex_algorithms_handles_removal_explicit_and_prepend_forms() {
-    let cases: [(&str, Option<&str>, bool); 8] = [
+    let cases: [(&str, Option<&str>, bool); 11] = [
         // Explicit list with PQ passes on >= 9.0.
         (
             "KexAlgorithms sntrup761x25519-sha512@openssh.com\n",
@@ -351,6 +540,24 @@ fn kex_algorithms_handles_removal_explicit_and_prepend_forms() {
             "KexAlgorithms curve25519-sha256\n",
             Some("1:9.6p1-1"),
             false,
+        ),
+        // mlkem exists only from 9.9: an explicit list with only mlkem fails on 9.6.
+        (
+            "KexAlgorithms mlkem768x25519-sha256\n",
+            Some("1:9.6p1-1"),
+            false,
+        ),
+        // The same explicit list passes on 9.9 when mlkem is available.
+        (
+            "KexAlgorithms mlkem768x25519-sha256\n",
+            Some("1:9.9p1-1"),
+            true,
+        ),
+        // On 9.6 mlkem alone is unavailable, but sntrup in the same list is.
+        (
+            "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n",
+            Some("1:9.6p1-1"),
+            true,
         ),
         // Removal of one hybrid still leaves the other on 10.0.
         (

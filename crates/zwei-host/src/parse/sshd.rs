@@ -28,6 +28,16 @@ pub struct SshdDirective {
     pub line: usize,
 }
 
+/// An `Include` candidate that was not read, so Rules can record the gap
+/// instead of silently assuming a built-in default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedInclude {
+    /// Host path of the include candidate.
+    pub path: String,
+    /// Why the file was not read.
+    pub reason: String,
+}
+
 /// Effective directives read from `sshd_config` and its includes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SshdConfig {
@@ -35,6 +45,8 @@ pub struct SshdConfig {
     pub directives: Vec<SshdDirective>,
     /// Host paths of the files read, in order.
     pub files: Vec<String>,
+    /// `Include` candidates that could not be read (symlinks, unreadable files).
+    pub skipped_includes: Vec<SkippedInclude>,
 }
 
 impl SshdConfig {
@@ -215,14 +227,18 @@ fn load_file(
             if depth < MAX_INCLUDE_DEPTH {
                 let mut matches = Vec::new();
                 for pattern in directive.value.split_whitespace() {
-                    matches.extend(expand_include(ctx, pattern));
+                    let expansion = expand_include(ctx, pattern);
+                    matches.extend(expansion.files);
+                    for skipped in expansion.skipped {
+                        record_skipped(config, skipped.path, skipped.reason);
+                    }
                 }
                 matches.sort();
                 matches.dedup();
                 for included in matches {
                     match load_file(ctx, &included, depth + 1, config, seen) {
                         Ok(()) | Err(ReadError::NotFound) => {}
-                        Err(e) => return Err(e),
+                        Err(e) => record_skipped(config, included, e.to_string()),
                     }
                 }
             }
@@ -233,14 +249,28 @@ fn load_file(
     Ok(())
 }
 
+fn record_skipped(config: &mut SshdConfig, path: String, reason: String) {
+    if !config.skipped_includes.iter().any(|s| s.path == path) {
+        config
+            .skipped_includes
+            .push(SkippedInclude { path, reason });
+    }
+}
+
 fn has_glob(s: &str) -> bool {
     s.contains('*') || s.contains('?')
 }
 
-fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> Vec<String> {
+#[derive(Default)]
+struct IncludeExpansion {
+    files: Vec<String>,
+    skipped: Vec<SkippedInclude>,
+}
+
+fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
     let pattern = pattern.trim();
     if pattern.is_empty() {
-        return Vec::new();
+        return IncludeExpansion::default();
     }
     let host = if pattern.starts_with('/') {
         PathBuf::from(pattern)
@@ -253,9 +283,9 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> Vec<String> {
             Component::RootDir | Component::CurDir => {}
             Component::Normal(s) => match s.to_str() {
                 Some(s) => parts.push(s.to_string()),
-                None => return Vec::new(),
+                None => return IncludeExpansion::default(),
             },
-            _ => return Vec::new(),
+            _ => return IncludeExpansion::default(),
         }
     }
     let mut candidates = vec![PathBuf::from("/")];
@@ -278,17 +308,7 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> Vec<String> {
                     if !glob_match(&part, &name) {
                         continue;
                     }
-                    let child = base.join(&name);
-                    let Ok(full_child) = ctx.resolve(&child) else {
-                        continue;
-                    };
-                    let Ok(meta) = fs::symlink_metadata(&full_child) else {
-                        continue;
-                    };
-                    if meta.file_type().is_symlink() {
-                        continue;
-                    }
-                    next.push(child);
+                    next.push(base.join(&name));
                 }
             }
             candidates = next;
@@ -298,15 +318,29 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> Vec<String> {
             }
         }
     }
-    candidates
-        .into_iter()
-        .filter(|p| {
-            ctx.lstat(p)
-                .map(|m| m.file_type().is_file())
-                .unwrap_or(false)
-        })
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    let mut expansion = IncludeExpansion::default();
+    for candidate in candidates {
+        let host = candidate.to_string_lossy().into_owned();
+        match ctx.lstat(&candidate) {
+            Ok(meta) if meta.file_type().is_file() => expansion.files.push(host),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                expansion.skipped.push(SkippedInclude {
+                    path: host,
+                    reason: "path is a symlink".to_string(),
+                });
+            }
+            Ok(_) => expansion.skipped.push(SkippedInclude {
+                path: host,
+                reason: "path is not a regular file".to_string(),
+            }),
+            Err(ReadError::NotFound) => {}
+            Err(e) => expansion.skipped.push(SkippedInclude {
+                path: host,
+                reason: e.to_string(),
+            }),
+        }
+    }
+    expansion
 }
 
 /// Match `*` and `?` against a file name; a leading dot is only matched when

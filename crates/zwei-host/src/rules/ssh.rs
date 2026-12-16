@@ -17,6 +17,9 @@ use crate::parse::sshd::{
 pub const NO_CLOUD_FIREWALL_ASSUMPTION: &str = "no cloud firewall";
 /// Assumption attached to `KexAlgorithms` when the OpenSSH version is unknown.
 pub const UNKNOWN_VERSION_ASSUMPTION: &str = "OpenSSH version is unknown";
+/// Assumption attached when an `Include` file could not be read, so a
+/// built-in default may not be the effective value.
+pub const SKIPPED_INCLUDE_ASSUMPTION: &str = "sshd_config Include could not be read completely";
 
 const DEFAULT_HOST_KEYS: [&str; 3] = [
     "/etc/ssh/ssh_host_rsa_key",
@@ -313,10 +316,25 @@ fn config_finding(
     for line in extra_evidence {
         b = b.evidence(&line);
     }
+    b = add_skipped_includes(b, config);
     if let Some(assumption) = assumption {
         b = b.assume(assumption);
     }
     if pass { b.pass() } else { b.fail() }
+}
+
+fn add_skipped_includes(mut b: FindingBuilder, config: &SshdConfig) -> FindingBuilder {
+    for skipped in &config.skipped_includes {
+        b = b.evidence(&format!(
+            "{}: skipped Include: {}",
+            escape_invisible(&skipped.path),
+            escape_invisible(&skipped.reason)
+        ));
+    }
+    if !config.skipped_includes.is_empty() {
+        b = b.assume(SKIPPED_INCLUDE_ASSUMPTION);
+    }
+    b
 }
 
 fn evaluate(
@@ -399,7 +417,8 @@ fn kex_has_pq(value: &str, version: OpenSshVersion) -> bool {
         }
         return mlkem || sntrup;
     }
-    split_kex_list(v).any(|item| names_mlkem(item) || names_sntrup(item))
+    split_kex_list(v)
+        .any(|item| (version.at_least(9, 9) && names_mlkem(item)) || names_sntrup(item))
 }
 
 fn split_kex_list(value: &str) -> impl Iterator<Item = &str> {
@@ -558,17 +577,19 @@ fn host_keys(ctx: &Ctx<'_>) -> Vec<Finding> {
         if let Some(source) = source {
             b = b.evidence(&source);
         }
-        let mut ev = format!("{path}: {label} host key");
+        let mut ev = format!("{}: {label} host key", escape_invisible(&path));
         if let Some(t) = &pub_type {
             ev.push_str(&format!(" ({})", escape_invisible(t)));
         }
         ev.push_str("; classical public-key algorithm recorded for the post-quantum inventory");
         b = b.evidence(&ev);
+        b = add_skipped_includes(b, &config);
         out.push(b.info());
     }
     if out.is_empty() {
         let mut b = HOST_KEYS.finding(ctx, None, None, DEFAULT_SSHD_CONFIG);
         b = b.evidence("no RSA or ECDSA host keys found");
+        b = add_skipped_includes(b, &config);
         out.push(b.info());
     }
     out
