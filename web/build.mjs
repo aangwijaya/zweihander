@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,8 +20,6 @@ const brandDir = path.join(repoRoot, "assets", "brand", "v2");
 const brandFiles = [
   "zweihander-icon-16.png",
   "zweihander-icon-32.png",
-  "zweihander-logo.svg",
-  "zweihander-logo-dark.svg",
   "zweihander-mark.svg",
   "zweihander-mark-purple.svg",
 ];
@@ -86,22 +94,98 @@ for (const file of brandFiles) {
   copyFileSync(path.join(brandDir, file), path.join(distDir, file));
 }
 
-for (const file of [
+const requiredFiles = [
   "index.html",
   "style.css",
   "main.js",
   "worker.js",
-  "zweihander-icon-16.png",
-  "zweihander-icon-32.png",
-  "zweihander-logo.svg",
-  "zweihander-logo-dark.svg",
-  "zweihander-mark.svg",
-  "zweihander-mark-purple.svg",
+  "i18n.js",
+  "protocol.js",
   "zwei_wasm.js",
   "zwei_wasm_bg.wasm",
-]) {
+  ...brandFiles,
+];
+for (const file of requiredFiles) {
   if (!existsSync(path.join(distDir, file))) {
     console.error(`build is missing dist/${file}`);
     process.exit(1);
   }
 }
+
+const textExtensions = new Set([".js", ".css", ".html", ".svg"]);
+
+function contentHash(bytes) {
+  return createHash("sha256").update(bytes).digest("hex").slice(0, 10);
+}
+
+function isTextFile(name) {
+  return textExtensions.has(path.extname(name).toLowerCase());
+}
+
+function rewriteReferences(text, names) {
+  return text.replace(
+    /(['"])(\.\/)?([^'"\r\n]+)\1/g,
+    (match, quote, prefix, name) => {
+      const replacement = names.get(name);
+      if (replacement === undefined) {
+        return match;
+      }
+      return `${quote}${prefix ?? ""}${replacement}${quote}`;
+    },
+  );
+}
+
+function hashFile(original, names) {
+  const filePath = path.join(distDir, original);
+  let bytes = readFileSync(filePath);
+  if (isTextFile(original)) {
+    const text = rewriteReferences(bytes.toString("utf8"), names);
+    bytes = Buffer.from(text, "utf8");
+    writeFileSync(filePath, bytes);
+  }
+  const hash = contentHash(bytes);
+  const ext = path.extname(original);
+  const base = ext === "" ? original : original.slice(0, -ext.length);
+  const hashed = `${base}.${hash}${ext}`;
+  renameSync(filePath, path.join(distDir, hashed));
+  names.set(original, hashed);
+}
+
+function rewriteOnly(original, names) {
+  if (!isTextFile(original)) {
+    return;
+  }
+  const filePath = path.join(distDir, original);
+  const text = readFileSync(filePath, "utf8");
+  writeFileSync(filePath, rewriteReferences(text, names));
+}
+
+const originalFiles = new Set(readdirSync(distDir));
+const names = new Map();
+const processed = new Set();
+
+const hashGroups = [
+  ["zwei_wasm_bg.wasm"],
+  ["zwei_wasm.js"],
+  ["i18n.js", "protocol.js"],
+  ["worker.js"],
+  ["main.js"],
+  ["style.css", ...brandFiles],
+];
+
+for (const group of hashGroups) {
+  for (const file of group) {
+    hashFile(file, names);
+    processed.add(file);
+  }
+}
+
+for (const file of originalFiles) {
+  if (file === "index.html" || processed.has(file)) {
+    continue;
+  }
+  hashFile(file, names);
+  processed.add(file);
+}
+
+rewriteOnly("index.html", names);

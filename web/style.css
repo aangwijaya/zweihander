@@ -47,12 +47,6 @@ header h1 {
   margin: 0 0 0.25rem;
 }
 
-.brand-logo {
-  display: block;
-  height: 44px;
-  width: auto;
-}
-
 .tagline {
   margin: 0 0 1.5rem;
   color: var(--muted);
@@ -71,8 +65,17 @@ h3 {
   background: var(--panel);
 }
 
-.drop-zone.dragging {
+.drop-zone.dragging,
+.drop-zone.busy {
   border-color: var(--accent);
+}
+
+.drop-zone.done {
+  border-color: var(--low);
+}
+
+.drop-zone.error {
+  border-color: var(--high);
 }
 
 .drop-mark {
@@ -80,6 +83,50 @@ h3 {
   width: 48px;
   height: 48px;
   margin: 0 auto 0.5rem;
+}
+
+.drop-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 1.4em;
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+}
+
+.drop-zone.done .drop-state {
+  color: var(--low);
+}
+
+.drop-zone.error .drop-state {
+  color: var(--high);
+}
+
+.spinner {
+  display: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.drop-zone.busy .spinner {
+  display: inline-block;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 
 .pickers {

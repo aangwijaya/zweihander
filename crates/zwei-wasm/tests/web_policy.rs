@@ -19,14 +19,13 @@ use serde_json::Value;
 const CSP: &str = "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
 const REPO_URL: &str = "https://github.com/aangwijaya/zweihander";
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const BRAND_FILES: [&str; 6] = [
+const BRAND_FILES: [&str; 4] = [
     "zweihander-icon-16.png",
     "zweihander-icon-32.png",
-    "zweihander-logo.svg",
-    "zweihander-logo-dark.svg",
     "zweihander-mark.svg",
     "zweihander-mark-purple.svg",
 ];
+const LOGO_FILES: [&str; 2] = ["zweihander-logo.svg", "zweihander-logo-dark.svg"];
 /// The only URL `package-lock.json` may hold; it is build tooling, never
 /// served, so it is checked here instead of by the page URL policy.
 const NPM_TYPESCRIPT: &str = "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz";
@@ -85,6 +84,146 @@ fn built_files(dir: &Path) -> Vec<PathBuf> {
     });
     files.sort();
     files
+}
+
+fn all_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_files(dir, &mut files);
+    files.sort();
+    files
+}
+
+/// Returns the original file name of `<name>.<10 hex>.<ext>`.
+fn original_name_from_hashed(name: &str) -> Option<String> {
+    let (stem_and_hash, ext) = name.rsplit_once('.')?;
+    let (stem, hash) = stem_and_hash.rsplit_once('.')?;
+    if stem.is_empty()
+        || ext.is_empty()
+        || hash.len() != 10
+        || !hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    {
+        return None;
+    }
+    Some(format!("{stem}.{ext}"))
+}
+
+fn file_original_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_else(|| panic!("non-UTF-8 file name {}", path.display()));
+    original_name_from_hashed(name).unwrap_or_else(|| name.to_string())
+}
+
+fn find_hashed_file(dist: &Path, original: &str) -> PathBuf {
+    let mut matches: Vec<PathBuf> = all_files(dist)
+        .into_iter()
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            original_name_from_hashed(name).as_deref() == Some(original)
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "dist must contain exactly one hashed file for {original}, found {matches:?}"
+    );
+    matches.remove(0)
+}
+
+fn sha256_hex_prefix(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (bytes.len() as u64) * 8;
+    let mut message = bytes.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for block in 0..message.len() / 64 {
+        let chunk = &message[block * 64..(block + 1) * 64];
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let word = &chunk[i * 4..i * 4 + 4];
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::new();
+    for byte in &h {
+        for b in byte.to_be_bytes() {
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+    }
+    out.truncate(10);
+    out
+}
+
+fn resolve_dist() -> Option<(String, PathBuf)> {
+    let raw = env::var("ZWEI_WEB_DIST").ok()?;
+    let raw_path = PathBuf::from(&raw);
+    let dist = if raw_path.is_absolute() || raw_path.exists() {
+        raw_path
+    } else {
+        workspace_root().join(raw_path)
+    };
+    assert!(
+        dist.is_dir(),
+        "ZWEI_WEB_DIST={raw} is not a directory ({})",
+        dist.display()
+    );
+    Some((raw, dist))
 }
 
 type AttrRange = (String, String, Option<(usize, usize)>);
@@ -379,8 +518,11 @@ fn check_forbidden_apis(path: &Path, text: &str, allow_wasm_glue: bool) {
     if fetch_count == 0 {
         return;
     }
-    let is_glue =
-        allow_wasm_glue && path.file_name().and_then(|n| n.to_str()) == Some("zwei_wasm.js");
+    let is_glue = allow_wasm_glue
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("zwei_wasm.") && n.ends_with(".js"));
     assert!(
         is_glue,
         "{}: fetch( is only allowed for the relative wasm path",
@@ -393,9 +535,11 @@ fn check_forbidden_apis(path: &Path, text: &str, allow_wasm_glue: bool) {
         "{}: fetch( may only be the relative wasm loader",
         path.display()
     );
+    let relative_wasm = (text.contains("new URL('zwei_wasm_bg.")
+        && text.contains(".wasm', import.meta.url)"))
+        || (text.contains("new URL(\"zwei_wasm_bg.") && text.contains(".wasm\", import.meta.url)"));
     assert!(
-        text.contains("new URL('zwei_wasm_bg.wasm', import.meta.url)")
-            || text.contains("new URL(\"zwei_wasm_bg.wasm\", import.meta.url)"),
+        relative_wasm,
         "{}: wasm fetch must load the relative wasm file",
         path.display()
     );
@@ -666,43 +810,43 @@ fn web_sources_follow_the_network_policy() {
 
 #[test]
 fn built_dist_follows_the_same_policy_when_asked() {
-    let Ok(raw) = env::var("ZWEI_WEB_DIST") else {
+    let Some((_raw, dist)) = resolve_dist() else {
         return;
     };
-    let raw_path = PathBuf::from(&raw);
-    let dist = if raw_path.is_absolute() || raw_path.exists() {
-        raw_path
-    } else {
-        workspace_root().join(raw_path)
-    };
     assert!(
-        dist.is_dir(),
-        "ZWEI_WEB_DIST={raw} is not a directory ({})",
-        dist.display()
+        dist.join("index.html").is_file(),
+        "missing built file {}",
+        dist.join("index.html").display()
     );
     for rel in [
-        "index.html",
         "main.js",
         "worker.js",
+        "i18n.js",
+        "protocol.js",
         "zwei_wasm.js",
         "zwei_wasm_bg.wasm",
+        "style.css",
     ] {
-        let path = dist.join(rel);
-        assert!(path.is_file(), "missing built file {}", path.display());
+        find_hashed_file(&dist, rel);
     }
     for file in BRAND_FILES {
-        let built = dist.join(file);
+        let built = find_hashed_file(&dist, file);
         let source = workspace_root().join("assets/brand/v2").join(file);
-        assert!(
-            built.is_file(),
-            "missing built brand file {}",
-            built.display()
-        );
         assert_eq!(
             fs::read(&built).unwrap_or_else(|e| panic!("read {}: {e}", built.display())),
             fs::read(&source).unwrap_or_else(|e| panic!("read {}: {e}", source.display())),
             "{file} in dist must be byte-identical to assets/brand/v2/{file}"
         );
+    }
+    for file in LOGO_FILES {
+        for path in all_files(&dist) {
+            assert_ne!(
+                file_original_name(&path),
+                file,
+                "logo {file} must not be copied into dist ({})",
+                path.display()
+            );
+        }
     }
     assert!(
         built_files(&dist)
@@ -719,6 +863,218 @@ fn built_dist_follows_the_same_policy_when_asked() {
             check_csp(&path, &text);
         }
     }
+}
+
+fn relative_ref(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with('#')
+        || value.starts_with('/')
+        || value.starts_with("data:")
+        || value.starts_with("mailto:")
+        || value.contains("://")
+    {
+        return None;
+    }
+    let without_query = value.split(['?', '#']).next().unwrap_or(value);
+    let cleaned = without_query
+        .strip_prefix("./")
+        .unwrap_or(without_query)
+        .to_string();
+    Some(cleaned)
+}
+
+fn html_relative_refs(html: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    for (start, end) in tag_ranges(html) {
+        let tag = &html[start..end];
+        for (name, value) in parse_attrs(tag) {
+            if name == "href" || name == "src" {
+                if let Some(reference) = relative_ref(&value) {
+                    refs.push(reference);
+                }
+            } else if name == "srcset" {
+                for candidate in value.split(',') {
+                    let url = candidate.split_whitespace().next().unwrap_or("");
+                    if let Some(reference) = relative_ref(url) {
+                        refs.push(reference);
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+fn quoted_values(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' && bytes[i] != b'\'' {
+            i += 1;
+            continue;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let start = i;
+        let mut escaped = false;
+        let mut end = None;
+        while i < bytes.len() {
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'\\' {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == quote {
+                end = Some(i);
+                break;
+            }
+            i += 1;
+        }
+        let Some(end) = end else {
+            break;
+        };
+        out.push(text[start..end].to_string());
+        i = end + 1;
+    }
+    out
+}
+
+fn looks_like_relative_file(value: &str) -> Option<String> {
+    let cleaned = value.strip_prefix("./").unwrap_or(value);
+    if cleaned == "zwei_wasm_bg.js" || value == "./zwei_wasm_bg.js" {
+        return None;
+    }
+    if value.contains("://")
+        || value.starts_with('/')
+        || value.starts_with('#')
+        || value.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    let extensions = [".js", ".css", ".wasm", ".png", ".svg", ".html"];
+    if extensions.iter().any(|ext| cleaned.ends_with(ext)) {
+        Some(cleaned.to_string())
+    } else {
+        None
+    }
+}
+
+fn css_relative_refs(css: &str) -> Vec<String> {
+    let mut refs: Vec<String> = quoted_values(css)
+        .iter()
+        .filter_map(|value| looks_like_relative_file(value))
+        .collect();
+    let lower = css.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(found) = lower[search..].find("url(") {
+        let start = search + found + "url(".len();
+        let Some(close) = css[start..].find(')') else {
+            break;
+        };
+        let end = start + close;
+        let inner = css[start..end]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'');
+        if let Some(reference) = relative_ref(inner) {
+            refs.push(reference);
+        }
+        search = end + 1;
+    }
+    refs
+}
+
+#[test]
+fn built_dist_hash_names_and_resolve_relative_references() {
+    let Some((_raw, dist)) = resolve_dist() else {
+        return;
+    };
+    let files = all_files(&dist);
+    assert!(
+        dist.join("index.html").is_file(),
+        "index.html must keep its name"
+    );
+    for path in &files {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_else(|| panic!("non-UTF-8 file name {}", path.display()));
+        if name == "index.html" {
+            continue;
+        }
+        assert!(
+            original_name_from_hashed(name).is_some(),
+            "unhashed file in dist: {name}"
+        );
+        let (stem_and_hash, _) = name.rsplit_once('.').expect("hashed name has extension");
+        let (_, hash) = stem_and_hash
+            .rsplit_once('.')
+            .expect("hashed name has hash");
+        let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert_eq!(
+            hash,
+            sha256_hex_prefix(&bytes),
+            "{name} must carry the first 10 hex chars of its SHA-256"
+        );
+        for fixed in [
+            "main.js",
+            "worker.js",
+            "i18n.js",
+            "protocol.js",
+            "zwei_wasm.js",
+            "zwei_wasm_bg.wasm",
+            "style.css",
+        ] {
+            assert_ne!(name, fixed, "dist must not keep the unhashed name {fixed}");
+        }
+    }
+
+    let index = read(&dist.join("index.html"));
+    for reference in html_relative_refs(&index) {
+        let resolved = dist.join(&reference);
+        assert!(
+            resolved.is_file(),
+            "index.html references missing relative file {reference}"
+        );
+    }
+
+    for path in &files {
+        let extension = path.extension().and_then(|e| e.to_str());
+        let text = match extension {
+            Some("js") => read(path),
+            Some("css") => read(path),
+            _ => continue,
+        };
+        let refs = if extension == Some("css") {
+            css_relative_refs(&text)
+        } else {
+            quoted_values(&text)
+                .iter()
+                .filter_map(|value| looks_like_relative_file(value))
+                .collect()
+        };
+        for reference in refs {
+            let resolved = dist.join(&reference);
+            assert!(
+                resolved.is_file(),
+                "{} references missing relative file {reference}",
+                path.display()
+            );
+        }
+    }
+
+    let glue = find_hashed_file(&dist, "zwei_wasm.js");
+    let glue_text = read(&glue);
+    assert!(
+        glue_text.contains("\"./zwei_wasm_bg.js\"") || glue_text.contains("'./zwei_wasm_bg.js'"),
+        "the wasm import namespace './zwei_wasm_bg.js' must stay in the glue"
+    );
 }
 
 #[test]
@@ -1322,27 +1678,13 @@ fn page_limits_match_the_readme() {
 fn brand_assets_are_copied_and_linked() {
     let root = web_root();
     let index = read(&root.join("index.html"));
-    let i18n = read(&root.join("src/i18n.ts"));
-    let entries = parse_text_entries(&i18n);
-    let keys: BTreeSet<String> = entries.iter().map(|(k, _, _)| k.clone()).collect();
 
     let mut favicons = Vec::new();
-    let mut logo = false;
-    let mut logo_in_h1 = false;
     let mut mark = false;
-    let mut in_h1 = false;
     for (start, end) in tag_ranges(&index) {
         let tag = &index[start..end];
-        let trimmed = tag.trim_start_matches('<').trim_start();
-        if trimmed.starts_with("/h1") {
-            in_h1 = false;
-            continue;
-        }
         let name = tag_name(tag);
         let attrs = parse_attrs(tag);
-        if name == "h1" {
-            in_h1 = true;
-        }
         if name == "link"
             && attr(&attrs, "rel").is_some_and(|rel| {
                 rel.split_ascii_whitespace()
@@ -1354,20 +1696,6 @@ fn brand_assets_are_copied_and_linked() {
         }
         if name == "img" {
             let src = attr(&attrs, "src").unwrap_or("");
-            if src.ends_with("zweihander-logo.svg") {
-                logo = true;
-                if in_h1 {
-                    logo_in_h1 = true;
-                }
-                let alt = attr(&attrs, "alt").unwrap_or("");
-                assert!(!alt.trim().is_empty(), "logo img needs alt text");
-                let alt_key = attr(&attrs, "data-i18n-alt")
-                    .expect("logo img must take its alt text from i18n");
-                assert!(
-                    keys.contains(alt_key),
-                    "logo alt key `{alt_key}` missing from i18n"
-                );
-            }
             if src.ends_with("zweihander-mark.svg") {
                 mark = true;
                 assert_eq!(attr(&attrs, "alt"), Some(""), "mark is decorative");
@@ -1376,9 +1704,13 @@ fn brand_assets_are_copied_and_linked() {
             }
         }
     }
-    assert!(logo, "index.html must use zweihander-logo-dark.svg");
-    assert!(logo_in_h1, "the logo must be inside the <h1>");
-    assert!(mark, "drop area must use zweihander-mark-purple.svg");
+    for file in LOGO_FILES {
+        assert!(
+            !index.contains(file),
+            "index.html must not reference the header logo {file}"
+        );
+    }
+    assert!(mark, "drop area must use zweihander-mark.svg");
     assert!(
         favicons
             .iter()
@@ -1403,6 +1735,204 @@ fn brand_assets_are_copied_and_linked() {
             "build.mjs must copy `{file}` into dist"
         );
     }
+    for file in LOGO_FILES {
+        assert!(
+            !build.contains(file),
+            "build.mjs must not copy the header logo `{file}`"
+        );
+    }
+}
+
+#[test]
+fn header_is_text_without_logo_and_drop_zone_keeps_the_mark() {
+    let root = web_root();
+    let index = read(&root.join("index.html"));
+    let mut in_header = false;
+    let mut saw_title = false;
+    for (start, end) in tag_ranges(&index) {
+        let tag = &index[start..end];
+        let trimmed = tag.trim_start_matches('<').trim_start();
+        let closing = trimmed.starts_with('/');
+        let name = tag_name(tag);
+        if name == "header" && !closing {
+            in_header = true;
+            continue;
+        }
+        if closing
+            && trimmed[1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+                == "header"
+        {
+            in_header = false;
+            continue;
+        }
+        if in_header {
+            assert!(
+                name != "img" && name != "picture",
+                "the header must not contain <{name}>: {tag}"
+            );
+            if name == "h1" {
+                let attrs = parse_attrs(tag);
+                assert_eq!(
+                    attr(&attrs, "data-i18n"),
+                    Some("app.title"),
+                    "the header <h1> must take its text from app.title"
+                );
+                let close = index[end..]
+                    .to_ascii_lowercase()
+                    .find("</h1>")
+                    .map(|i| end + i)
+                    .expect("</h1> closes");
+                let text = index[end..close].trim();
+                assert_eq!(text, "Zweihander", "the header title must be plain text");
+                saw_title = true;
+            }
+        }
+    }
+    assert!(
+        saw_title,
+        "index.html must have the text <h1>Zweihander</h1>"
+    );
+
+    let drop_start = index
+        .find("id=\"drop-zone\"")
+        .expect("index.html must have the drop zone");
+    let drop_tag_start = index[..drop_start]
+        .rfind('<')
+        .expect("drop-zone opening tag");
+    let drop_tag_end = index[drop_start..]
+        .find('>')
+        .map(|i| drop_start + i + 1)
+        .expect("drop-zone opening tag closes");
+    let drop_end = index[drop_tag_end..]
+        .find("</div>")
+        .map(|i| drop_tag_end + i)
+        .expect("drop-zone closes");
+    let drop = &index[drop_tag_start..drop_end];
+    assert!(
+        drop.contains("<picture>")
+            && drop.contains("srcset=\"./zweihander-mark-purple.svg\"")
+            && drop.contains("src=\"./zweihander-mark.svg\""),
+        "the drop area must keep the theme-aware mark <picture>:\n{drop}"
+    );
+}
+
+#[test]
+fn drop_zone_has_busy_done_and_error_states() {
+    let root = web_root();
+    let index = read(&root.join("index.html"));
+    let main = read(&root.join("src/main.ts"));
+    let code = without_comments(&main);
+    let style = read(&root.join("style.css"));
+    let i18n = read(&root.join("src/i18n.ts"));
+    let entries = parse_text_entries(&i18n);
+
+    let drop_start = index
+        .find("id=\"drop-zone\"")
+        .expect("index.html must have the drop zone");
+    let drop_tag_end = index[drop_start..]
+        .find('>')
+        .map(|i| drop_start + i + 1)
+        .expect("drop-zone opening tag closes");
+    let drop_end = index[drop_tag_end..]
+        .find("</div>")
+        .map(|i| drop_tag_end + i)
+        .expect("drop-zone closes");
+    let drop = &index[drop_tag_end..drop_end];
+    assert!(
+        drop.contains("class=\"spinner\""),
+        "the drop area needs a CSS-only spinner element"
+    );
+    assert!(
+        drop.contains("id=\"drop-state-text\""),
+        "the drop area needs a text slot for the selection state"
+    );
+    for name in ["busy", "done", "error"] {
+        assert!(
+            style.contains(&format!(".drop-zone.{name}")),
+            "style.css must style .drop-zone.{name}"
+        );
+        assert!(
+            code.contains(&format!("dropZone.classList.toggle(\"{name}\"")),
+            "main.ts must set the drop-zone {name} class"
+        );
+    }
+
+    assert!(
+        style.contains(".spinner"),
+        "style.css must style the spinner"
+    );
+    assert!(
+        style.contains("@keyframes"),
+        "the spinner needs a CSS animation"
+    );
+    assert!(
+        style.contains("@media (prefers-reduced-motion: reduce)"),
+        "the spinner must honour reduced motion"
+    );
+    let reduce_at = style
+        .find("@media (prefers-reduced-motion: reduce)")
+        .expect("reduced motion media query");
+    let reduce_block = &style[reduce_at..];
+    assert!(
+        reduce_block.contains(".spinner") && reduce_block.contains("animation: none"),
+        "prefers-reduced-motion: reduce must stop the spinner animation"
+    );
+    let spinner_at = style.find(".spinner").expect("spinner rule");
+    let spinner_block_end = style[spinner_at..]
+        .find('}')
+        .map(|i| spinner_at + i)
+        .expect("spinner rule closes");
+    let spinner_block = &style[spinner_at..spinner_block_end];
+    assert!(
+        !spinner_block.contains("url(") && !spinner_block.contains("background-image"),
+        "the spinner must be CSS-only, without an image:\n{spinner_block}"
+    );
+    assert!(
+        spinner_block.contains("border-radius: 50%") && spinner_block.contains("animation:"),
+        "the spinner must be a rotating CSS ring:\n{spinner_block}"
+    );
+
+    let entry = |key: &str| {
+        entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .unwrap_or_else(|| panic!("missing i18n key {key}"))
+    };
+    for key in ["scan.selected", "scan.done", "scan.error"] {
+        let (_, en, id) = entry(key);
+        assert!(!en.trim().is_empty(), "{key}: empty en");
+        assert!(!id.trim().is_empty(), "{key}: empty id");
+        assert!(
+            code.contains(&format!("t(\"{key}\"")),
+            "main.ts must render `{key}` via t()"
+        );
+    }
+    let (_, en_selected, _) = entry("scan.selected");
+    assert!(
+        en_selected.contains("{name}") && en_selected.contains("{detail}"),
+        "scan.selected must name the selection"
+    );
+    let (_, en_done, _) = entry("scan.done");
+    assert!(
+        en_done.contains("{name}") && en_done.contains("scanned") && en_done.contains('✓'),
+        "scan.done must show the scanned selection with a check mark"
+    );
+    assert!(
+        code.contains("formatNumber(picked.length)"),
+        "the folder busy state must name the file count"
+    );
+    assert!(
+        code.contains("formatBytes(file.size)"),
+        "the zip busy state must name the archive size"
+    );
+    assert!(
+        code.contains("folderInput.disabled = value;")
+            && code.contains("zipInput.disabled = value;"),
+        "the pickers must be disabled while busy and usable again afterwards"
+    );
 }
 
 #[test]
@@ -1581,27 +2111,29 @@ fn select_tab_clears_a_tool_report() {
     );
 }
 
-/// The page follows the system theme, so each brand image is a `<picture>`:
-/// ink-only files for the light page, steel and purple for the dark one.
+/// The page follows the system theme, so the drop-area mark is a `<picture>`:
+/// the ink-only file for the light page, steel and purple for the dark one.
 #[test]
 fn brand_images_follow_the_color_scheme() {
     let index = read(&web_root().join("index.html"));
-    for (dark, light) in [
-        ("zweihander-logo-dark.svg", "zweihander-logo.svg"),
-        ("zweihander-mark-purple.svg", "zweihander-mark.svg"),
-    ] {
-        let source = format!("<source media=\"(prefers-color-scheme: dark)\" srcset=\"./{dark}\">");
-        let at = index
-            .find(&source)
-            .unwrap_or_else(|| panic!("index.html must offer {dark} for the dark scheme"));
-        let picture = index[..at]
-            .rfind("<picture>")
-            .unwrap_or_else(|| panic!("{dark} must sit in a <picture>"));
-        let close = at + index[at..].find("</picture>").expect("</picture>");
-        let inner = &index[picture..close];
+    let (dark, light) = ("zweihander-mark-purple.svg", "zweihander-mark.svg");
+    let source = format!("<source media=\"(prefers-color-scheme: dark)\" srcset=\"./{dark}\">");
+    let at = index
+        .find(&source)
+        .unwrap_or_else(|| panic!("index.html must offer {dark} for the dark scheme"));
+    let picture = index[..at]
+        .rfind("<picture>")
+        .unwrap_or_else(|| panic!("{dark} must sit in a <picture>"));
+    let close = at + index[at..].find("</picture>").expect("</picture>");
+    let inner = &index[picture..close];
+    assert!(
+        inner.contains(&format!("src=\"./{light}\"")),
+        "the <picture> for {dark} must fall back to the ink-only {light}"
+    );
+    for file in LOGO_FILES {
         assert!(
-            inner.contains(&format!("src=\"./{light}\"")),
-            "the <picture> for {dark} must fall back to the ink-only {light}"
+            !index.contains(file),
+            "the header must not use the logo image {file}"
         );
     }
     let main = read(&web_root().join("src/main.ts"));
