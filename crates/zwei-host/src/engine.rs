@@ -95,24 +95,16 @@ pub struct Rule {
     pub run: fn(&Ctx<'_>) -> Vec<Finding>,
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
-    }
-}
-
-/// Run one Rule. A panic becomes one `error` Finding with the panic message.
+/// Run one Rule. A panic becomes one `error` Finding. The panic message stays
+/// on stderr (the default hook) and out of the Report: it may quote the data
+/// the Rule was parsing, such as a shadow line.
 pub fn run_rule(rule: &Rule, ctx: &Ctx<'_>) -> Vec<Finding> {
     match panic::catch_unwind(AssertUnwindSafe(|| (rule.run)(ctx))) {
         Ok(findings) => findings,
-        Err(payload) => vec![
+        Err(_) => vec![
             rule.def
                 .finding(ctx, None, None, rule.def.id)
-                .error(&format!("rule panicked: {}", panic_message(&*payload))),
+                .error("rule panicked; the message is on stderr"),
         ],
     }
 }

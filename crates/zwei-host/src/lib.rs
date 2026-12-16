@@ -12,6 +12,7 @@ pub mod cli;
 mod ctx;
 pub mod engine;
 mod hostinfo;
+pub mod parse;
 pub mod rules;
 pub mod runner;
 

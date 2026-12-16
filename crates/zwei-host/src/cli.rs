@@ -10,10 +10,10 @@
 //! 2 bad arguments, 3 cannot open or write the output. A broken pipe ends the
 //! output quietly with exit 0.
 
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use zwei_core::score::hardening_score;
 use zwei_core::text::escape_invisible;
@@ -40,7 +40,8 @@ Usage:
 
   --format   text (default), json (one Report) or jsonl (one ScanEvent per line)
   --only     comma-separated groups: accounts,ssh,fs,network,kernel,firewall,deploy
-  -o FILE    write to FILE (mode 0600) instead of stdout
+  -o FILE    write to FILE (mode 0600) instead of stdout; a symlink at FILE
+             is replaced, never followed
 
 Run with sudo for the Rules that need root; without root they are skipped.
 ";
@@ -201,6 +202,64 @@ fn finish(r: io::Result<()>, stderr: &mut dyn Write) -> i32 {
     }
 }
 
+/// The `-o` file, written in full to a new temporary file next to it and then
+/// renamed into place. `create_new` never follows a symlink and `rename`
+/// replaces a symlink at the destination instead of writing through it, so a
+/// planted link cannot make root overwrite another file.
+struct OutFile {
+    tmp: PathBuf,
+    dest: PathBuf,
+    w: BufWriter<File>,
+}
+
+impl OutFile {
+    fn create(dest: &Path) -> io::Result<OutFile> {
+        let name = dest.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the output is not a file name")
+        })?;
+        let dir = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let tmp = dir.join(format!(
+            ".{}.zwei-host-{}.tmp",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        Ok(OutFile {
+            tmp,
+            dest: dest.to_path_buf(),
+            w: BufWriter::new(f),
+        })
+    }
+
+    /// Flush and move the finished file into place.
+    fn commit(self) -> io::Result<()> {
+        let OutFile { tmp, dest, w } = self;
+        let done = w
+            .into_inner()
+            .map_err(|e| e.into_error())
+            .and_then(|f| f.sync_all())
+            .and_then(|()| fs::rename(&tmp, &dest));
+        if done.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        done
+    }
+
+    /// Drop the unfinished file.
+    fn abort(self) {
+        let OutFile { tmp, w, .. } = self;
+        drop(w);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 fn scan(
     ctx: &Ctx<'_>,
     rules: &[Rule],
@@ -208,27 +267,19 @@ fn scan(
     output: Option<PathBuf>,
     io: &mut Io<'_>,
 ) -> i32 {
-    let mut file;
-    let color = io.color && output.is_none();
-    let out: &mut dyn Write = match &output {
-        Some(path) => {
-            match OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(path)
-            {
-                Ok(f) => {
-                    file = BufWriter::new(f);
-                    &mut file
-                }
-                Err(e) => {
-                    let _ = writeln!(io.stderr, "zwei-host: cannot open {}: {e}", path.display());
-                    return EXIT_WRITE;
-                }
+    let mut file = match &output {
+        Some(path) => match OutFile::create(path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                let _ = writeln!(io.stderr, "zwei-host: cannot open {}: {e}", path.display());
+                return EXIT_WRITE;
             }
-        }
+        },
+        None => None,
+    };
+    let color = io.color && output.is_none();
+    let out: &mut dyn Write = match file.as_mut() {
+        Some(f) => &mut f.w,
         None => &mut *io.stdout,
     };
     let stderr = &mut *io.stderr;
@@ -272,6 +323,16 @@ fn scan(
                 out.flush()
             })
         }
+    };
+    let r = match file {
+        Some(f) => match r {
+            Ok(()) => f.commit(),
+            Err(e) => {
+                f.abort();
+                Err(e)
+            }
+        },
+        None => r,
     };
     finish(r, stderr)
 }

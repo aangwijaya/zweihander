@@ -242,3 +242,68 @@ fn text_shows_findings_without_ansi_off_tty_and_progress_on_stderr() {
     assert!(!out.contains('\u{1b}'), "no ANSI off a TTY: {out:?}");
     assert!(err.contains("[1/"), "progress on stderr: {err}");
 }
+
+/// Run the library CLI with `-o` on the `uid0_fail` fixture.
+fn scan_to(path: &std::path::Path) -> (i32, String) {
+    let (code, _, err) = run_lib(
+        &["scan", "--format", "json", "-o", path.to_str().unwrap()],
+        "uid0_fail",
+    );
+    (code, err)
+}
+
+#[test]
+fn output_never_writes_through_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("cli-symlink");
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "FAKE-victim-content").unwrap();
+    let link = dir.join("report.json");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+
+    let (code, err) = scan_to(&link);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "FAKE-victim-content",
+        "the symlink target must not be touched"
+    );
+    let meta = std::fs::symlink_metadata(&link).unwrap();
+    assert!(
+        meta.file_type().is_file(),
+        "the link is replaced by the report"
+    );
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let _: Report = serde_json::from_str(&std::fs::read_to_string(&link).unwrap()).expect("Report");
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+}
+
+#[test]
+fn output_replaces_an_existing_file() {
+    let dir = temp_dir("cli-replace");
+    let path = dir.join("report.json");
+    std::fs::write(&path, "old content").unwrap();
+    let (code, err) = scan_to(&path);
+    assert_eq!(code, 0, "{err}");
+    let _: Report = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("Report");
+}
+
+#[test]
+fn output_to_a_directory_exits_3_and_leaves_no_temp_file() {
+    let dir = temp_dir("cli-dir");
+    let target = dir.join("is-a-dir");
+    std::fs::create_dir(&target).unwrap();
+    let (code, _) = scan_to(&target);
+    assert_eq!(code, 3);
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+}

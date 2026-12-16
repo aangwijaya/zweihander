@@ -25,7 +25,7 @@ static PANIC_DEF: RuleDef = RuleDef {
 };
 
 fn panics(_: &Ctx<'_>) -> Vec<Finding> {
-    panic!("boom from a test Rule")
+    panic!("boom from a test Rule near root:$6$FAKEsalt$FAKEhash")
 }
 
 fn uid0() -> Rule {
@@ -64,10 +64,13 @@ fn a_panicking_rule_becomes_error_and_the_scan_continues() {
     assert_eq!(err.rule_id, "kernel.test_panic");
     assert_eq!(err.status, Status::Error);
     assert_eq!(err.area, Area::Host);
+    // The panic message may quote parsed data (here a fake shadow hash), so it
+    // stays on stderr and never reaches the Report.
+    let json = serde_json::to_string(err).expect("finding json");
+    assert!(!json.contains("FAKEhash"), "{json}");
+    assert!(!json.contains("boom from a test Rule"), "{json}");
     assert!(
-        err.evidence
-            .iter()
-            .any(|e| e.contains("boom from a test Rule")),
+        err.evidence.iter().any(|e| e.contains("rule panicked")),
         "{:?}",
         err.evidence
     );
@@ -349,5 +352,53 @@ fn no_profile_sets_panic_abort() {
                 manifest.display()
             );
         }
+    }
+}
+
+/// Later M7 nodes put their parsers in `zwei_host::parse::<name>` without
+/// touching `lib.rs`, which is outside their fence.
+#[test]
+fn parse_modules_exist_for_the_rule_nodes() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/parse");
+    for m in ["accounts", "nft", "proc_net", "sshd"] {
+        assert!(src.join(format!("{m}.rs")).is_file(), "src/parse/{m}.rs");
+    }
+    let lib = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"),
+    )
+    .unwrap();
+    assert!(lib.contains("pub mod parse;"));
+}
+
+/// The real runner clears the environment and never goes through a shell
+/// (SPEC, external commands). Checked in the source: no allowlisted program
+/// prints its environment.
+#[test]
+fn system_runner_clears_the_environment_and_uses_no_shell() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runner.rs"),
+    )
+    .unwrap();
+    let run = src
+        .split("impl CommandRunner for SystemRunner")
+        .nth(1)
+        .expect("SystemRunner impl");
+    let run = run
+        .split("impl CommandRunner for CannedRunner")
+        .next()
+        .unwrap();
+    let guard = run
+        .find("if !is_allowed(program)")
+        .expect("allowlist check");
+    let spawn = run.find("Command::new(program)").expect("spawn");
+    assert!(guard < spawn, "the allowlist is checked before spawning");
+    for needed in [".env_clear()", ".stdin(Stdio::null())"] {
+        assert!(run.contains(needed), "SystemRunner::run must call {needed}");
+    }
+    for shell in ["\"sh\"", "\"/bin/sh\"", "\"-c\""] {
+        assert!(
+            !run.contains(shell),
+            "no shell in SystemRunner::run ({shell})"
+        );
     }
 }
