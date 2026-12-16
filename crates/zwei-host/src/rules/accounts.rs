@@ -12,6 +12,7 @@ use crate::engine::{Rule, RuleDef};
 use crate::parse::accounts::{
     PasswordState, SudoersEntry, parse_group, parse_shadow, parse_sudoers,
 };
+use crate::rules::ssh;
 
 pub use crate::parse::accounts::{PasswdEntry, parse_passwd};
 
@@ -236,17 +237,25 @@ fn empty_password(ctx: &Ctx<'_>) -> Vec<Finding> {
                 .pass(),
         ];
     }
+    let reachable = ssh::empty_passwords_reachable_from_internet(ctx);
     empty
         .iter()
         .map(|e| {
-            EMPTY_PASSWORD
+            let mut b = EMPTY_PASSWORD
                 .finding(ctx, None, Some(&e.name), SHADOW)
                 .evidence(&format!(
                     "{SHADOW}:{}: account `{}` has state empty",
                     e.line,
                     escape_invisible(&e.name)
-                ))
-                .fail()
+                ));
+            if reachable {
+                b = b.assume(ssh::NO_CLOUD_FIREWALL_ASSUMPTION);
+                let mut f = b.fail();
+                f.exposure = Exposure::Internet;
+                f
+            } else {
+                b.fail()
+            }
         })
         .collect()
 }
