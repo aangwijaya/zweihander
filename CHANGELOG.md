@@ -2,6 +2,13 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.1.2
+2026-12-16
+- Web: favicon, logo, dan mark Zweihander yang mengikuti tema terang atau gelap
+- Web: judul Report menyebut sumbernya (folder, `.zip`, teks tempelan, atau jenis rules); Report alat kecil hilang saat pindah tab
+- Web: JWT inspector menerima awalan `Bearer ` dan memberi pesan jelas untuk token yang tersamarkan (`•`)
+- Web: nama folder atau `.zip` yang memuat `$&` tampil apa adanya
+
 ## 0.1.1
 2026-12-16
 - Versi web di browser (ADR 0011): Rule `zwei code` jalan di tab lewat WebAssembly, tanpa upload, backend, akun, atau analytics

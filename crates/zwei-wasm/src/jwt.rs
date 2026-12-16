@@ -110,7 +110,20 @@ fn decode_object(part: &str, what: &str) -> Result<Value, ApiError> {
 /// only to validate it and report its byte length; its value is never
 /// included in the output or in errors.
 pub fn inspect(text: &str, now: u64) -> Result<String, ApiError> {
-    let token = text.trim();
+    let trimmed = text.trim();
+    let token = if trimmed.len() >= 7
+        && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"Bearer")
+        && trimmed.as_bytes()[6].is_ascii_whitespace()
+    {
+        trimmed[6..].trim()
+    } else {
+        trimmed
+    };
+    if token.contains('\u{2022}') {
+        return Err(bad(
+            "token looks masked (\u{2022}); copy it again from the source",
+        ));
+    }
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return Err(bad("JWT must have 3 dot-separated parts"));

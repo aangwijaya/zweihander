@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title data-i18n="app.pageTitle">Zweihander — code check in your browser</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="./zweihander-icon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="./zweihander-icon-16.png">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <header>
     <div class="header-row">
-      <h1 data-i18n="app.title">Zweihander</h1>
+      <h1><picture><source media="(prefers-color-scheme: dark)" srcset="./zweihander-logo-dark.svg"><img class="brand-logo" src="./zweihander-logo.svg" alt="Zweihander" data-i18n-alt="app.title"></picture></h1>
       <button id="lang-toggle" type="button" data-i18n="lang.toggle" data-i18n-aria-label="lang.toggleLabel" aria-label="Switch language to Bahasa Indonesia">Bahasa Indonesia</button>
     </div>
     <p class="tagline" data-i18n="app.tagline">Check a codebase for leaked secrets and exposed client rules in your browser.</p>
@@ -20,6 +22,7 @@
     <section id="input-panel" aria-labelledby="input-title">
       <h2 id="input-title" data-i18n="scan.title">Pick a codebase</h2>
       <div id="drop-zone" class="drop-zone" tabindex="0">
+        <picture><source media="(prefers-color-scheme: dark)" srcset="./zweihander-mark-purple.svg"><img class="drop-mark" src="./zweihander-mark.svg" alt="" width="48" height="48"></picture>
         <p data-i18n="scan.drop">Drop a folder or a .zip file here</p>
         <div class="pickers">
           <label class="pick-button">
@@ -95,7 +98,7 @@
 
     <section id="report" hidden>
       <div class="report-head">
-        <h2 data-i18n="report.title">Report</h2>
+        <h2 id="report-title"></h2>
         <p id="report-meta" class="status"></p>
       </div>
 

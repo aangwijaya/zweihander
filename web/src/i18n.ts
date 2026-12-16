@@ -74,6 +74,11 @@ export const TEXT: Record<string, UiText> = {
   "tool.done": { en: "Check complete.", id: "Pemeriksaan selesai." },
   "tool.error": { en: "Could not check the pasted text: {message}", id: "Tidak bisa memeriksa teks tempelan: {message}" },
   "report.title": { en: "Report", id: "Laporan" },
+  "report.titleWithSource": { en: "{title} — {source}", id: "{title} — {source}" },
+  "report.source.pasted": { en: "pasted text", id: "teks tempelan" },
+  "report.source.supabaseSql": { en: "Supabase SQL migration", id: "Migrasi SQL Supabase" },
+  "report.source.firestoreRules": { en: "Firestore rules", id: "Aturan Firestore" },
+  "report.source.rtdbJson": { en: "Realtime Database rules (JSON)", id: "Aturan Realtime Database (JSON)" },
   "report.matrix": { en: "Exposure × Severity", id: "Exposure × Severity" },
   "report.topOutside": { en: "Top 5 Outside Findings", id: "5 Outside Finding teratas" },
   "report.findings": { en: "Findings", id: "Finding" },
@@ -157,7 +162,8 @@ export function translate(
   let text = entry[lang];
   if (vars !== undefined) {
     for (const [name, value] of Object.entries(vars)) {
-      text = text.replaceAll(`{${name}}`, value);
+      // A replacer function: a folder or zip name may hold `$&` and friends.
+      text = text.replaceAll(`{${name}}`, () => value);
     }
   }
   return text;
