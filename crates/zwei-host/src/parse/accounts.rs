@@ -163,6 +163,14 @@ pub enum SudoersEntry {
         nopasswd: bool,
         line: usize,
     },
+    /// `Defaults … !authenticate`: no password for anyone the Defaults line
+    /// applies to, like `NOPASSWD` on every rule (sudoers(5), `authenticate`).
+    /// `scope` is `ALL` for plain `Defaults`, else the text after `:`, `@`,
+    /// `>` or `!` (e.g. `alice` for `Defaults:alice`).
+    NoAuthenticate {
+        scope: String,
+        line: usize,
+    },
 }
 
 /// Parse a sudoers file: `#include`/`#includedir` and `@include`/`@includedir`
@@ -239,9 +247,12 @@ fn parse_sudoers_logical(raw: &str, line: usize) -> Option<SudoersEntry> {
         .split(|c: char| c.is_whitespace() || c == '=' || c == ':')
         .next()
         .unwrap_or("");
+    if first == "Defaults" {
+        return parse_defaults_no_auth(t, line);
+    }
     if matches!(
         first,
-        "Defaults" | "User_Alias" | "Host_Alias" | "Cmnd_Alias" | "Runas_Alias"
+        "User_Alias" | "Host_Alias" | "Cmnd_Alias" | "Runas_Alias"
     ) {
         return None;
     }
@@ -259,6 +270,24 @@ fn parse_sudoers_logical(raw: &str, line: usize) -> Option<SudoersEntry> {
     Some(SudoersEntry::UserSpec {
         user,
         nopasswd: has_nopasswd_tag(right),
+        line,
+    })
+}
+
+/// A `Defaults` line that turns `authenticate` off.
+fn parse_defaults_no_auth(t: &str, line: usize) -> Option<SudoersEntry> {
+    let head = t.split_whitespace().next()?;
+    let scope = head
+        .strip_prefix("Defaults")
+        .map(|rest| rest.trim_start_matches([':', '@', '>', '!']))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ALL");
+    let body = &t[head.len()..];
+    let off = body
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .any(|tok| tok == "!authenticate");
+    off.then(|| SudoersEntry::NoAuthenticate {
+        scope: scope.to_string(),
         line,
     })
 }

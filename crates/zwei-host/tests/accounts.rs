@@ -499,6 +499,169 @@ fn parser_sudoers_handles_directives_comments_and_continuations() {
                 path: "/etc/sudoers.d".into(),
                 line: 7
             },
+            SudoersEntry::UserSpec {
+                user: "dave".into(),
+                nopasswd: false,
+                line: 9,
+            },
+            SudoersEntry::UserSpec {
+                user: "erin".into(),
+                nopasswd: false,
+                line: 10,
+            },
         ]
     );
+}
+
+/// A temp copy of fixture `name` with extra files written into it.
+fn tree_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let root = copy_fixture(&format!("accounts/{name}"));
+    for (rel, text) in files {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+    }
+    root
+}
+
+fn fail_evidence(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .flat_map(|f| f.evidence.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn sudo_nopasswd_skips_files_sudo_ignores_in_an_include_dir() {
+    // sudoers(5): names ending in `~` or containing `.` are not read.
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[
+            (
+                "etc/sudoers.d/90-users.dpkg-old",
+                "old ALL=(ALL) NOPASSWD: ALL\n",
+            ),
+            ("etc/sudoers.d/91-users~", "tilde ALL=(ALL) NOPASSWD: ALL\n"),
+        ],
+    );
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status == Status::Pass),
+        "{findings:#?}"
+    );
+
+    fs::write(
+        root.join("etc/sudoers.d/92-live"),
+        "live ALL=(ALL) NOPASSWD: ALL\n",
+    )
+    .unwrap();
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    let ev = fail_evidence(&findings);
+    assert!(ev.contains("/etc/sudoers.d/92-live:1"), "{ev}");
+    assert!(!ev.contains("old") && !ev.contains("tilde"), "{ev}");
+}
+
+#[test]
+fn sudo_nopasswd_catches_defaults_not_authenticate() {
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[(
+            "etc/sudoers.d/50-noauth",
+            "Defaults env_reset, !authenticate\nDefaults:carol !authenticate\nDefaults authenticate\nDefaults !authenticate_x\n",
+        )],
+    );
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    let ev = fail_evidence(&findings);
+    assert!(ev.contains("/etc/sudoers.d/50-noauth:1"), "{ev}");
+    assert!(ev.contains("/etc/sudoers.d/50-noauth:2"), "{ev}");
+    assert!(ev.contains("carol"), "{ev}");
+    assert!(
+        !ev.contains("50-noauth:3") && !ev.contains("50-noauth:4"),
+        "{ev}"
+    );
+}
+
+#[test]
+fn sudo_nopasswd_follows_a_relative_include() {
+    // sudo 1.9.1+: a relative path is relative to the including file's dir.
+    let root = tree_with(
+        "sudo_nopasswd_safe",
+        &[
+            (
+                "etc/sudoers",
+                "root ALL=(ALL:ALL) ALL\n@include sudoers.extra\n",
+            ),
+            ("etc/sudoers.extra", "rel ALL=(ALL) NOPASSWD: ALL\n"),
+        ],
+    );
+    let findings = run("accounts.sudo_nopasswd", &root, nonroot_uid());
+    let ev = fail_evidence(&findings);
+    assert!(ev.contains("/etc/sudoers.extra:1"), "{ev}");
+}
+
+#[test]
+fn parser_sudoers_reads_defaults_not_authenticate() {
+    let entries = parse_sudoers(
+        "Defaults !authenticate\nDefaults:alice env_reset,!authenticate\nDefaults authenticate\n",
+    );
+    assert_eq!(
+        entries,
+        vec![
+            SudoersEntry::NoAuthenticate {
+                scope: "ALL".into(),
+                line: 1
+            },
+            SudoersEntry::NoAuthenticate {
+                scope: "alice".into(),
+                line: 2
+            },
+        ]
+    );
+}
+
+#[test]
+fn docker_group_counts_users_whose_primary_group_is_docker() {
+    let root = tree_with(
+        "docker_group_safe",
+        &[(
+            "etc/passwd",
+            "root:x:0:0:root:/root:/bin/bash\ncarol:x:1002:DOCKERGID:Carol:/home/carol:/bin/bash\n",
+        )],
+    );
+    let group = fs::read_to_string(root.join("etc/group")).unwrap();
+    let gid = parse_group(&group)
+        .into_iter()
+        .find(|g| g.name == "docker")
+        .expect("docker group in the safe fixture")
+        .gid;
+    let pw = fs::read_to_string(root.join("etc/passwd")).unwrap();
+    fs::write(
+        root.join("etc/passwd"),
+        pw.replace("DOCKERGID", &gid.to_string()),
+    )
+    .unwrap();
+    let findings = run("accounts.docker_group", &root, nonroot_uid());
+    let ev = fail_evidence(&findings);
+    assert!(ev.contains("carol"), "{findings:#?}");
+}
+
+#[test]
+fn an_empty_shell_field_is_a_login_shell() {
+    // passwd(5): an empty shell field means /bin/sh.
+    let root = tree_with(
+        "login_shells_safe",
+        &[(
+            "etc/passwd",
+            "root:x:0:0:root:/root:/bin/bash\ndave:x:1003:1003::/home/dave:\n",
+        )],
+    );
+    let findings = run("accounts.login_shells", &root, nonroot_uid());
+    let ev: String = findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(ev.contains("dave"), "{ev}");
 }

@@ -314,6 +314,23 @@ fn file_permissions(ctx: &Ctx<'_>) -> Vec<Finding> {
     out
 }
 
+/// sudo skips files in an include directory whose name ends in `~` or
+/// contains a `.` (sudoers(5), "Including other files from within sudoers"),
+/// so backups such as `90-users.dpkg-old` are not active rules.
+fn sudo_reads(name: &str) -> bool {
+    !name.ends_with('~') && !name.contains('.')
+}
+
+/// A relative include path is relative to the directory of the file that
+/// includes it (sudo 1.9.1 and later).
+fn include_path(from: &Path, target: &str) -> PathBuf {
+    let t = Path::new(target);
+    if t.is_absolute() {
+        return t.to_path_buf();
+    }
+    from.parent().unwrap_or(Path::new("/")).join(t)
+}
+
 fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
     let mut pending_files: VecDeque<PathBuf> = VecDeque::new();
     let mut pending_dirs: VecDeque<PathBuf> = VecDeque::new();
@@ -347,10 +364,17 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
             for entry in parse_sudoers(&text) {
                 match entry {
                     SudoersEntry::Include { path: p, .. } => {
-                        pending_files.push_back(PathBuf::from(p));
+                        pending_files.push_back(include_path(&path, &p));
                     }
                     SudoersEntry::IncludeDir { path: p, .. } => {
-                        pending_dirs.push_back(PathBuf::from(p));
+                        pending_dirs.push_back(include_path(&path, &p));
+                    }
+                    SudoersEntry::NoAuthenticate { scope, line } => {
+                        nopasswd.push((
+                            path_str.clone(),
+                            format!("{scope} (Defaults !authenticate)"),
+                            line,
+                        ));
                     }
                     SudoersEntry::UserSpec {
                         user,
@@ -390,6 +414,11 @@ fn sudo_nopasswd(ctx: &Ctx<'_>) -> Vec<Finding> {
             .entries
             .into_iter()
             .filter(|e| e.meta.file_type().is_file() && e.path.parent() == Some(dir.as_path()))
+            .filter(|e| {
+                e.path
+                    .file_name()
+                    .is_some_and(|n| sudo_reads(&n.to_string_lossy()))
+            })
             .map(|e| e.path)
             .collect();
         found.sort();
@@ -441,6 +470,18 @@ fn docker_group(ctx: &Ctx<'_>) -> Vec<Finding> {
                 users.push((group.line, member.clone()));
             }
         }
+        // A user whose primary group is docker is a member too, without being
+        // listed in /etc/group.
+        if let Ok(pw) = ctx.read_text(Path::new(PASSWD)) {
+            for e in parse_passwd(&pw) {
+                if e.gid == group.gid
+                    && e.name != "root"
+                    && !users.iter().any(|(_, u)| *u == e.name)
+                {
+                    users.push((group.line, e.name));
+                }
+            }
+        }
     }
     if users.is_empty() {
         return vec![
@@ -467,7 +508,8 @@ fn docker_group(ctx: &Ctx<'_>) -> Vec<Finding> {
 fn is_login_shell(shell: &str) -> bool {
     let s = shell.trim();
     if s.is_empty() {
-        return false;
+        // passwd(5): an empty shell field means /bin/sh.
+        return true;
     }
     let base = s.rsplit('/').next().unwrap_or(s);
     !matches!(
