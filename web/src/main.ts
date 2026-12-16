@@ -161,6 +161,7 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const langToggle = byId<HTMLButtonElement>("lang-toggle");
 const dropZone = byId<HTMLDivElement>("drop-zone");
+const dropStateText = byId<HTMLSpanElement>("drop-state-text");
 const folderInput = byId<HTMLInputElement>("folder-input");
 const zipInput = byId<HTMLInputElement>("zip-input");
 const statusLine = byId<HTMLParagraphElement>("status");
@@ -205,6 +206,40 @@ let lastJwt: JwtInspection | null = null;
 let lastCliError: ApiErrorBody | null = null;
 let wasmStarted: Promise<unknown> | null = null;
 
+type DropState = "idle" | "busy" | "done" | "error";
+let dropState: DropState = "idle";
+let dropSelectionName = "";
+let dropSelectionDetail = "";
+
+function renderDropState(): void {
+  if (dropState === "idle") {
+    dropStateText.textContent = "";
+  } else if (dropState === "busy") {
+    dropStateText.textContent = t("scan.selected", {
+      name: dropSelectionName,
+      detail: dropSelectionDetail,
+    });
+  } else if (dropState === "done") {
+    dropStateText.textContent = t("scan.done", { name: dropSelectionName });
+  } else {
+    dropStateText.textContent = t("scan.error", { name: dropSelectionName });
+  }
+}
+
+function setDropState(
+  state: DropState,
+  name: string,
+  detail = "",
+): void {
+  dropState = state;
+  dropSelectionName = name;
+  dropSelectionDetail = detail;
+  dropZone.classList.toggle("busy", state === "busy");
+  dropZone.classList.toggle("done", state === "done");
+  dropZone.classList.toggle("error", state === "error");
+  renderDropState();
+}
+
 function applyText(): void {
   document.documentElement.lang = currentLang;
   document.title = t("app.pageTitle");
@@ -241,6 +276,7 @@ function applyText(): void {
   if (lastCliError !== null && !useCliSection.hidden) {
     useCliDetail.textContent = cliErrorDetail(lastCliError);
   }
+  renderDropState();
 }
 
 function formatNumber(value: number): string {
@@ -595,7 +631,13 @@ function showError(error: ApiErrorBody): void {
   }
 }
 
+interface DropSelection {
+  name: string;
+  detail: string;
+}
+
 async function runWithSession(
+  selection: DropSelection,
   task: (session: Session) => Promise<void>,
 ): Promise<void> {
   if (busy) {
@@ -603,12 +645,15 @@ async function runWithSession(
   }
   setBusy(true);
   resetView();
+  setDropState("busy", selection.name, selection.detail);
   const session = new Session();
   session.onProgress = handleProgress;
   try {
     await task(session);
+    setDropState("done", selection.name);
   } catch (error) {
     showError(toApiError(error));
+    setDropState("error", selection.name);
   } finally {
     session.terminate();
     setBusy(false);
@@ -640,7 +685,11 @@ function startFolderScan(
   picked: PickedFile[],
   folderName: string,
 ): Promise<void> {
-  return runWithSession(async (session) => {
+  const selection: DropSelection = {
+    name: folderName,
+    detail: t("cli.files", { count: formatNumber(picked.length) }),
+  };
+  return runWithSession(selection, async (session) => {
     if (picked.length === 0) {
       statusLine.textContent = t("status.noFiles");
       return;
@@ -703,7 +752,11 @@ function startFolderScan(
 }
 
 function startZipScan(file: File): Promise<void> {
-  return runWithSession(async (session) => {
+  const selection: DropSelection = {
+    name: file.name,
+    detail: formatBytes(file.size),
+  };
+  return runWithSession(selection, async (session) => {
     if (file.size > MAX_ZIP_BYTES) {
       throw {
         error: "use_cli",
@@ -851,6 +904,7 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
     statusLine.textContent = t("status.dropError", {
       message: String(error),
     });
+    setDropState("error", folderName);
     return;
   }
   if (picked.length === 0) {
