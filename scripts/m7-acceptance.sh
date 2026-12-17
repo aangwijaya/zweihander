@@ -6,7 +6,7 @@
 #   bash scripts/m7-acceptance.sh [path/to/zwei]   (default: zwei from $PATH)
 #
 # Needs python3 (to read the JSON Reports). Docker and an active UFW are needed
-# for step 8; node is optional for step 9. Paste the whole output into the PR.
+# for step 8 (required: without them step 8 FAILs); node is optional for step 9. Paste the whole output into the PR.
 #
 # Changes to the host, each undone on exit (trap cleanup EXIT):
 #   step 8   three test containers (zwei-m7-*), removed with `docker rm -f`
@@ -259,14 +259,16 @@ fi
 
 # ---------------------------------------------------------------- 8. Docker + UFW
 say "8. Docker + UFW: firewall.docker_bypass"
+# Step 8 is required: missing Docker, inactive UFW or no host IP is a FAIL, not a SKIP.
+UFW_STATUS=$(sudo ufw status 2>/dev/null || true)
 if ! command -v docker >/dev/null; then
-    record SKIP "8 Docker + UFW" "docker not installed"
-elif ! sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
-    record SKIP "8 Docker + UFW" "UFW is not active; enable it yourself and rerun (this script never changes UFW)"
+    record FAIL "8 Docker + UFW (required)" "docker not installed"
+elif ! grep -q '^Status: active' <<<"$UFW_STATUS"; then
+    record FAIL "8 Docker + UFW (required)" "UFW is not active; enable it yourself and rerun (this script never changes UFW)"
 else
     HOST_IP=${HOST_IP:-$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')}
     if [ -z "$HOST_IP" ]; then
-        record SKIP "8 Docker + UFW" "no public or LAN IP found; set HOST_IP"
+        record FAIL "8 Docker + UFW (required)" "no public or LAN IP found; set HOST_IP"
     else
         echo "  image $DOCKER_IMAGE, host IP $HOST_IP"
         STARTED_CONTAINERS=1
@@ -286,7 +288,9 @@ else
                 report status firewall.docker_bypass fail ":8080 " "$WORK/fw.json"
                 record FAIL "8 docker_bypass misses -p 8080:80"
             fi
-            if report status firewall.docker_bypass fail "$HOST_IP:8443 " "$WORK/fw.json" >/dev/null; then
+            # The iptables fallback keeps the `-d <ip>/32` suffix in the evidence.
+            if report status firewall.docker_bypass fail "$HOST_IP:8443 " "$WORK/fw.json" >/dev/null ||
+                report status firewall.docker_bypass fail "$HOST_IP/32:8443 " "$WORK/fw.json" >/dev/null; then
                 record PASS "8 docker_bypass fails for -p $HOST_IP:8443:443"
             else
                 record FAIL "8 docker_bypass misses -p $HOST_IP:8443:443"

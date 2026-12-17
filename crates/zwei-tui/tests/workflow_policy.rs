@@ -517,10 +517,96 @@ fn readme_host_section_installs_as_root_and_states_limits() {
         "sudo install -o root -g root -m 0755",
         "/usr/local/bin/",
         "zwei host",
-        "WSL",
+        "WSL is not a server",
+        "Linux VM or VPS",
     ] {
         assert!(host.contains(want), "README `## Host` lacks `{want}`");
     }
+}
+
+/// The code line right after the line equal to `cond` (the branch it takes).
+fn line_after<'a>(lines: &'a [String], cond: &str) -> &'a str {
+    let i = lines
+        .iter()
+        .position(|l| l == cond)
+        .unwrap_or_else(|| panic!("scripts/m7-acceptance.sh lacks the line `{cond}`"));
+    lines.get(i + 1).map(String::as_str).unwrap_or("")
+}
+
+#[test]
+fn acceptance_script_checks_have_the_right_direction_and_limits() {
+    let text = fs::read_to_string(root().join("scripts/m7-acceptance.sh"))
+        .expect("scripts/m7-acceptance.sh");
+    let lines = code_lines(&text);
+    // Step 2: the 10 s limit.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == r#"if [ "$rc" = 0 ] && lt "$total" 10; then"#),
+        "step 2 must require exit 0 and under 10 s"
+    );
+    // Step 6: a scan without sudo.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(r#""$HOST_BIN" scan --format json >"$WORK/user.json""#)),
+        "step 6 must run zwei-host without sudo"
+    );
+    // Step 7: the real command pipes jsonl into head -1.
+    assert!(
+        lines.iter().any(
+            |l| l.starts_with(r#""$HOST_BIN" scan "#) && l.contains("--format jsonl | head -1")
+        ),
+        "step 7 must run zwei-host --format jsonl | head -1"
+    );
+    assert!(
+        lines.iter().any(|l| l == "rc=${PIPESTATUS[0]}"),
+        "step 7 must check the exit of zwei-host, not of head"
+    );
+    // Step 8: 8080 and HOST_IP:8443 must fail, 5432 must not.
+    let fw = r#""$WORK/fw.json" >/dev/null"#;
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":8080 " {fw}; then"#)
+        )
+        .starts_with(r#"record PASS "8 docker_bypass fails for -p 8080:80""#),
+        "step 8: a failing docker_bypass for 8080 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail "$HOST_IP:8443 " {fw} ||"#)
+        ) == format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#),
+        "step 8: HOST_IP:8443 must also match the iptables `<ip>/32` evidence"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#)
+        )
+        .starts_with("record PASS "),
+        "step 8: a failing docker_bypass for HOST_IP:8443 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":5432 " {fw}; then"#)
+        )
+        .starts_with("record FAIL "),
+        "step 8: a failing docker_bypass for 127.0.0.1:5432 is a FAIL"
+    );
+    // Step 8 is required and must not false-SKIP.
+    assert!(
+        !lines.iter().any(|l| l.contains(r#"record SKIP "8"#)),
+        "step 8 is required: missing setup must FAIL, not SKIP"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("ufw status") && l.contains("| grep")),
+        "capture `ufw status` before grep; a pipe under pipefail can SIGPIPE"
+    );
 }
 
 #[test]
