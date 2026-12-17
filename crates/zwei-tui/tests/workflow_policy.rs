@@ -937,8 +937,19 @@ fn supply_chain_uses_checksummed_prebuilt_tools() {
     let lines: Vec<&str> = body.lines().map(|l| code(l).trim()).collect();
     let check = lines
         .iter()
-        .position(|l| l.contains("sha256sum -c"))
-        .expect("supply-chain must run sha256sum -c");
+        .position(|l| {
+            let cmd = l.trim_start_matches('|').trim_start();
+            cmd == "sha256sum -c -" || cmd.starts_with("sha256sum -c ")
+        })
+        .expect("supply-chain must run sha256sum -c as a command, not as an argument");
+    let strict = lines
+        .iter()
+        .position(|l| *l == "set -euo pipefail")
+        .expect("supply-chain must `set -euo pipefail` so a failed check stops the job");
+    assert!(
+        strict < check,
+        "`set -euo pipefail` must come before sha256sum -c"
+    );
     for use_ in ["tar ", "cargo deny check", "cargo audit"] {
         let at = lines
             .iter()
@@ -959,13 +970,32 @@ fn supply_chain_uses_checksummed_prebuilt_tools() {
 #[test]
 fn ci_grants_no_write_permission_outside_self_scan() {
     let text = ci();
-    for (name, body) in jobs(&text) {
-        if name == "self-scan" {
-            continue;
+    let top = text.split("\njobs:").next().unwrap_or("");
+    let mut scopes = vec![("<top level>".to_string(), top.to_string())];
+    scopes.extend(jobs(&text));
+    for (name, body) in scopes {
+        for line in body.lines() {
+            let l = code(line).trim();
+            if l.starts_with('#') || !l.to_ascii_lowercase().contains("write") {
+                continue;
+            }
+            assert!(
+                name == "self-scan" && l == "security-events: write",
+                "`{name}` grants a write permission: {l}"
+            );
         }
-        assert!(
-            !body.lines().any(|l| code(l).trim().ends_with(": write")),
-            "job `{name}` grants a write permission"
-        );
     }
+    let scan = job(&text, "self-scan");
+    let perms: Vec<&str> = scan
+        .lines()
+        .map(|l| code(l).trim())
+        .skip_while(|l| *l != "permissions:")
+        .skip(1)
+        .take_while(|l| l.contains(": ") && !l.starts_with('-'))
+        .collect();
+    assert_eq!(
+        perms,
+        ["contents: read", "security-events: write"],
+        "self-scan permissions"
+    );
 }
