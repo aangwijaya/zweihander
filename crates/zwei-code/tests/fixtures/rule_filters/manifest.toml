@@ -144,3 +144,57 @@ rule = "llm_app.claude_query_without_max_turns"
 filter = "keywords"
 file = "claude_query_without_max_turns_keywords.ts"
 path = "src/run.ts"
+
+[[case]]
+rule = "secrets.database_url_password"
+filter = "allow"
+file = "database_url_password_allow_loopback.env"
+path = ".env"
+
+[[case]]
+rule = "secrets.database_url_password_local"
+filter = "allow"
+file = "database_url_password_local_allow.env"
+path = "src/config.ts"
+
+[[case]]
+rule = "secrets.generic_api_key"
+filter = "allow"
+file = "generic_api_key_allow_publishable.yml"
+path = ".github/workflows/deploy.yml"
+
+[[case]]
+rule = "secrets.env_example_value"
+filter = "allow"
+file = "env_example_value_allow_publishable.env"
+path = ".env.example"
+
+[[case]]
+rule = "secrets.dotenv_committed"
+filter = "allow"
+file = "dotenv_committed_allow.env"
+path = ".env"
+
+[[case]]
+rule = "secrets.curl_auth_header"
+filter = "allow"
+file = "curl_auth_header_allow.sh"
+path = "src/deploy.sh"
+
+[[case]]
+rule = "secrets.opencode_api_key"
+filter = "allow"
+file = "opencode_api_key_allow.ts"
+path = "src/config.ts"
+
+[[case]]
+rule = "secrets.cloudflare_api_key"
+filter = "allow"
+file = "cloudflare_api_key_allow.ts"
+path = "src/config.ts"
+
+[[case]]
+rule = "secrets.npmrc_auth_token"
+filter = "allow"
+file = "npmrc_auth_token_allow_publishable.npmrc"
+path = ".npmrc"

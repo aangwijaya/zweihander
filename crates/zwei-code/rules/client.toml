@@ -65,6 +65,17 @@ message = { en = "Supabase table created without row level security", id = "Tabe
 remediation = { en = "Enable row level security on the table and add policies that restrict access per role.", id = "Aktifkan row level security pada tabel dan tambahkan policy yang membatasi akses per role." }
 description = { en = "Without enable row level security the table is reachable by any client that can query the project.", id = "Tanpa enable row level security, tabel bisa dijangkau client mana pun yang bisa query proyek." }
 
+# Supabase `using (true)` / `with check (true)` policies.
+# Syntax source: PostgreSQL CREATE POLICY
+# (https://www.postgresql.org/docs/current/sql-createpolicy.html): a policy is
+# `CREATE POLICY name ON table [AS ...] [FOR command] [TO role] [USING (...)]
+# [WITH CHECK (...)]`, with FOR defaulting to ALL and TO defaulting to PUBLIC.
+# Supabase uses the same syntax
+# (https://supabase.com/docs/guides/database/postgres/row-level-security).
+# A `for select to authenticated using (true)` policy is only Medium: any user
+# who can sign up can read every row, which is fine only for shared read-only
+# data. anon/public, insert/update/delete/all, default ALL, and with check
+# (true) stay High.
 [[rule]]
 id = "client_exposure.supabase_policy_true"
 category = "client_exposure"
@@ -72,11 +83,27 @@ severity = "high"
 confidence = "high"
 exposure = "internet"
 files = ["*.sql"]
-pattern = '''(?i)create\s+policy\b[^;]{0,800}?\bto\s+(anon|authenticated|public)\b[^;]{0,400}?(using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))'''
+pattern = '''(?i)(?:create\s+policy\b[^;]{0,800}?(?:\bto\s+[^;]{0,80}?\b(?:anon|public)\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bfor\s+(?:insert|update|delete|all)\b[^;]{0,400}?\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?with\s+check\s*\(\s*true\s*\))|create\s+policy\s+(?:"[^"]*"|\w+)\s+on\s+[\w."]+\s*(?:as\s+(?:permissive|restrictive)\s*)?to\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\)))'''
+source = "https://www.postgresql.org/docs/current/sql-createpolicy.html; https://supabase.com/docs/guides/database/postgres/row-level-security"
 cwe = ["CWE-284"]
 owasp = ["A01:2021"]
 message = { en = "Supabase policy allows all rows", id = "Policy Supabase mengizinkan semua baris" }
 remediation = { en = "Replace using (true) or with check (true) with a condition tied to the authenticated user, e.g. auth.uid() = user_id.", id = "Ganti using (true) atau with check (true) dengan kondisi yang terikat ke user terautentikasi, mis. auth.uid() = user_id." }
+
+[[rule]]
+id = "client_exposure.supabase_policy_true_authenticated_select"
+category = "client_exposure"
+severity = "medium"
+confidence = "high"
+exposure = "internet"
+files = ["*.sql"]
+pattern = '''(?i)create\s+policy\b[^;]{0,800}?\bfor\s+select\b[^;]{0,400}?\bto\s+authenticated\b\s*using\s*\(\s*true\s*\)\s*(?:--[^\n]*\s*)?(?:;|$)'''
+source = "https://www.postgresql.org/docs/current/sql-createpolicy.html; https://supabase.com/docs/guides/database/postgres/row-level-security"
+cwe = ["CWE-284"]
+owasp = ["A01:2021"]
+message = { en = "Supabase select policy lets every authenticated user read all rows", id = "Policy select Supabase mengizinkan setiap user terautentikasi membaca semua baris" }
+description = { en = "A for select policy with using (true) for authenticated lets any user who can sign up read every row. This is fine only for shared read-only data.", id = "Policy for select dengan using (true) untuk authenticated membuat setiap user yang bisa mendaftar dapat membaca semua baris. Ini aman hanya untuk data bersama yang hanya-baca." }
+remediation = { en = "Restrict the policy with a condition tied to the authenticated user, e.g. auth.uid() = user_id, unless the table holds shared read-only data.", id = "Batasi policy dengan kondisi yang terikat ke user terautentikasi, mis. auth.uid() = user_id, kecuali tabel berisi data bersama yang hanya-baca." }
 
 [[rule]]
 id = "client_exposure.firebase_rules_if_true"

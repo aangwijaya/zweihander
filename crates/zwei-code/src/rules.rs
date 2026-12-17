@@ -55,6 +55,8 @@ pub struct Rule {
     pub exposure: Exposure,
     /// `.gitignore`-style globs as written; empty = every file.
     pub files: Vec<String>,
+    /// `.gitignore`-style globs excluded from this Rule, e.g. `**/go.sum`.
+    pub not_files: Vec<String>,
     pub pattern: Regex,
     /// Checked within ±20 lines of a match.
     pub not_pattern: Option<Regex>,
@@ -82,19 +84,31 @@ pub struct Rule {
     /// Where this Rule was loaded from.
     pub origin: String,
     files_matcher: Option<Gitignore>,
+    not_files_matcher: Option<Gitignore>,
 }
 
 impl Rule {
-    /// True when `path` (relative to the repo root) is in this Rule's `files`.
-    /// A Rule without `files` applies to every file.
+    /// True when `path` (relative to the repo root) is in this Rule's `files`
+    /// and not in its `not_files`. A Rule without `files` applies to every
+    /// file not excluded by `not_files`.
     pub fn applies_to(&self, path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
-        match &self.files_matcher {
+        let included = match &self.files_matcher {
             None => true,
             // The matcher's root is the repo root; absolute paths are outside it.
             Some(_) if path.has_root() => false,
             Some(m) => m.matched_path_or_any_parents(path, false).is_ignore(),
+        };
+        if !included {
+            return false;
         }
+        if let Some(m) = &self.not_files_matcher
+            && !path.has_root()
+            && m.matched_path_or_any_parents(path, false).is_ignore()
+        {
+            return false;
+        }
+        true
     }
 }
 
@@ -129,6 +143,8 @@ struct RawRule {
     exposure: Exposure,
     #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    not_files: Vec<String>,
     pattern: String,
     not_pattern: Option<String>,
     cwe: Vec<String>,
@@ -274,7 +290,8 @@ fn compile(raw: RawRule, origin: &str) -> Result<Rule, String> {
         .iter()
         .map(|p| compile_regex("allow", p))
         .collect::<Result<Vec<_>, _>>()?;
-    let files_matcher = compile_files(&raw.files)?;
+    let files_matcher = compile_files("files", &raw.files)?;
+    let not_files_matcher = compile_files("not_files", &raw.not_files)?;
 
     Ok(Rule {
         id: raw.id,
@@ -283,6 +300,7 @@ fn compile(raw: RawRule, origin: &str) -> Result<Rule, String> {
         confidence: raw.confidence,
         exposure: raw.exposure,
         files: raw.files,
+        not_files: raw.not_files,
         pattern,
         not_pattern,
         cwe: raw.cwe,
@@ -299,6 +317,7 @@ fn compile(raw: RawRule, origin: &str) -> Result<Rule, String> {
         source: raw.source,
         origin: origin.to_string(),
         files_matcher,
+        not_files_matcher,
     })
 }
 
@@ -340,7 +359,7 @@ fn compile_regex(field: &str, pattern: &str) -> Result<Regex, String> {
     Regex::new(pattern).map_err(|e| format!("`{field}` is not a valid regex: {e}"))
 }
 
-fn compile_files(globs: &[String]) -> Result<Option<Gitignore>, String> {
+fn compile_files(field: &str, globs: &[String]) -> Result<Option<Gitignore>, String> {
     if globs.is_empty() {
         return Ok(None);
     }
@@ -348,10 +367,10 @@ fn compile_files(globs: &[String]) -> Result<Option<Gitignore>, String> {
     for glob in globs {
         builder
             .add_line(None, glob)
-            .map_err(|e| format!("`files` glob `{glob}` is invalid: {e}"))?;
+            .map_err(|e| format!("`{field}` glob `{glob}` is invalid: {e}"))?;
     }
     builder
         .build()
         .map(Some)
-        .map_err(|e| format!("`files` globs are invalid: {e}"))
+        .map_err(|e| format!("`{field}` globs are invalid: {e}"))
 }
