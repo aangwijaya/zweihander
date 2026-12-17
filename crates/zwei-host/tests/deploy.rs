@@ -268,7 +268,8 @@ fn secret_like_names_cover_env_keys_and_credentials_but_not_public_files() {
         "id_ecdsa",
         "id_dsa",
         "server.key",
-        "cert.pem",
+        "privkey.pem",
+        "server-key.pem",
         "auth.p12",
         "auth.pfx",
         "auth.jks",
@@ -295,6 +296,9 @@ fn secret_like_names_cover_env_keys_and_credentials_but_not_public_files() {
         "environment.txt",
         "tokenizer.json",
         "id_rsa.pub",
+        "cert.pem",
+        "fullchain.pem",
+        "cacert.pem",
         "authorized_keys",
         "known_hosts",
         "public_key.txt",
@@ -449,4 +453,42 @@ fn unreadable_directory_is_skipped_with_needs_root_and_does_not_hide_failures() 
             .any(|f| { f.needs_root && f.evidence.iter().any(|e| e.contains("/var/www/locked")) }),
         "{findings:#?}"
     );
+}
+
+#[test]
+fn dependency_test_keys_and_public_certificates_are_not_host_secrets() {
+    // Seen in a Debian container (2026-12-17): a world-readable test key in
+    // node_modules, certifi's CA bundle and a public `fullchain.pem` all failed.
+    let root = common::temp_dir("deploy-noise");
+    for rel in [
+        "opt/app/node_modules/ws/test/fixtures/key.pem",
+        "opt/py/lib/python3.12/site-packages/certifi/cacert.pem",
+        "srv/app/vendor/pkg/tests/server.key",
+        "var/www/site/certs/fullchain.pem",
+        "var/www/site/certs/privkey.pem",
+        "srv/app/.env",
+    ] {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "FAKE").unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    }
+    let runner = zwei_host::runner::CannedRunner::new();
+    let ctx = zwei_host::Ctx::for_test(root, common::my_uid(), &runner);
+    let rule = zwei_host::rules::all()
+        .into_iter()
+        .find(|r| r.def.id == "deploy.env_readable")
+        .unwrap();
+    let findings = zwei_host::engine::run_rule(&rule, &ctx);
+    let ev: String = findings
+        .iter()
+        .filter(|f| f.status == zwei_core::Status::Fail)
+        .flat_map(|f| f.evidence.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(ev.contains("/var/www/site/certs/privkey.pem"), "{ev}");
+    assert!(ev.contains("/srv/app/.env"), "{ev}");
+    for noise in ["node_modules", "certifi", "vendor", "fullchain.pem"] {
+        assert!(!ev.contains(noise), "{noise}: {ev}");
+    }
 }

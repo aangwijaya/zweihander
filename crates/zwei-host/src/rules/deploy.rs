@@ -85,7 +85,7 @@ const SECRET_DOTFILES: &[&str] = &[
 ];
 
 const SECRET_EXTENSIONS: &[&str] = &[
-    "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "tfvars",
+    "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "tfvars",
 ];
 
 const SECRET_SEGMENTS: &[&str] = &[
@@ -131,6 +131,11 @@ pub fn is_secret_like_name(name: &str) -> bool {
         .rsplit_once('.')
         .is_some_and(|(_, ext)| SECRET_EXTENSIONS.contains(&ext))
     {
+        return true;
+    }
+    // `.pem` holds public certificates as often as keys (`fullchain.pem`,
+    // `cacert.pem`); only a name that says key counts (`privkey.pem`).
+    if lower.ends_with(".pem") && (lower.contains("key") || lower.contains("priv")) {
         return true;
     }
     if lower
@@ -247,9 +252,28 @@ fn relative_depth(path: &Path, root: &Path) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// Installed dependencies ship their own test keys and CA bundles
+/// (`node_modules/ws/test/fixtures/key.pem`, `certifi/cacert.pem`); they are
+/// not the host's secrets.
+const DEPENDENCY_DIRS: &[&str] = &[
+    "node_modules",
+    "site-packages",
+    "dist-packages",
+    "vendor",
+    ".git",
+    "__pycache__",
+];
+
+fn in_dependency_dir(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(n) => n.to_str().is_some_and(|n| DEPENDENCY_DIRS.contains(&n)),
+        _ => false,
+    })
+}
+
 fn check_entry(ctx: &Ctx<'_>, entry: &WalkEntry, out: &mut Vec<Finding>) {
     let meta = &entry.meta;
-    if !meta.file_type().is_file() {
+    if !meta.file_type().is_file() || in_dependency_dir(&entry.path) {
         return;
     }
     let Some(name) = entry.path.file_name().and_then(|n| n.to_str()) else {
