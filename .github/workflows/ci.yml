@@ -9,25 +9,95 @@ on:
 permissions:
   contents: read
 jobs:
-  rust:
+  # lint, test and supply-chain run in parallel. Each lint/test job keeps its own cache: clippy and
+  # test build different artifacts, and one shared key would let the last writer win.
+  lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       # Pinned to a commit, not a tag: a moved tag can't change what runs here. v7.0.1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # First-party cache, pinned like checkout. v6.1.0.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-lint-rust-1.98.1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-lint-rust-1.98.1-
       - name: Toolchain (same as the sandbox image)
         run: |
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy
           rustup default 1.98.1
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - name: Tools (pinned versions)
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-test-rust-1.98.1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-test-rust-1.98.1-
+      - name: Toolchain (same as the sandbox image)
         run: |
-          cargo install --locked cargo-deny --version 0.22.3
-          cargo install --locked cargo-audit --version 0.23.0
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - run: cargo test
+  # Prebuilt release binaries, checked against digests taken from the GitHub release API
+  # on 2026-12-16, instead of five minutes of cargo install.
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain (same as the sandbox image)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - name: Tools (cargo-deny 0.22.3, cargo-audit 0.23.0, prebuilt and checksummed)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/tools"
+          mkdir -p "$dir/dl" "$dir/x" "$dir/bin"
+          cd "$dir/dl"
+          curl -fsSL -o cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL -o cargo-audit.tgz https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz
+          printf '%s  %s\n' \
+            f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c cargo-deny.tar.gz \
+            4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811 cargo-audit.tgz \
+            | sha256sum -c -
+          tar -xzf cargo-deny.tar.gz -C "$dir/x"
+          tar -xzf cargo-audit.tgz -C "$dir/x"
+          for t in cargo-deny cargo-audit; do
+            found=$(find "$dir/x" -type f -name "$t")
+            [ "$(printf '%s\n' "$found" | grep -c .)" -eq 1 ] || { echo "::error::expected one $t binary, found: $found"; exit 1; }
+            install -m 0755 "$found" "$dir/bin/$t"
+          done
+          echo "$dir/bin" >> "$GITHUB_PATH"
+      - run: cargo deny --version && cargo audit --version
       - run: cargo deny check
       - run: cargo audit
   # M6W: build the web version and hold the built files to the same policy as the sources.

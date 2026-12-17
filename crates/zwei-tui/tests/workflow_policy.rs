@@ -99,14 +99,27 @@ fn every_checkout_disables_persisted_credentials() {
     }
 }
 
+/// The `- run:` commands of a job body, without comments.
+fn run_cmds(body: &str) -> Vec<String> {
+    body.lines()
+        .map(|l| code(l).trim())
+        .filter_map(|l| l.strip_prefix("- run:"))
+        .map(|c| c.trim().to_string())
+        .collect()
+}
+
 #[test]
 fn ci_runs_deny_audit_self_scan_and_uploads_sarif() {
     let text = ci();
+    let sc = run_cmds(&job(&text, "supply-chain"));
     assert!(
-        text.contains("cargo deny check"),
-        "missing cargo deny check"
+        sc.iter().any(|c| c == "cargo deny check"),
+        "supply-chain must run cargo deny check: {sc:?}"
     );
-    assert!(text.contains("cargo audit"), "missing cargo audit");
+    assert!(
+        sc.iter().any(|c| c == "cargo audit"),
+        "supply-chain must run cargo audit: {sc:?}"
+    );
     assert!(
         text.lines()
             .any(|l| l.contains("zwei code .") && l.contains("--fail-on high")),
@@ -817,5 +830,142 @@ fn site_build_steps_cannot_be_skipped_or_soft_fail() {
                 "{name}: `{line}` could skip or soften a build or policy step"
             );
         }
+    }
+}
+
+// ---- zweihander#150: CI split into parallel jobs, cache, prebuilt tools ----
+
+const CACHE_PIN: &str = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const DENY_URL: &str = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz";
+const DENY_SHA: &str = "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c";
+const AUDIT_URL: &str = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz";
+const AUDIT_SHA: &str = "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811";
+
+#[test]
+fn ci_splits_rust_into_lint_test_and_supply_chain() {
+    let text = ci();
+    let lint = run_cmds(&job(&text, "lint"));
+    assert!(
+        lint.iter().any(|c| c == "cargo fmt --check"),
+        "lint must run cargo fmt --check: {lint:?}"
+    );
+    assert!(
+        lint.iter()
+            .any(|c| c == "cargo clippy --all-targets -- -D warnings"),
+        "lint must run clippy with -D warnings: {lint:?}"
+    );
+    let test = run_cmds(&job(&text, "test"));
+    assert!(
+        test.iter().any(|c| c == "cargo test"),
+        "test must run cargo test: {test:?}"
+    );
+    job(&text, "supply-chain");
+    assert!(
+        !jobs(&text).iter().any(|(j, _)| j == "rust"),
+        "the old `rust` job must be split, not kept"
+    );
+}
+
+#[test]
+fn ci_actions_are_checkout_sarif_and_the_pinned_cache_only() {
+    let text = ci();
+    let allowed = [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",
+        CACHE_PIN,
+    ];
+    for line in text.lines() {
+        let t = code(line).trim_start().trim_start_matches("- ");
+        if let Some(spec) = t.strip_prefix("uses:") {
+            let spec = spec.trim();
+            assert!(
+                allowed.contains(&spec),
+                "ci.yml: unexpected action `{spec}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn lint_and_test_cache_cargo_and_target_by_lockfile() {
+    let text = ci();
+    for name in ["lint", "test"] {
+        let body = job(&text, name);
+        let lines: Vec<String> = body.lines().map(|l| code(l).trim().to_string()).collect();
+        assert!(
+            lines.iter().any(|l| l == &format!("- uses: {CACHE_PIN}")),
+            "{name}: no actions/cache step pinned to {CACHE_PIN}"
+        );
+        for p in [
+            "~/.cargo/registry/index",
+            "~/.cargo/registry/cache",
+            "~/.cargo/git/db",
+            "target",
+        ] {
+            assert!(lines.iter().any(|l| l == p), "{name}: cache lacks path {p}");
+        }
+        let key = format!(
+            "key: ${{{{ runner.os }}}}-{name}-rust-1.98.1-${{{{ hashFiles('Cargo.lock') }}}}"
+        );
+        assert!(lines.contains(&key), "{name}: cache key must be `{key}`");
+        let restore = format!("${{{{ runner.os }}}}-{name}-rust-1.98.1-");
+        assert!(
+            lines.contains(&restore),
+            "{name}: restore-keys must list `{restore}`"
+        );
+        for v in [
+            "CARGO_PROFILE_DEV_DEBUG: line-tables-only",
+            "CARGO_PROFILE_TEST_DEBUG: line-tables-only",
+        ] {
+            assert!(lines.iter().any(|l| l == v), "{name}: missing env `{v}`");
+        }
+    }
+}
+
+#[test]
+fn supply_chain_uses_checksummed_prebuilt_tools() {
+    let text = ci();
+    let body = job(&text, "supply-chain");
+    for (url, sha) in [(DENY_URL, DENY_SHA), (AUDIT_URL, AUDIT_SHA)] {
+        assert!(
+            body.lines()
+                .any(|l| code(l).contains("curl -fsSL") && code(l).contains(url)),
+            "supply-chain must `curl -fsSL {url}`"
+        );
+        assert!(body.contains(sha), "supply-chain lacks sha256 {sha}");
+    }
+    let lines: Vec<&str> = body.lines().map(|l| code(l).trim()).collect();
+    let check = lines
+        .iter()
+        .position(|l| l.contains("sha256sum -c"))
+        .expect("supply-chain must run sha256sum -c");
+    for use_ in ["tar ", "cargo deny check", "cargo audit"] {
+        let at = lines
+            .iter()
+            .position(|l| l.contains(use_))
+            .unwrap_or_else(|| panic!("supply-chain lacks `{use_}`"));
+        assert!(check < at, "sha256sum -c must come before `{use_}`");
+    }
+    for line in text.lines() {
+        let l = code(line);
+        assert!(
+            !(l.contains("cargo install")
+                && (l.contains("cargo-deny") || l.contains("cargo-audit"))),
+            "ci.yml still builds a tool from source: {l}"
+        );
+    }
+}
+
+#[test]
+fn ci_grants_no_write_permission_outside_self_scan() {
+    let text = ci();
+    for (name, body) in jobs(&text) {
+        if name == "self-scan" {
+            continue;
+        }
+        assert!(
+            !body.lines().any(|l| code(l).trim().ends_with(": write")),
+            "job `{name}` grants a write permission"
+        );
     }
 }
