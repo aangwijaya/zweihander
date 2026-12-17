@@ -9,6 +9,7 @@ pub mod app;
 pub mod ci;
 pub mod cli;
 pub mod context;
+pub mod host;
 pub mod scan;
 pub mod text;
 pub mod theme;
@@ -71,6 +72,7 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
         Mode::CodingAgents => {
             scan::scan_coding_agents(command.lang, command.shell_history, command.allow_root)?
         }
+        Mode::Host => scan::scan_host(command, io::stdin().is_terminal())?,
         Mode::Default => {
             let mut reports = vec![scan::scan_coding_agents(
                 command.lang,

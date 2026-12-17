@@ -66,6 +66,9 @@ pub fn selected_style() -> Style {
     Style::new().bg(SELECTED_BG)
 }
 
+/// Warnings in the header, e.g. `unprivileged — press R` (yellow).
+pub const WARN: Color = MEDIUM_FG;
+
 /// Style of a Hardening Score: red < 50, yellow < 80, plain text ≥ 80.
 pub fn score_style(score: u8) -> Style {
     let fg = match score {

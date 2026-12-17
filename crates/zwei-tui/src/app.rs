@@ -35,6 +35,8 @@ pub enum Action {
     None,
     Quit,
     Rescan,
+    /// `R` in `zwei host`: leave the TUI, `sudo -v`, rescan as root.
+    SudoRescan,
     Export(ExportFormat),
     /// Open `file` (the real path, not the escaped one) at `line`.
     Edit {
@@ -156,6 +158,8 @@ pub struct App {
     /// The scanned repo as the header shows it (resolved, `~` for home), when
     /// this session scanned one; a saved Report keeps its own path.
     code_root: Option<String>,
+    /// A live `zwei host` session: `R` rescans with sudo.
+    sudo_rescan: bool,
 
     panel: Panel,
     mode: Mode,
@@ -196,6 +200,7 @@ impl App {
             detail_scroll: 0,
             detail_width: 0,
             code_root: None,
+            sudo_rescan: false,
             panel: Panel::Findings,
             mode: Mode::Normal,
             menu_row: 0,
@@ -360,6 +365,13 @@ impl App {
     /// Show `shown` as the repo path in the header (see [`crate::ui::home_relative`]).
     pub fn set_code_root(&mut self, shown: String) {
         self.code_root = Some(shown);
+    }
+    /// Turn on `R` (rescan with sudo); only a live `zwei host` session does.
+    pub fn set_sudo_rescan(&mut self, on: bool) {
+        self.sudo_rescan = on;
+    }
+    pub fn sudo_rescan(&self) -> bool {
+        self.sudo_rescan
     }
     pub fn code_root(&self) -> Option<&str> {
         self.code_root.as_deref()
@@ -693,6 +705,13 @@ impl App {
                     self.notify("Scan already running");
                 } else {
                     return Action::Rescan;
+                }
+            }
+            KeyCode::Char('R') if self.sudo_rescan => {
+                if self.scanning {
+                    self.notify("Scan already running");
+                } else {
+                    return Action::SudoRescan;
                 }
             }
             KeyCode::Char('x') => return self.edit_action(),
