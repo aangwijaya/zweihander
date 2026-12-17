@@ -653,3 +653,37 @@ fn iptables_fallback_reports_a_public_bind_address_too() {
     assert!(ev.contains("203.0.113.5"), "{ev}");
     assert!(!ev.contains(":5432"), "{ev}");
 }
+
+/// Real `nft -j list ruleset` from Ubuntu 24.04 (nft 1.0.9, Docker through
+/// iptables-nft) with `docker run -p 8080:80`, taken on the M7 acceptance VM
+/// (2026-12-18). The DNAT target is an opaque `{"xt": {"type": "target",
+/// "name": "DNAT"}}`; the nft path must still see the published port and must
+/// not depend on the iptables fallback.
+#[test]
+fn nft_path_reads_docker_xt_dnat_from_ubuntu_2404() {
+    let ruleset = zwei_host::parse::nft::parse_nft_json(fixture_bytes("ubuntu2404_docker_xt.json"))
+        .expect("real nft JSON parses");
+    assert!(
+        ruleset
+            .rules
+            .iter()
+            .any(|r| r.table == "nat" && r.chain == "DOCKER" && r.dnat.is_some()),
+        "the xt DNAT rule is read as a DNAT"
+    );
+    // nft only: no iptables answer at all, so a pass would be a false one.
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let ev = evidence(&findings);
+    assert!(
+        findings.iter().any(|f| f.status == Status::Fail),
+        "nft alone must report the published port: {findings:#?}"
+    );
+    assert!(ev.contains("0.0.0.0:8080"), "{ev}");
+    assert!(
+        ev.contains("nftables"),
+        "found through nft, not iptables: {ev}"
+    );
+}
