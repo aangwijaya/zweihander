@@ -516,3 +516,30 @@ fn capital_r_asks_for_a_sudo_rescan_only_in_zwei_host() {
     assert_eq!(scanning.on_key(r), Action::None);
     assert!(scanning.toast().is_some());
 }
+
+#[test]
+fn a_link_in_a_writable_folder_is_refused_even_when_its_target_is_safe() {
+    // The link's own folder is checked too: anyone who can write there could
+    // repoint the link at another binary.
+    let (d, exe) = tree();
+    let open = d.path().join("open");
+    fs::create_dir(&open).unwrap();
+    chmod(&open, 0o777);
+    let link = open.join("zwei-host");
+    symlink(&exe, &link).unwrap();
+    let err = check(&link, d.path(), my_uid()).unwrap_err();
+    assert!(err.contains("open"), "{err}");
+}
+
+/// The Host Scanner and `sudo` run with an empty environment, so `LD_PRELOAD`,
+/// `PATH` and the like from the user's shell never reach a root process.
+#[test]
+fn scanner_and_sudo_run_with_a_cleared_environment() {
+    let src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host.rs")).unwrap();
+    for func in ["pub fn run_scanner(", "pub fn sudo_validate("] {
+        let body = src.split(func).nth(1).expect(func);
+        let body = body.split("\npub fn ").next().unwrap();
+        assert!(body.contains(".env_clear()"), "{func} must call env_clear");
+    }
+}

@@ -2,6 +2,11 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+- Host Scanner `zwei-host`: Rules for accounts, SSH (including post-quantum key exchange), setuid files, network listeners, sysctl, firewall and Docker port bypass, and readable secret files
+- `zwei host`: runs the local Host Scanner only from a root-owned path, with sudo, and `R` to rescan as root
+- CI: cache, prebuilt cargo-deny/cargo-audit and parallel jobs
+
 ## 0.1.3
 2026-12-16
 - Web: nama file hasil build memakai hash isi, jadi cache browser tidak lagi mencampur file versi lama dan baru
