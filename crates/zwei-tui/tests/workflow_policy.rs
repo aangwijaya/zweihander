@@ -333,7 +333,13 @@ fn release_builds_both_musl_targets_locked() {
         .map(code)
         .find(|l| l.contains("cargo build"))
         .expect("cargo build step");
-    for want in ["--release", "--locked", "-p zwei-tui", "--target"] {
+    for want in [
+        "--release",
+        "--locked",
+        "-p zwei-tui",
+        "-p zwei-host",
+        "--target",
+    ] {
         assert!(cmd.contains(want), "build command lacks {want}: {cmd}");
     }
 }
@@ -425,8 +431,8 @@ fn release_checks_tag_against_version_before_building() {
     );
 }
 
-/// The files the Archive step copies next to the binary, joining `\` continuation lines.
-fn archived_files(build: &str) -> Vec<String> {
+/// Everything the Archive step's `cp` copies (binaries and files), joining `\` continuation lines.
+fn archived_sources(build: &str) -> Vec<String> {
     let mut cmd = String::new();
     let mut lines = build
         .lines()
@@ -451,10 +457,124 @@ fn archived_files(build: &str) -> Vec<String> {
         "\"$dir/\"",
         "cp must copy into the archive folder"
     );
-    words[2..words.len() - 1]
+    words[1..words.len() - 1]
         .iter()
         .map(|w| w.to_string())
         .collect()
+}
+
+/// The repo files the Archive step copies next to the binaries.
+fn archived_files(build: &str) -> Vec<String> {
+    archived_sources(build)
+        .into_iter()
+        .filter(|w| !w.starts_with("\"target/"))
+        .collect()
+}
+
+/// M7.10: every archive holds both `zwei` and the Host Scanner `zwei-host`.
+#[test]
+fn release_archive_ships_zwei_and_zwei_host() {
+    let build = job(&release(), "build");
+    let bins: Vec<String> = archived_sources(&build)
+        .into_iter()
+        .filter(|w| w.starts_with("\"target/"))
+        .collect();
+    assert_eq!(
+        bins,
+        [
+            "\"target/$TARGET/release/zwei\"",
+            "\"target/$TARGET/release/zwei-host\"",
+        ],
+        "the archive must ship both binaries built for the matrix target"
+    );
+}
+
+// ---- M7.10: README "Host" section and scripts/m7-acceptance.sh ----
+
+/// The README section under `## Host`, up to the next `## ` heading.
+fn readme_host_section() -> String {
+    let text = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            inside = line.trim() == "## Host";
+            continue;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(!out.trim().is_empty(), "README.md has no `## Host` section");
+    out
+}
+
+#[test]
+fn readme_host_section_installs_as_root_and_states_limits() {
+    let host = readme_host_section();
+    for want in [
+        "sudo install -o root -g root -m 0755",
+        "/usr/local/bin/",
+        "zwei host",
+        "WSL",
+    ] {
+        assert!(host.contains(want), "README `## Host` lacks `{want}`");
+    }
+}
+
+#[test]
+fn acceptance_script_checks_each_step_and_cleans_up() {
+    let path = root().join("scripts/m7-acceptance.sh");
+    let text = fs::read_to_string(&path).expect("scripts/m7-acceptance.sh");
+    assert!(text.starts_with("#!/usr/bin/env bash\n"), "bash shebang");
+    let lines = code_lines(&text);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "set -uo pipefail" || l == "set -euo pipefail"),
+        "the script must run with -u and pipefail"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("trap cleanup EXIT")),
+        "the script must undo its changes on exit (trap cleanup EXIT)"
+    );
+    for want in [
+        "zwei-host scan --format json",
+        "--format jsonl | head -1",
+        "--only",
+        "firewall.docker_bypass",
+        "firewall.active",
+        "deploy.app_root",
+        "fs.suid_dangerous",
+        "deploy.env_readable",
+        "needs root",
+        "-p 8080:80",
+        "-p 127.0.0.1:5432:5432",
+        ":8443:443",
+        "docker rm -f",
+        "chmod g+w /usr/local/bin/zwei-host",
+        "chmod g-w /usr/local/bin/zwei-host",
+        "unprivileged",
+    ] {
+        assert!(
+            text.contains(want),
+            "scripts/m7-acceptance.sh lacks `{want}`"
+        );
+    }
+    for bad in [
+        "curl ",
+        "wget ",
+        "apt-get install",
+        "apt install",
+        "ufw enable",
+        "ufw disable",
+    ] {
+        assert!(
+            !lines.iter().any(|l| l.contains(bad)),
+            "scripts/m7-acceptance.sh must not run `{bad}`"
+        );
+    }
 }
 
 #[test]
