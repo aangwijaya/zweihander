@@ -214,3 +214,56 @@ fn generic_not_files_field_excludes_matching_paths() {
     assert!(!rule.applies_to("go.sum"));
     assert!(!rule.applies_to("sub/go.sum"));
 }
+
+/// Through the full `scan_files` path, where risky locations raise secrets to
+/// at least High: a loopback URL in `.env.sample` or a spec file stays Low
+/// (#163 decision), while a remote URL there is still Critical.
+#[test]
+fn loopback_url_stays_low_in_risky_locations_through_a_full_scan() {
+    use zwei_code::{ScanOpts, scan_files};
+    use zwei_core::Target;
+    let target = Target::Codebase {
+        path: "x".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let files = vec![
+        (
+            ".env.sample".to_string(),
+            "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/app\n".to_string(),
+        ),
+        (
+            "src/db.spec.ts".to_string(),
+            "const url = 'postgres://app:FAKEpass9x@localhost:5432/test';\n".to_string(),
+        ),
+        (
+            "tests/remote.ts".to_string(),
+            "const url = 'postgres://app:FAKEpass9x@db.internal:5432/app';\n".to_string(),
+        ),
+    ];
+    let findings = scan_files(files, target, None, &ScanOpts::default(), &mut |_| {})
+        .expect("scan")
+        .findings;
+    let sev = |file: &str, rule: &str| {
+        findings
+            .iter()
+            .find(|f| f.rule_id == rule && f.location.as_ref().is_some_and(|l| l.file == file))
+            .map(|f| f.severity)
+    };
+    let local = "secrets.database_url_password_local";
+    assert_eq!(
+        sev(".env.sample", local),
+        Some(Severity::Low),
+        "{findings:#?}"
+    );
+    assert_eq!(
+        sev("src/db.spec.ts", local),
+        Some(Severity::Low),
+        "{findings:#?}"
+    );
+    assert_eq!(
+        sev("tests/remote.ts", "secrets.database_url_password"),
+        Some(Severity::Critical)
+    );
+    assert!(sev(".env.sample", "secrets.database_url_password").is_none());
+}

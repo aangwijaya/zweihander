@@ -74,8 +74,8 @@ description = { en = "Without enable row level security the table is reachable b
 # (https://supabase.com/docs/guides/database/postgres/row-level-security).
 # A `for select to authenticated using (true)` policy is only Medium: any user
 # who can sign up can read every row, which is fine only for shared read-only
-# data. anon/public, insert/update/delete/all, default ALL, and with check
-# (true) stay High.
+# data. anon/public, insert/update/delete/all, default ALL, with check (true),
+# and a policy with no TO clause (TO defaults to PUBLIC) stay High.
 [[rule]]
 id = "client_exposure.supabase_policy_true"
 category = "client_exposure"
@@ -83,7 +83,7 @@ severity = "high"
 confidence = "high"
 exposure = "internet"
 files = ["*.sql"]
-pattern = '''(?i)(?:create\s+policy\b[^;]{0,800}?(?:\bto\s+[^;]{0,80}?\b(?:anon|public)\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bfor\s+(?:insert|update|delete|all)\b[^;]{0,400}?\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?with\s+check\s*\(\s*true\s*\))|create\s+policy\s+(?:"[^"]*"|\w+)\s+on\s+[\w."]+\s*(?:as\s+(?:permissive|restrictive)\s*)?to\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\)))'''
+pattern = '''(?i)(?:create\s+policy\b[^;]{0,800}?(?:\bto\s+[^;]{0,80}?\b(?:anon|public)\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bfor\s+(?:insert|update|delete|all)\b[^;]{0,400}?\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|\bto\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?with\s+check\s*\(\s*true\s*\))|create\s+policy\s+(?:"[^"]*"|\w+)\s+on\s+[\w."]+\s*(?:as\s+(?:permissive|restrictive)\s*)?to\s+[^;]{0,80}?\bauthenticated\b[^;]{0,400}?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\))|create\s+policy\s+(?:"[^"]*"|\w+)\s+on\s+[\w."]+\s*(?:as\s+(?:permissive|restrictive)\s*)?(?:for\s+(?:all|select|insert|update|delete)\s*)?(?:using\s*\(\s*true\s*\)|with\s+check\s*\(\s*true\s*\)))'''
 source = "https://www.postgresql.org/docs/current/sql-createpolicy.html; https://supabase.com/docs/guides/database/postgres/row-level-security"
 cwe = ["CWE-284"]
 owasp = ["A01:2021"]

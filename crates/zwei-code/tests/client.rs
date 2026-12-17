@@ -386,3 +386,68 @@ fn client_exposure_rules_have_expected_fields() {
         assert_eq!(rule.exposure, Exposure::Internet, "{id}: exposure");
     }
 }
+
+/// Each policy shape and the Rule (and severity) it must give. A policy with
+/// no TO clause applies to PUBLIC (PostgreSQL CREATE POLICY), so anyone,
+/// signed in or not, reads every row: High.
+#[test]
+fn supabase_policy_shapes_get_the_right_rule() {
+    let rules = rules();
+    let cases = [
+        (
+            "create policy \"a\" on public.docs for select to authenticated using (true);",
+            Some((
+                "client_exposure.supabase_policy_true_authenticated_select",
+                Severity::Medium,
+            )),
+        ),
+        (
+            "create policy \"b\" on public.docs for select to anon using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"c\" on public.docs for all to authenticated using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"d\" on public.docs to authenticated using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"e\" on public.docs for select to authenticated, anon using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"f\" on public.docs for select using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy f2 on docs using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"g\" on public.docs for insert to authenticated with check (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"h\" on public.docs for select to authenticated using (auth.uid() = owner);",
+            None,
+        ),
+        (
+            "create policy \"i\" on public.docs for select using (auth.uid() = owner);",
+            None,
+        ),
+    ];
+    for (sql, want) in cases {
+        let found: Vec<(String, Severity)> =
+            scan_text(&rules, "supabase/migrations/1.sql", sql, Lang::En)
+                .into_iter()
+                .filter(|f| f.rule_id.starts_with("client_exposure.supabase_policy"))
+                .map(|f| (f.rule_id, f.severity))
+                .collect();
+        match want {
+            Some((id, sev)) => assert_eq!(found, vec![(id.to_string(), sev)], "{sql}"),
+            None => assert!(found.is_empty(), "{sql}: {found:?}"),
+        }
+    }
+}
