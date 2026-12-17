@@ -1036,6 +1036,11 @@ impl App {
                 }
                 if !self.scanning {
                     k.push(("r", "rescan"));
+                    // Shift+R: easy to miss when only `r` is listed (seen in
+                    // the M7 acceptance run).
+                    if self.sudo_rescan {
+                        k.push(("R", "rescan as root"));
+                    }
                 }
                 if self.report.is_some() {
                     k.push(("e", "export"));

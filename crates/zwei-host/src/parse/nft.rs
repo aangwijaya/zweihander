@@ -189,12 +189,33 @@ fn parse_rule(obj: &serde_json::Map<String, Value>) -> Option<NftRule> {
             {
                 rule.dnat = Some(parsed);
             }
+            // iptables-nft (Docker on Ubuntu 24.04, nft 1.0.9) writes the
+            // DNAT target as an opaque `xt` statement: the container address
+            // is not in the JSON, but it is still a DNAT. The host port and
+            // bind address stay readable as native matches.
+            if rule.dnat.is_none() && is_xt_dnat(stmt) {
+                rule.dnat = Some(NftDnat {
+                    addr: String::new(),
+                    port: None,
+                    family: None,
+                });
+            }
             if let Some(verdict) = parse_verdict(stmt) {
                 rule.verdict = Some(verdict);
             }
         }
     }
     Some(rule)
+}
+
+fn is_xt_dnat(stmt: &serde_json::Map<String, Value>) -> bool {
+    stmt.get("xt").and_then(Value::as_object).is_some_and(|xt| {
+        xt.get("type").and_then(Value::as_str) == Some("target")
+            && xt
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case("DNAT"))
+    })
 }
 
 fn parse_match(obj: &serde_json::Map<String, Value>) -> Option<NftMatch> {

@@ -543,3 +543,18 @@ fn scanner_and_sudo_run_with_a_cleared_environment() {
         assert!(body.contains(".env_clear()"), "{func} must call env_clear");
     }
 }
+
+#[test]
+fn footer_lists_shift_r_only_when_sudo_rescan_is_on() {
+    let keys = |a: &App| a.key_hints().iter().map(|h| h.0).collect::<Vec<_>>();
+    assert!(
+        keys(&loaded(true)).contains(&"R"),
+        "{:?}",
+        keys(&loaded(true))
+    );
+    assert!(
+        !keys(&loaded(false)).contains(&"R"),
+        "{:?}",
+        keys(&loaded(false))
+    );
+}
