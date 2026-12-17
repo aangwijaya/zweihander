@@ -68,8 +68,8 @@ static FIREWALL_DOCKER_BYPASS: RuleDef = RuleDef {
         "Docker mem-publish port container melewati firewall host",
     ),
     description: (
-        "Reads Docker NAT DNAT rules from nftables (table nat, chain DOCKER), with an iptables -t nat -S DOCKER fallback, to find container ports published to 0.0.0.0. Docker inserts these DNAT rules ahead of UFW/firewalld, and the rule works with userland-proxy off because it reads NAT rather than listeners. Exposure assumes no cloud firewall in front of the host.",
-        "Membaca aturan NAT DNAT Docker dari nftables (tabel nat, chain DOCKER), dengan fallback iptables -t nat -S DOCKER, untuk menemukan port container yang dipublish ke 0.0.0.0. Docker menyisipkan aturan DNAT ini di depan UFW/firewalld, dan Rule ini tetap bekerja saat userland-proxy dimatikan karena membaca NAT, bukan listener. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
+        "Reads Docker NAT DNAT rules from nftables (table nat, chain DOCKER), with an iptables -t nat -S DOCKER fallback, to find container ports published to a non-loopback address (0.0.0.0 or a specific public or LAN IP). Docker inserts these DNAT rules ahead of UFW/firewalld, and the rule works with userland-proxy off because it reads NAT rather than listeners. Exposure assumes no cloud firewall in front of the host.",
+        "Membaca aturan NAT DNAT Docker dari nftables (tabel nat, chain DOCKER), dengan fallback iptables -t nat -S DOCKER, untuk menemukan port container yang dipublish ke alamat non-loopback (0.0.0.0 atau IP publik/LAN tertentu). Docker menyisipkan aturan DNAT ini di depan UFW/firewalld, dan Rule ini tetap bekerja saat userland-proxy dimatikan karena membaca NAT, bukan listener. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
     ),
     remediation: (
         "Publish ports only on loopback (`-p 127.0.0.1:PORT:PORT`) or do not publish them at all, and filter forwarded container traffic explicitly in the DOCKER-USER chain; do not rely on UFW to block Docker ports.",
@@ -379,6 +379,9 @@ fn active(ctx: &Ctx<'_>) -> Vec<Finding> {
 #[derive(Debug, Clone)]
 struct DockerExposure {
     source: String,
+    /// Address the port is published on: `0.0.0.0` when the rule has no
+    /// destination match, else the first non-loopback destination.
+    bind: String,
     protocol: String,
     host_port: Option<u16>,
     host_port_text: Option<String>,
@@ -404,8 +407,12 @@ impl DockerExposure {
             sanitize(&self.target, 120)
         };
         format!(
-            "{}: {} 0.0.0.0:{} -> DNAT {}",
-            self.source, protocol, port, target
+            "{}: {} {}:{} -> DNAT {}",
+            self.source,
+            protocol,
+            sanitize(&self.bind, 64),
+            port,
+            target
         )
     }
 }
@@ -436,6 +443,16 @@ fn is_wildcard_destination(value: &str) -> bool {
     false
 }
 
+/// A DNAT destination only reachable from this host: 127.0.0.0/8 or ::1.
+/// Anything else (0.0.0.0, a public or LAN address) is reachable from outside
+/// and skips the filter chains UFW and firewalld manage.
+fn is_loopback_destination(value: &str) -> bool {
+    let value = value.trim().trim_matches('"');
+    let addr = value.split_once('/').map_or(value, |(a, _)| a).trim();
+    addr.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn is_equality_op(op: &str) -> bool {
     op == "==" || op.eq_ignore_ascii_case("eq") || op.eq_ignore_ascii_case("in")
 }
@@ -450,19 +467,19 @@ fn is_daddr_match(m: &NftMatch) -> bool {
 
 fn destination_allows_all_nft(matches: &[NftMatch]) -> bool {
     let mut positive_seen = false;
-    let mut positive_all_wildcard = true;
+    let mut positive_reachable = false;
     for m in matches.iter().filter(|m| is_daddr_match(m)) {
         if is_equality_op(&m.op) {
             positive_seen = true;
-            if m.right.is_empty() || !m.right.iter().all(|v| is_wildcard_destination(v)) {
-                positive_all_wildcard = false;
+            if m.right.iter().any(|v| !is_loopback_destination(v)) {
+                positive_reachable = true;
             }
         } else if is_inequality_op(&m.op) && m.right.iter().any(|v| is_wildcard_destination(v)) {
             return false;
         }
     }
     if positive_seen {
-        positive_all_wildcard
+        positive_reachable
     } else {
         true
     }
@@ -527,9 +544,18 @@ fn docker_exposures_from_nft(ruleset: &NftRuleset) -> Vec<DockerExposure> {
         if !destination_allows_all_nft(&rule.matches) {
             continue;
         }
+        let bind = rule
+            .matches
+            .iter()
+            .filter(|m| is_daddr_match(m) && is_equality_op(&m.op))
+            .flat_map(|m| m.right.iter())
+            .find(|v| !is_loopback_destination(v))
+            .map(|v| v.trim_matches('"').to_string())
+            .unwrap_or_else(|| "0.0.0.0".to_string());
         let (protocol, host_port, host_port_text) = nft_dport(&rule.matches);
         let target = format_target(&dnat.addr, dnat.port);
         out.push(DockerExposure {
+            bind,
             source: format!("nftables {}/{}", rule.table, rule.chain),
             protocol,
             host_port,
@@ -599,7 +625,7 @@ fn iptables_raw_port(raw: &str) -> Option<u16> {
 }
 
 fn iptables_destination_allows_all(positive: &[String], negative: &[String]) -> bool {
-    if positive.iter().any(|v| !is_wildcard_destination(v)) {
+    if !positive.is_empty() && positive.iter().all(|v| is_loopback_destination(v)) {
         return false;
     }
     if negative.iter().any(|v| is_wildcard_destination(v)) {
@@ -696,8 +722,14 @@ fn parse_docker_dnat_line(line: &str) -> Option<DockerExposure> {
     }
     let target = target_raw.unwrap_or_default();
     let target_port = iptables_raw_port(&target);
+    let bind = positive_dest
+        .iter()
+        .find(|v| !is_loopback_destination(v))
+        .cloned()
+        .unwrap_or_else(|| "0.0.0.0".to_string());
     Some(DockerExposure {
         source: "iptables -t nat -S DOCKER".to_string(),
+        bind,
         protocol,
         host_port,
         host_port_text,
@@ -763,7 +795,7 @@ fn detect_docker(ctx: &Ctx<'_>) -> Result<DockerOutcome, Vec<CmdFailure>> {
                     return Ok(DockerOutcome::Exposed(exposures));
                 }
                 nft_clean = Some(vec![
-                    "nftables nat: no Docker DNAT rule publishes a container port on 0.0.0.0"
+                    "nftables nat: no Docker DNAT rule publishes a container port on a non-loopback address"
                         .to_string(),
                 ]);
             }
@@ -782,7 +814,7 @@ fn detect_docker(ctx: &Ctx<'_>) -> Result<DockerOutcome, Vec<CmdFailure>> {
                 }
                 Ok(_) => {
                     return Ok(DockerOutcome::Clean(vec![
-                        "iptables -t nat -S DOCKER: no Docker DNAT rule publishes a container port on 0.0.0.0"
+                        "iptables -t nat -S DOCKER: no Docker DNAT rule publishes a container port on a non-loopback address"
                             .to_string(),
                     ]));
                 }
@@ -827,7 +859,7 @@ fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
                     .map(|p| p.to_string())
                     .or_else(|| exposure.host_port_text.clone())
                     .unwrap_or_else(|| "?".to_string());
-                let key = format!("{protocol} 0.0.0.0:{port}");
+                let key = format!("{protocol} {}:{port}", exposure.bind);
                 if !seen.insert(key.clone()) {
                     continue;
                 }
@@ -848,7 +880,7 @@ fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
                         .finding(ctx, None, None, pass_key)
                         .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
                         .evidence(
-                            "nftables nat: no Docker DNAT rule publishes a container port on 0.0.0.0",
+                            "nftables nat: no Docker DNAT rule publishes a container port on a non-loopback address",
                         )
                         .pass(),
                 ];

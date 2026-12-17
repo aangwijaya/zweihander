@@ -619,3 +619,37 @@ fn finding_text_follows_language_and_fingerprint_does_not() {
         assert_ne!(e.remediation, i.remediation, "{e:#?}");
     }
 }
+
+/// Real `nft -j list ruleset` output (iptables-nft style Docker NAT rules
+/// recreated in a network namespace, 2026-12-17). A port published to a
+/// specific public or LAN address skips UFW just like one on 0.0.0.0; only a
+/// loopback bind stays local.
+#[test]
+fn docker_bypass_reports_every_non_loopback_bind_address() {
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_runner("docker_bind_addresses.json"),
+        0,
+    );
+    let ev = evidence(&findings);
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    assert!(ev.contains("203.0.113.5:8443"), "{ev}");
+    assert!(ev.contains("10.0.0.7:9200"), "{ev}");
+    assert!(!ev.contains(":5432"), "loopback bind is not a bypass: {ev}");
+}
+
+#[test]
+fn iptables_fallback_reports_a_public_bind_address_too() {
+    let nat = b"-N DOCKER\n-A DOCKER -d 203.0.113.5/32 ! -i docker0 -p tcp -m tcp --dport 8443 -j DNAT --to-destination 172.17.0.5:443\n-A DOCKER -d 127.0.0.1/32 ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.17.0.3:5432\n";
+    let runner = CannedRunner::new().with(IPTABLES, &NAT_DOCKER_ARGS, nat);
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    let ev = evidence(&findings);
+    let fails = findings.iter().filter(|f| f.status == Status::Fail).count();
+    assert_eq!(fails, 1, "{findings:#?}");
+    assert!(ev.contains("203.0.113.5"), "{ev}");
+    assert!(!ev.contains(":5432"), "{ev}");
+}
