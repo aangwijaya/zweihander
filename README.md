@@ -11,7 +11,7 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.1.3. It covers your repo and your own machine.
+> **Status:** v0.2.0. It covers your repo, your own machine and the Linux servers you run the Host Scanner on.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
@@ -58,9 +58,28 @@ Zweihander reads files; it does not run your code, call your services or look at
 - **Only what is on disk.** Settings that live only in a dashboard (Supabase, Firebase) are out of sight, and Coding Agent settings kept in SQLite are reported as skipped, not guessed.
 - **A clean report is not a security audit.** It means none of these Rules matched.
 
+## Host
+
+The Host Scanner, `zwei-host`, is a static, read-only binary that audits a Linux server from the inside: accounts, SSH, filesystem, network, kernel, firewall (including Docker ports published past UFW) and deployed apps. It opens no port, uses no network and never changes what it audits. It ships next to `zwei` in each release archive.
+
+Install it owned by root, in a folder only root can write:
+
+```sh
+sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/
+```
+
+Then run `zwei host` as your normal user. `zwei` looks for the Host Scanner only at `/usr/local/bin/zwei-host` and `/usr/bin/zwei-host`, never through `$PATH`, and refuses to run it (exit 3) when the file or any folder above it is not owned by root or is writable by group or other. It asks for your sudo password before the TUI opens; `--no-sudo` scans without root, and in the TUI `R` rescans with sudo. Without a terminal, `zwei host --format json` prints the Report, and `--only ssh,firewall` limits the groups. The Host Scanner also runs on its own: `sudo zwei-host scan --format json > r.json`, then `zwei --report r.json`.
+
+Limits:
+
+- **Without root,** Rules that read root-only files are `skipped` with "needs root", never guessed.
+- **Linux only.** It reads `/proc`, `/etc`, nftables and iptables.
+- **WSL is not a server.** It runs under WSL2, but SSH, firewall and sysctl there say nothing about a real server; test on a Linux VM or VPS.
+- **Inside the host only.** A cloud firewall or security group in front of the server is out of sight, so Exposure assumes there is none and says so.
+- **Bounded walks.** Large filesystem walks stop at an entry and depth cap and report the Rule as `skipped`, not `pass`.
+
 ## Next
 
-- **Host Scanner** (`zwei-host`): a static, read-only binary that audits a Linux server from the inside (accounts, SSH, filesystem, network, kernel, firewall), without opening a port.
 - **Web:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
 - **Later:** cost guardrails, deeper code rules (auth, crypto, injection, dependencies, supply chain) and attack paths built from combined Findings.
 

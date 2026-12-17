@@ -1,0 +1,7 @@
+# Comment mentions PermitRootLogin=yes and Match
+PERMITROOTLOGIN=yes
+PermitRootLogin no
+PasswordAuthentication = no
+passwordauthentication yes
+KexAlgorithms=mlkem768x25519-sha256
+X11Forwarding no # inline comment

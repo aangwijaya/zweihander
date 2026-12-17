@@ -1,0 +1,3 @@
+# Include fixture: relative to /etc/ssh, ?? and * globs, lexical order.
+Include sshd_config.d/??-*.conf
+PasswordAuthentication no

@@ -1,0 +1,7 @@
+# groups
+root:x:0:
+daemon:x:1:
++@nisgroup::::::
+-@nisgroup::::::
+badgroup:x:notagid:
+docker:FAKEGROUPPW:999:alice, bob ,root

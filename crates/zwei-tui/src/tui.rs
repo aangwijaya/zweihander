@@ -5,6 +5,7 @@
 //! [`crate::scan`]: [`export`], [`export_path`], [`safe_name`],
 //! [`editor_command`] and [`crate::scan::Scans`].
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write};
@@ -25,6 +26,7 @@ use zwei_core::{Area, Lang, Report, Target};
 
 use crate::app::{Action, App, ExportFormat, Panel};
 use crate::cli::{Command, Mode};
+use crate::host;
 use crate::scan::{self, Job, Scans};
 use crate::ui::{self, Areas, Hit};
 use crate::{EXIT_ERROR, EXIT_OK};
@@ -235,6 +237,8 @@ struct Session<'a> {
     /// `<name>` of export files.
     name: String,
     mouse: bool,
+    /// `zwei host`: how the checked Host Scanner runs; `R` turns on sudo.
+    host: RefCell<Option<host::Run>>,
 }
 
 /// Run the TUI. `None` means "not handled: print text instead" (the Report
@@ -247,10 +251,23 @@ pub fn run(command: &Command) -> Option<u8> {
         return None;
     }
 
+    let mut host_run = None;
     let (saved, root) = match &command.mode {
         Mode::Report { file } => (Some(scan::read_report(file).ok()?), None),
         Mode::Code { path } => (None, std::fs::canonicalize(path).ok()),
         Mode::CodingAgents => (None, None),
+        Mode::Host => {
+            // A missing or unsafe Host Scanner: the text path prints why.
+            let scanner = scan::find_host_scanner(command).ok()?;
+            // `sudo -v` before the alternate screen, so its prompt is visible.
+            host_run = Some(host::plan(
+                scanner,
+                command.no_sudo,
+                command.only.clone(),
+                true,
+            ));
+            (None, None)
+        }
         Mode::Default => {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
@@ -262,9 +279,16 @@ pub fn run(command: &Command) -> Option<u8> {
     let session = Session {
         command,
         saved: saved.is_some(),
-        name: export_name(saved.as_ref(), root.as_deref()),
+        name: if host_run.is_some() {
+            std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .map(|h| h.trim().to_string())
+                .unwrap_or_else(|_| "host".into())
+        } else {
+            export_name(saved.as_ref(), root.as_deref())
+        },
         root,
         mouse: !command.no_mouse,
+        host: RefCell::new(host_run),
     };
 
     let mut terminal = match ratatui::try_init() {
@@ -326,6 +350,7 @@ fn export_name(saved: Option<&Report>, root: Option<&Path>) -> String {
                     return user.clone();
                 }
             }
+            Target::Host(info) => return info.hostname.clone(),
             _ => {}
         }
     }
@@ -336,7 +361,8 @@ fn export_name(saved: Option<&Report>, root: Option<&Path>) -> String {
 }
 
 /// The Jobs for the command's mode; a Job that cannot start becomes a toast.
-fn start_scans(app: &mut App, scans: &mut Scans, command: &Command) {
+fn start_scans(app: &mut App, scans: &mut Scans, session: &Session<'_>) {
+    let command = session.command;
     let mut jobs = Vec::new();
     let mut errors = Vec::new();
     let code = |path: &Path, rules: Option<&Path>| {
@@ -344,6 +370,10 @@ fn start_scans(app: &mut App, scans: &mut Scans, command: &Command) {
     };
     match &command.mode {
         Mode::Report { .. } => return,
+        Mode::Host => match session.host.borrow().clone() {
+            Some(run) => jobs.push(Job::host(run)),
+            None => errors.push("Host Scanner not checked".to_string()),
+        },
         Mode::Code { path } => match code(path, command.rules.as_deref()) {
             Ok(job) => jobs.push(job),
             Err(e) => errors.push(e),
@@ -394,8 +424,9 @@ fn event_loop(
     let mut scans = Scans::new();
     match saved {
         Some(report) => app.finish(report),
-        None => start_scans(&mut app, &mut scans, session.command),
+        None => start_scans(&mut app, &mut scans, session),
     }
+    app.set_sudo_rescan(session.host.borrow().is_some());
     let mut areas = Areas::default();
     let mut dirty = true;
     let mut was_scanning = scans.is_running();
@@ -461,7 +492,19 @@ fn act(
             if session.saved {
                 app.notify("Rescan is not available for a saved Report");
             } else {
-                start_scans(app, scans, session.command);
+                start_scans(app, scans, session);
+            }
+        }
+        Action::SudoRescan => {
+            if session.host.borrow().is_none() {
+                app.notify("R is only for zwei host");
+            } else if suspended(terminal, session.mouse, || host::sudo_validate(true))? {
+                if let Some(run) = session.host.borrow_mut().as_mut() {
+                    run.sudo = true;
+                }
+                start_scans(app, scans, session);
+            } else {
+                app.notify("sudo -v failed; still unprivileged");
             }
         }
         Action::Export(format) => {
@@ -531,7 +574,18 @@ fn edit(
             return Ok(());
         }
     };
-    match suspend(terminal, session.mouse, &cmd)? {
+    // The user's own editor, named by the user's own $VISUAL/$EDITOR, so it
+    // keeps the user's environment (TERM, PATH, DISPLAY, locale) the way git
+    // and less do: env_clear would break terminal and GUI editors alike.
+    // Nothing from the scanned repo reaches the program name or the
+    // environment; the file is an absolute, canonical path inside the root.
+    let status = suspended(terminal, session.mouse, || {
+        std::process::Command::new(&cmd.program)
+            .args(&cmd.args)
+            .current_dir(&cmd.cwd)
+            .status()
+    })?;
+    match status {
         Ok(status) if status.success() => {}
         Ok(status) => app.notify(&format!("{} exited with {status}", cmd.program)),
         Err(e) => app.notify(&format!("Cannot run {}: {e}", cmd.program)),
@@ -539,24 +593,16 @@ fn edit(
     Ok(())
 }
 
-/// Leave the TUI (mouse capture, raw mode, alternate screen), run `cmd`,
+/// Leave the TUI (mouse capture, raw mode, alternate screen), run `f`,
 /// then come back and clear. `ratatui::try_init` is not called again.
-fn suspend(
+fn suspended<T>(
     terminal: &mut DefaultTerminal,
     mouse: bool,
-    cmd: &EditorCommand,
-) -> io::Result<io::Result<std::process::ExitStatus>> {
+    f: impl FnOnce() -> T,
+) -> io::Result<T> {
     execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
     disable_raw_mode()?;
-    // The user's own editor, named by the user's own $VISUAL/$EDITOR, so it
-    // keeps the user's environment (TERM, PATH, DISPLAY, locale) the way git
-    // and less do: env_clear would break terminal and GUI editors alike.
-    // Nothing from the scanned repo reaches the program name or the
-    // environment; the file is an absolute, canonical path inside the root.
-    let status = std::process::Command::new(&cmd.program)
-        .args(&cmd.args)
-        .current_dir(&cmd.cwd)
-        .status();
+    let status = f();
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
     if mouse {

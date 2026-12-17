@@ -1,0 +1,689 @@
+//! M7.7 acceptance: nftables JSON parser and `firewall` Rules.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use common::{fixture, my_uid, temp_dir};
+use zwei_core::{Area, Category, Confidence, Exposure, Finding, Lang, Severity, Status};
+use zwei_host::Ctx;
+use zwei_host::engine::{self, Rule};
+use zwei_host::parse::nft::{NftDnat, parse_nft_json};
+use zwei_host::rules;
+use zwei_host::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
+use zwei_host::runner::{CannedRunner, CmdOutput};
+
+const NFT: &str = "/usr/sbin/nft";
+const IPTABLES: &str = "/usr/sbin/iptables";
+const UFW: &str = "/usr/sbin/ufw";
+const NFT_ARGS: [&str; 3] = ["-j", "list", "ruleset"];
+const INPUT_ARGS: [&str; 2] = ["-S", "INPUT"];
+const NAT_DOCKER_ARGS: [&str; 4] = ["-t", "nat", "-S", "DOCKER"];
+const UFW_ARGS: [&str; 1] = ["status"];
+
+fn nonroot_uid() -> u32 {
+    let uid = my_uid();
+    if uid == 0 { 65534 } else { uid }
+}
+
+fn rule(id: &str) -> Rule {
+    rules::all()
+        .into_iter()
+        .find(|r| r.def.id == id)
+        .unwrap_or_else(|| panic!("Rule {id} is registered"))
+}
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    fs::read(fixture(&format!("firewall/{name}"))).expect("read firewall fixture")
+}
+
+fn nft_runner(fixture_name: &str) -> CannedRunner {
+    let body = fixture_bytes(fixture_name);
+    let args: &[&str] = &NFT_ARGS;
+    CannedRunner::new().with(NFT, args, &body)
+}
+
+fn run_with(id: &str, runner: &CannedRunner, euid: u32, lang: Lang) -> Vec<Finding> {
+    let root = temp_dir("firewall-run");
+    let ctx = Ctx::for_test(root, euid, runner).with_lang(lang);
+    engine::run_rule(&rule(id), &ctx)
+}
+
+fn run(id: &str, runner: &CannedRunner, euid: u32) -> Vec<Finding> {
+    run_with(id, runner, euid, Lang::En)
+}
+
+fn evidence(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn permission_denied() -> CmdOutput {
+    CmdOutput {
+        status: Some(1),
+        stdout: Vec::new(),
+        stderr: b"Operation not permitted (you must be root)\n".to_vec(),
+    }
+}
+
+#[test]
+fn firewall_rules_metadata_is_complete_and_bilingual() {
+    let all = rules::all();
+    for id in ["firewall.active", "firewall.docker_bypass"] {
+        let r = all
+            .iter()
+            .find(|r| r.def.id == id)
+            .unwrap_or_else(|| panic!("{id} is registered"));
+        assert_eq!(r.def.group(), "firewall", "{id}");
+        assert_eq!(r.def.category, Category::Firewall, "{id}");
+        assert_eq!(r.def.exposure, Exposure::Internet, "{id}");
+        assert!(!r.def.cwe.is_empty(), "{id} needs a CWE");
+        assert!(
+            !r.def.title.0.is_empty() && !r.def.title.1.is_empty(),
+            "{id}"
+        );
+        assert_ne!(r.def.title.0, r.def.title.1, "{id}");
+        assert!(
+            !r.def.description.0.is_empty() && !r.def.description.1.is_empty(),
+            "{id}"
+        );
+        assert_ne!(r.def.description.0, r.def.description.1, "{id}");
+        assert!(
+            !r.def.remediation.0.is_empty() && !r.def.remediation.1.is_empty(),
+            "{id}"
+        );
+        assert_ne!(r.def.remediation.0, r.def.remediation.1, "{id}");
+        assert_eq!(
+            all.iter().filter(|x| x.def.id == id).count(),
+            1,
+            "{id} must be registered exactly once"
+        );
+    }
+    assert_eq!(rule("firewall.active").def.severity, Severity::High);
+    assert!(matches!(
+        rule("firewall.docker_bypass").def.severity,
+        Severity::High | Severity::Critical
+    ));
+    let only = engine::select(&all, &["firewall".to_string()]);
+    assert_eq!(
+        only.iter().map(|r| r.def.id).collect::<Vec<_>>(),
+        vec!["firewall.active", "firewall.docker_bypass"]
+    );
+}
+
+#[test]
+fn nft_parser_reads_docker_and_ufw_ruleset() {
+    let text = fs::read_to_string(fixture("firewall/docker_ufw.json")).expect("fixture");
+    let rs = parse_nft_json(&text).expect("parse docker+ufw ruleset");
+
+    assert!(
+        rs.tables
+            .iter()
+            .any(|t| t.family == "ip" && t.name == "filter"),
+        "{:#?}",
+        rs.tables
+    );
+    assert!(
+        rs.tables
+            .iter()
+            .any(|t| t.family == "ip" && t.name == "nat"),
+        "{:#?}",
+        rs.tables
+    );
+
+    let input = rs
+        .chains
+        .iter()
+        .find(|c| c.name == "INPUT")
+        .expect("INPUT chain");
+    assert_eq!(input.family, "ip");
+    assert_eq!(input.table, "filter");
+    assert_eq!(input.hook.as_deref(), Some("input"));
+    assert_eq!(input.policy.as_deref(), Some("accept"));
+    assert_eq!(input.kind.as_deref(), Some("filter"));
+
+    let docker = rs
+        .chains
+        .iter()
+        .find(|c| c.table == "nat" && c.name == "DOCKER")
+        .expect("nat DOCKER chain");
+    assert_eq!(docker.family, "ip");
+    assert_eq!(docker.hook, None, "DOCKER is a regular chain");
+
+    let input_rules: Vec<_> = rs
+        .rules
+        .iter()
+        .filter(|r| r.table == "filter" && r.chain == "INPUT")
+        .collect();
+    assert_eq!(input_rules.len(), 2, "{input_rules:#?}");
+    assert_eq!(
+        input_rules[0].verdict.as_deref(),
+        Some("jump:ufw-before-input")
+    );
+
+    let ct_rule = rs
+        .rules
+        .iter()
+        .find(|r| r.matches.iter().any(|m| m.left == "ct.state"))
+        .expect("ct state rule");
+    let ct = ct_rule
+        .matches
+        .iter()
+        .find(|m| m.left == "ct.state")
+        .unwrap();
+    assert_eq!(ct.op, "==");
+    assert_eq!(ct.right, vec!["established", "related"]);
+    assert_eq!(ct_rule.verdict.as_deref(), Some("accept"));
+
+    let docker_rules: Vec<_> = rs
+        .rules
+        .iter()
+        .filter(|r| r.table == "nat" && r.chain == "DOCKER")
+        .collect();
+    assert_eq!(docker_rules.len(), 3, "{docker_rules:#?}");
+
+    let first = docker_rules[0];
+    assert_eq!(
+        first.dnat,
+        Some(NftDnat {
+            addr: "172.17.0.2".to_string(),
+            port: Some(80),
+            family: None,
+        })
+    );
+    assert!(
+        first
+            .matches
+            .iter()
+            .any(|m| { m.left == "meta.l4proto" && m.op == "==" && m.right == vec!["tcp"] })
+    );
+    assert!(
+        first
+            .matches
+            .iter()
+            .any(|m| { m.left == "payload.tcp.dport" && m.op == "==" && m.right == vec!["8080"] })
+    );
+    assert!(
+        first
+            .matches
+            .iter()
+            .any(|m| { m.left == "meta.iifname" && m.op == "!=" && m.right == vec!["docker0"] })
+    );
+
+    let loopback = docker_rules[2];
+    assert!(
+        loopback.matches.iter().any(|m| {
+            m.left == "payload.ip.daddr" && m.op == "==" && m.right == vec!["127.0.0.1"]
+        })
+    );
+
+    let prefix = r#"{
+      "nftables": [{
+        "rule": {
+          "family": "ip", "table": "nat", "chain": "DOCKER",
+          "expr": [
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": {"prefix": {"addr": "127.0.0.1", "len": 32}}}},
+            {"dnat": {"addr": "172.17.0.2", "port": 80}}
+          ]
+        }
+      }]
+    }"#;
+    let parsed = parse_nft_json(prefix).expect("prefix destination");
+    assert_eq!(parsed.rules[0].matches[0].right, vec!["127.0.0.1/32"]);
+}
+
+#[test]
+fn nft_parser_reads_empty_and_policy_drop_rulesets() {
+    let empty = fs::read_to_string(fixture("firewall/empty_ruleset.json")).expect("fixture");
+    let rs = parse_nft_json(&empty).expect("parse empty ruleset");
+    assert!(rs.tables.is_empty(), "{:#?}", rs.tables);
+    assert!(rs.chains.is_empty(), "{:#?}", rs.chains);
+    assert!(rs.rules.is_empty(), "{:#?}", rs.rules);
+
+    let drop = fs::read_to_string(fixture("firewall/policy_drop.json")).expect("fixture");
+    let rs = parse_nft_json(&drop).expect("parse policy drop ruleset");
+    assert_eq!(rs.chains.len(), 1, "{:#?}", rs.chains);
+    assert_eq!(rs.chains[0].name, "input");
+    assert_eq!(rs.chains[0].hook.as_deref(), Some("input"));
+    assert_eq!(rs.chains[0].policy.as_deref(), Some("drop"));
+    assert!(rs.rules.is_empty(), "{:#?}", rs.rules);
+
+    assert!(parse_nft_json("{not json").is_err());
+    assert!(parse_nft_json("{}").is_err());
+    assert!(parse_nft_json(r#"{"nftables": {}}"#).is_err());
+}
+
+#[test]
+fn active_passes_with_docker_ufw_and_policy_drop_nftables() {
+    for name in ["docker_ufw.json", "policy_drop.json"] {
+        let runner = nft_runner(name);
+        let findings = run("firewall.active", &runner, 0);
+        assert_eq!(findings.len(), 1, "{name}: {findings:#?}");
+        let f = &findings[0];
+        assert_eq!(f.rule_id, "firewall.active");
+        assert_eq!(f.area, Area::Host);
+        assert_eq!(f.category, Category::Firewall);
+        assert_eq!(f.status, Status::Pass, "{name}: {f:#?}");
+        assert_eq!(f.severity, Severity::High);
+        assert_eq!(f.exposure, Exposure::Internet);
+        assert!(
+            f.assumptions
+                .iter()
+                .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+            "{f:#?}"
+        );
+        assert_eq!(f.confidence, Confidence::Medium);
+        assert!(!f.needs_root);
+        let ev = evidence(std::slice::from_ref(f));
+        assert!(
+            ev.to_ascii_lowercase().contains("hook input"),
+            "{name}: {ev}"
+        );
+        if name == "policy_drop.json" {
+            assert!(
+                ev.to_ascii_lowercase().contains("policy drop"),
+                "{name}: {ev}"
+            );
+        }
+    }
+}
+
+#[test]
+fn active_fails_with_empty_ruleset_fixture() {
+    let runner = nft_runner("empty_ruleset.json");
+    let findings = run("firewall.active", &runner, 0);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.rule_id, "firewall.active");
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.exposure, Exposure::Internet);
+    assert!(
+        f.assumptions
+            .iter()
+            .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+        "{f:#?}"
+    );
+    assert_eq!(f.confidence, Confidence::Medium);
+    let ev = evidence(std::slice::from_ref(f));
+    assert!(ev.to_ascii_lowercase().contains("no chain"), "{ev}");
+    assert!(ev.contains("hook input"), "{ev}");
+}
+
+#[test]
+fn active_fails_when_input_chain_has_no_rules_and_policy_accept() {
+    let text = br#"{
+      "nftables": [
+        {"chain": {"family": "inet", "table": "filter", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}}
+      ]
+    }"#;
+    let runner = CannedRunner::new().with(NFT, &NFT_ARGS, text);
+    let findings = run("firewall.active", &runner, 0);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    let ev = evidence(std::slice::from_ref(f));
+    assert!(ev.contains("input"), "{ev}");
+    assert!(ev.to_ascii_lowercase().contains("policy accept"), "{ev}");
+}
+
+#[test]
+fn active_falls_back_to_iptables_input() {
+    let active = fixture_bytes("iptables_input_active.txt");
+    let runner = CannedRunner::new().with(IPTABLES, &INPUT_ARGS, &active);
+    let findings = run("firewall.active", &runner, 0);
+    let f = &findings[0];
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(f.status, Status::Pass, "{f:#?}");
+    assert!(
+        evidence(std::slice::from_ref(f)).contains("iptables -S INPUT"),
+        "{f:#?}"
+    );
+
+    let inactive = fixture_bytes("iptables_input_inactive.txt");
+    let runner = CannedRunner::new().with(IPTABLES, &INPUT_ARGS, &inactive);
+    let findings = run("firewall.active", &runner, 0);
+    let f = &findings[0];
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    let ev = evidence(std::slice::from_ref(f));
+    assert!(ev.contains("iptables -S INPUT"), "{ev}");
+    assert!(ev.to_ascii_lowercase().contains("accept"), "{ev}");
+
+    let accept_with_rules = b"-P INPUT ACCEPT\n-A INPUT -i lo -j ACCEPT\n";
+    let runner = CannedRunner::new().with(IPTABLES, &INPUT_ARGS, accept_with_rules);
+    let findings = run("firewall.active", &runner, 0);
+    assert_eq!(findings[0].status, Status::Pass, "{findings:#?}");
+}
+
+#[test]
+fn active_falls_back_to_ufw_status_after_iptables() {
+    let active = fixture_bytes("ufw_status_active.txt");
+    let runner = CannedRunner::new().with(UFW, &UFW_ARGS, &active);
+    let findings = run("firewall.active", &runner, 0);
+    let f = &findings[0];
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(f.status, Status::Pass, "{f:#?}");
+    let ev = evidence(std::slice::from_ref(f));
+    assert!(ev.contains("ufw status"), "{ev}");
+    assert!(ev.to_ascii_lowercase().contains("active"), "{ev}");
+
+    let inactive = fixture_bytes("ufw_status_inactive.txt");
+    let runner = CannedRunner::new().with(UFW, &UFW_ARGS, &inactive);
+    let findings = run("firewall.active", &runner, 0);
+    let f = &findings[0];
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert!(
+        evidence(std::slice::from_ref(f))
+            .to_ascii_lowercase()
+            .contains("inactive")
+    );
+}
+
+#[test]
+fn active_without_root_skips_with_needs_root() {
+    let denied = permission_denied();
+    let runner = CannedRunner::new().with_output(NFT, &NFT_ARGS, denied.clone());
+    let findings = run("firewall.active", &runner, nonroot_uid());
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Skipped, "{f:#?}");
+    assert!(f.needs_root, "{f:#?}");
+    assert!(
+        f.evidence.iter().any(|e| e.contains("needs root")),
+        "{f:#?}"
+    );
+
+    let findings = run("firewall.active", &CannedRunner::new(), nonroot_uid());
+    assert_eq!(findings[0].status, Status::Skipped, "{findings:#?}");
+    assert!(findings[0].needs_root, "{findings:#?}");
+
+    let findings = run("firewall.active", &CannedRunner::new(), 0);
+    assert_eq!(findings[0].status, Status::Skipped, "{findings:#?}");
+    assert!(!findings[0].needs_root, "{findings:#?}");
+}
+
+#[test]
+fn docker_bypass_fails_for_wildcard_nat_dnat_and_ignores_loopback() {
+    let runner = nft_runner("docker_ufw.json");
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+
+    let mut fingerprints = BTreeSet::new();
+    for f in &fails {
+        assert_eq!(f.rule_id, "firewall.docker_bypass");
+        assert_eq!(f.area, Area::Host);
+        assert_eq!(f.category, Category::Firewall);
+        assert_eq!(f.exposure, Exposure::Internet);
+        assert!(
+            f.assumptions
+                .iter()
+                .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+            "{f:#?}"
+        );
+        assert_eq!(f.confidence, Confidence::Medium);
+        assert!(matches!(f.severity, Severity::High | Severity::Critical));
+        assert!(
+            fingerprints.insert(f.fingerprint.clone()),
+            "duplicate fingerprint: {f:#?}"
+        );
+        let ev = evidence(std::slice::from_ref(*f));
+        assert!(ev.contains("0.0.0.0"), "{ev}");
+        assert!(ev.to_ascii_lowercase().contains("nat"), "{ev}");
+    }
+
+    let by_port = |port: &str| {
+        fails
+            .iter()
+            .find(|f| evidence(std::slice::from_ref(**f)).contains(port))
+            .unwrap_or_else(|| panic!("no docker_bypass fail for port {port}: {fails:#?}"))
+    };
+    let web = by_port("8080");
+    assert_eq!(web.severity, Severity::High, "{web:#?}");
+    let web_ev = evidence(std::slice::from_ref(*web));
+    assert!(web_ev.contains("172.17.0.2:80"), "{web_ev}");
+    assert!(web_ev.to_ascii_lowercase().contains("tcp"), "{web_ev}");
+
+    let redis = by_port("6379");
+    assert_eq!(redis.severity, Severity::Critical, "{redis:#?}");
+    assert!(
+        evidence(std::slice::from_ref(*redis)).contains("172.17.0.3:6379"),
+        "{redis:#?}"
+    );
+
+    let all = evidence(&findings);
+    assert!(
+        !all.contains("8081"),
+        "loopback-only publish must be ignored: {all}"
+    );
+    assert!(
+        !all.contains("172.17.0.4"),
+        "loopback-only publish must be ignored: {all}"
+    );
+}
+
+#[test]
+fn docker_bypass_passes_with_empty_and_policy_drop_rulesets() {
+    for name in ["empty_ruleset.json", "policy_drop.json"] {
+        let runner = nft_runner(name);
+        let findings = run("firewall.docker_bypass", &runner, 0);
+        assert_eq!(findings.len(), 1, "{name}: {findings:#?}");
+        let f = &findings[0];
+        assert_eq!(f.rule_id, "firewall.docker_bypass");
+        assert_eq!(f.status, Status::Pass, "{name}: {f:#?}");
+        assert_eq!(f.exposure, Exposure::Internet);
+        assert!(
+            f.assumptions
+                .iter()
+                .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+            "{f:#?}"
+        );
+        assert_eq!(f.confidence, Confidence::Medium);
+        let ev = evidence(std::slice::from_ref(f));
+        assert!(ev.to_ascii_lowercase().contains("docker"), "{name}: {ev}");
+    }
+}
+
+#[test]
+fn docker_bypass_falls_back_to_iptables_nat_docker_without_listeners() {
+    let nat = fixture_bytes("iptables_nat_docker.txt");
+    let runner = CannedRunner::new().with(IPTABLES, &NAT_DOCKER_ARGS, &nat);
+    // No /proc/net fixture: the Rule must read NAT rules, not listeners, so it
+    // still detects the published port when userland-proxy is off.
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    let f = fails[0];
+    assert_eq!(f.rule_id, "firewall.docker_bypass");
+    assert_eq!(f.exposure, Exposure::Internet);
+    assert!(
+        f.assumptions
+            .iter()
+            .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+        "{f:#?}"
+    );
+    let ev = evidence(std::slice::from_ref(f));
+    assert!(ev.contains("iptables -t nat -S DOCKER"), "{ev}");
+    assert!(ev.contains("0.0.0.0"), "{ev}");
+    assert!(ev.contains("5432"), "{ev}");
+    assert!(ev.contains("172.18.0.2:5432"), "{ev}");
+    assert!(
+        !ev.contains("8081"),
+        "loopback-only publish must be ignored: {ev}"
+    );
+    assert!(
+        !ev.contains("172.18.0.3"),
+        "loopback-only publish must be ignored: {ev}"
+    );
+
+    let only_chain = b"-N DOCKER\n";
+    let runner = CannedRunner::new().with(IPTABLES, &NAT_DOCKER_ARGS, only_chain);
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].status, Status::Pass, "{findings:#?}");
+
+    let missing_chain = CmdOutput {
+        status: Some(1),
+        stdout: Vec::new(),
+        stderr: b"iptables: No chain/target/match by that name.\n".to_vec(),
+    };
+    let runner = CannedRunner::new().with_output(IPTABLES, &NAT_DOCKER_ARGS, missing_chain);
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].status, Status::Pass, "{findings:#?}");
+}
+
+#[test]
+fn docker_bypass_falls_back_to_iptables_when_nft_has_no_docker_rules() {
+    let empty = fixture_bytes("empty_ruleset.json");
+    let nat = fixture_bytes("iptables_nat_docker.txt");
+    let runner =
+        CannedRunner::new()
+            .with(NFT, &NFT_ARGS, &empty)
+            .with(IPTABLES, &NAT_DOCKER_ARGS, &nat);
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    let fails = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect::<Vec<_>>();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    assert!(
+        evidence(std::slice::from_ref(fails[0])).contains("iptables -t nat -S DOCKER"),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn docker_bypass_skips_without_root_or_unreadable_commands() {
+    let denied = permission_denied();
+    let runner = CannedRunner::new().with_output(NFT, &NFT_ARGS, denied.clone());
+    let findings = run("firewall.docker_bypass", &runner, nonroot_uid());
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Skipped, "{f:#?}");
+    assert!(f.needs_root, "{f:#?}");
+    assert!(
+        f.evidence.iter().any(|e| e.contains("needs root")),
+        "{f:#?}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &CannedRunner::new(),
+        nonroot_uid(),
+    );
+    assert_eq!(findings[0].status, Status::Skipped, "{findings:#?}");
+    assert!(findings[0].needs_root, "{findings:#?}");
+
+    let findings = run("firewall.docker_bypass", &CannedRunner::new(), 0);
+    assert_eq!(findings[0].status, Status::Skipped, "{findings:#?}");
+    assert!(!findings[0].needs_root, "{findings:#?}");
+}
+
+#[test]
+fn finding_text_follows_language_and_fingerprint_does_not() {
+    let active_runner = nft_runner("empty_ruleset.json");
+    let en = run_with("firewall.active", &active_runner, 0, Lang::En);
+    let id = run_with("firewall.active", &active_runner, 0, Lang::Id);
+    assert_eq!(en.len(), id.len());
+    for (e, i) in en.iter().zip(id.iter()) {
+        assert_eq!(e.fingerprint, i.fingerprint);
+        assert_eq!(e.status, i.status);
+        assert_ne!(e.title, i.title, "{e:#?}");
+        assert_ne!(e.description, i.description, "{e:#?}");
+        assert_ne!(e.remediation, i.remediation, "{e:#?}");
+    }
+
+    let docker_runner = nft_runner("docker_ufw.json");
+    let en = run_with("firewall.docker_bypass", &docker_runner, 0, Lang::En);
+    let id = run_with("firewall.docker_bypass", &docker_runner, 0, Lang::Id);
+    assert_eq!(en.len(), id.len());
+    assert_eq!(en.len(), 2, "{en:#?}");
+    for (e, i) in en.iter().zip(id.iter()) {
+        assert_eq!(e.fingerprint, i.fingerprint);
+        assert_eq!(e.status, i.status);
+        assert_ne!(e.title, i.title, "{e:#?}");
+        assert_ne!(e.description, i.description, "{e:#?}");
+        assert_ne!(e.remediation, i.remediation, "{e:#?}");
+    }
+}
+
+/// Real `nft -j list ruleset` output (iptables-nft style Docker NAT rules
+/// recreated in a network namespace, 2026-12-17). A port published to a
+/// specific public or LAN address skips UFW just like one on 0.0.0.0; only a
+/// loopback bind stays local.
+#[test]
+fn docker_bypass_reports_every_non_loopback_bind_address() {
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_runner("docker_bind_addresses.json"),
+        0,
+    );
+    let ev = evidence(&findings);
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    assert!(ev.contains("203.0.113.5:8443"), "{ev}");
+    assert!(ev.contains("10.0.0.7:9200"), "{ev}");
+    assert!(!ev.contains(":5432"), "loopback bind is not a bypass: {ev}");
+}
+
+#[test]
+fn iptables_fallback_reports_a_public_bind_address_too() {
+    let nat = b"-N DOCKER\n-A DOCKER -d 203.0.113.5/32 ! -i docker0 -p tcp -m tcp --dport 8443 -j DNAT --to-destination 172.17.0.5:443\n-A DOCKER -d 127.0.0.1/32 ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.17.0.3:5432\n";
+    let runner = CannedRunner::new().with(IPTABLES, &NAT_DOCKER_ARGS, nat);
+    let findings = run("firewall.docker_bypass", &runner, 0);
+    let ev = evidence(&findings);
+    let fails = findings.iter().filter(|f| f.status == Status::Fail).count();
+    assert_eq!(fails, 1, "{findings:#?}");
+    assert!(ev.contains("203.0.113.5"), "{ev}");
+    assert!(!ev.contains(":5432"), "{ev}");
+}
+
+/// Real `nft -j list ruleset` from Ubuntu 24.04 (nft 1.0.9, Docker through
+/// iptables-nft) with `docker run -p 8080:80`, taken on the M7 acceptance VM
+/// (2026-12-18). The DNAT target is an opaque `{"xt": {"type": "target",
+/// "name": "DNAT"}}`; the nft path must still see the published port and must
+/// not depend on the iptables fallback.
+#[test]
+fn nft_path_reads_docker_xt_dnat_from_ubuntu_2404() {
+    let ruleset = zwei_host::parse::nft::parse_nft_json(fixture_bytes("ubuntu2404_docker_xt.json"))
+        .expect("real nft JSON parses");
+    assert!(
+        ruleset
+            .rules
+            .iter()
+            .any(|r| r.table == "nat" && r.chain == "DOCKER" && r.dnat.is_some()),
+        "the xt DNAT rule is read as a DNAT"
+    );
+    // nft only: no iptables answer at all, so a pass would be a false one.
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let ev = evidence(&findings);
+    assert!(
+        findings.iter().any(|f| f.status == Status::Fail),
+        "nft alone must report the published port: {findings:#?}"
+    );
+    assert!(ev.contains("0.0.0.0:8080"), "{ev}");
+    assert!(
+        ev.contains("nftables"),
+        "found through nft, not iptables: {ev}"
+    );
+}

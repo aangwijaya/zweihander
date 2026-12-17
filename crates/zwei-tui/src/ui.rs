@@ -377,18 +377,13 @@ fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
                     parts.push(escape_invisible(platform));
                 }
             }
+            // The privilege state follows as its own span (see `privilege_spans`).
             Target::Host(info) => {
-                let privs = if info.euid == 0 {
-                    "root"
-                } else {
-                    "unprivileged"
-                };
                 parts.push(format!(
-                    "{} · {} · {} · {}",
+                    "{} · {} · {}",
                     escape_invisible(&info.hostname),
                     escape_invisible(&info.os),
                     escape_invisible(&info.kernel),
-                    privs
                 ));
             }
             Target::Web { targets, .. } => {
@@ -494,18 +489,43 @@ fn header_content(app: &App) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The privilege state of each Host Target: `root`, or `unprivileged` in
+/// yellow, with `— press R` when `R` can rescan with sudo.
+fn privilege_spans(app: &App) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for target in app.targets() {
+        let Target::Host(info) = target else {
+            continue;
+        };
+        spans.push(Span::styled(" · ", Style::new().fg(theme::TEXT)));
+        if info.euid == 0 {
+            spans.push(Span::styled("root", Style::new().fg(theme::TEXT)));
+        } else if app.sudo_rescan() {
+            spans.push(Span::styled(
+                "unprivileged — press R",
+                Style::new().fg(theme::WARN),
+            ));
+        } else {
+            spans.push(Span::styled("unprivileged", Style::new().fg(theme::WARN)));
+        }
+    }
+    spans
+}
+
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+    let mut title = vec![
+        Span::styled("◆ ZWEIHANDER", Style::new().fg(theme::ACCENT)),
+        Span::styled(" ─ ", Style::new().fg(theme::MUTED)),
+        Span::styled(
+            target_summary(app.targets(), app.code_root()),
+            Style::new().fg(theme::TEXT),
+        ),
+    ];
+    title.extend(privilege_spans(app));
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::BORDER))
-        .title_top(Line::from(vec![
-            Span::styled("◆ ZWEIHANDER", Style::new().fg(theme::ACCENT)),
-            Span::styled(" ─ ", Style::new().fg(theme::MUTED)),
-            Span::styled(
-                target_summary(app.targets(), app.code_root()),
-                Style::new().fg(theme::TEXT),
-            ),
-        ]));
+        .title_top(Line::from(title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(header_content(app), inner);
@@ -886,7 +906,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let head = |s: &str| Line::styled(s.to_string(), Style::new().fg(theme::TEXT));
     lines.push(head("Keys"));
-    let keys: [(&str, &str); 7] = [
+    let mut keys: Vec<(&str, &str)> = vec![
         ("↑↓/jk · PgUp PgDn · g G", "move selection"),
         ("←→/hl · Tab", "switch panel"),
         ("Enter", "detail / toggle area"),
@@ -895,6 +915,9 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         ("/  f  e  x  r", "search · filter · export · edit · rescan"),
         ("? · q / Ctrl+C", "help · quit"),
     ];
+    if app.sudo_rescan() {
+        keys.push(("R", "rescan with sudo"));
+    }
     for (key, desc) in keys {
         lines.push(Line::from(vec![
             Span::styled(format!("  {key}"), Style::new().fg(theme::TEXT)),

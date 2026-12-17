@@ -99,14 +99,27 @@ fn every_checkout_disables_persisted_credentials() {
     }
 }
 
+/// The `- run:` commands of a job body, without comments.
+fn run_cmds(body: &str) -> Vec<String> {
+    body.lines()
+        .map(|l| code(l).trim())
+        .filter_map(|l| l.strip_prefix("- run:"))
+        .map(|c| c.trim().to_string())
+        .collect()
+}
+
 #[test]
 fn ci_runs_deny_audit_self_scan_and_uploads_sarif() {
     let text = ci();
+    let sc = run_cmds(&job(&text, "supply-chain"));
     assert!(
-        text.contains("cargo deny check"),
-        "missing cargo deny check"
+        sc.iter().any(|c| c == "cargo deny check"),
+        "supply-chain must run cargo deny check: {sc:?}"
     );
-    assert!(text.contains("cargo audit"), "missing cargo audit");
+    assert!(
+        sc.iter().any(|c| c == "cargo audit"),
+        "supply-chain must run cargo audit: {sc:?}"
+    );
     assert!(
         text.lines()
             .any(|l| l.contains("zwei code .") && l.contains("--fail-on high")),
@@ -320,7 +333,13 @@ fn release_builds_both_musl_targets_locked() {
         .map(code)
         .find(|l| l.contains("cargo build"))
         .expect("cargo build step");
-    for want in ["--release", "--locked", "-p zwei-tui", "--target"] {
+    for want in [
+        "--release",
+        "--locked",
+        "-p zwei-tui",
+        "-p zwei-host",
+        "--target",
+    ] {
         assert!(cmd.contains(want), "build command lacks {want}: {cmd}");
     }
 }
@@ -412,8 +431,8 @@ fn release_checks_tag_against_version_before_building() {
     );
 }
 
-/// The files the Archive step copies next to the binary, joining `\` continuation lines.
-fn archived_files(build: &str) -> Vec<String> {
+/// Everything the Archive step's `cp` copies (binaries and files), joining `\` continuation lines.
+fn archived_sources(build: &str) -> Vec<String> {
     let mut cmd = String::new();
     let mut lines = build
         .lines()
@@ -438,10 +457,210 @@ fn archived_files(build: &str) -> Vec<String> {
         "\"$dir/\"",
         "cp must copy into the archive folder"
     );
-    words[2..words.len() - 1]
+    words[1..words.len() - 1]
         .iter()
         .map(|w| w.to_string())
         .collect()
+}
+
+/// The repo files the Archive step copies next to the binaries.
+fn archived_files(build: &str) -> Vec<String> {
+    archived_sources(build)
+        .into_iter()
+        .filter(|w| !w.starts_with("\"target/"))
+        .collect()
+}
+
+/// M7.10: every archive holds both `zwei` and the Host Scanner `zwei-host`.
+#[test]
+fn release_archive_ships_zwei_and_zwei_host() {
+    let build = job(&release(), "build");
+    let bins: Vec<String> = archived_sources(&build)
+        .into_iter()
+        .filter(|w| w.starts_with("\"target/"))
+        .collect();
+    assert_eq!(
+        bins,
+        [
+            "\"target/$TARGET/release/zwei\"",
+            "\"target/$TARGET/release/zwei-host\"",
+        ],
+        "the archive must ship both binaries built for the matrix target"
+    );
+}
+
+// ---- M7.10: README "Host" section and scripts/m7-acceptance.sh ----
+
+/// The README section under `## Host`, up to the next `## ` heading.
+fn readme_host_section() -> String {
+    let text = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            inside = line.trim() == "## Host";
+            continue;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(!out.trim().is_empty(), "README.md has no `## Host` section");
+    out
+}
+
+#[test]
+fn readme_host_section_installs_as_root_and_states_limits() {
+    let host = readme_host_section();
+    for want in [
+        "sudo install -o root -g root -m 0755",
+        "/usr/local/bin/",
+        "zwei host",
+        "WSL is not a server",
+        "Linux VM or VPS",
+    ] {
+        assert!(host.contains(want), "README `## Host` lacks `{want}`");
+    }
+}
+
+/// The code line right after the line equal to `cond` (the branch it takes).
+fn line_after<'a>(lines: &'a [String], cond: &str) -> &'a str {
+    let i = lines
+        .iter()
+        .position(|l| l == cond)
+        .unwrap_or_else(|| panic!("scripts/m7-acceptance.sh lacks the line `{cond}`"));
+    lines.get(i + 1).map(String::as_str).unwrap_or("")
+}
+
+#[test]
+fn acceptance_script_checks_have_the_right_direction_and_limits() {
+    let text = fs::read_to_string(root().join("scripts/m7-acceptance.sh"))
+        .expect("scripts/m7-acceptance.sh");
+    let lines = code_lines(&text);
+    // Step 2: the 10 s limit.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == r#"if [ "$rc" = 0 ] && lt "$total" 10; then"#),
+        "step 2 must require exit 0 and under 10 s"
+    );
+    // Step 6: a scan without sudo.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(r#""$HOST_BIN" scan --format json >"$WORK/user.json""#)),
+        "step 6 must run zwei-host without sudo"
+    );
+    // Step 7: the real command pipes jsonl into head -1.
+    assert!(
+        lines.iter().any(
+            |l| l.starts_with(r#""$HOST_BIN" scan "#) && l.contains("--format jsonl | head -1")
+        ),
+        "step 7 must run zwei-host --format jsonl | head -1"
+    );
+    assert!(
+        lines.iter().any(|l| l == "rc=${PIPESTATUS[0]}"),
+        "step 7 must check the exit of zwei-host, not of head"
+    );
+    // Step 8: 8080 and HOST_IP:8443 must fail, 5432 must not.
+    let fw = r#""$WORK/fw.json" >/dev/null"#;
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":8080 " {fw}; then"#)
+        )
+        .starts_with(r#"record PASS "8 docker_bypass fails for -p 8080:80""#),
+        "step 8: a failing docker_bypass for 8080 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail "$HOST_IP:8443 " {fw} ||"#)
+        ) == format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#),
+        "step 8: HOST_IP:8443 must also match the iptables `<ip>/32` evidence"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#)
+        )
+        .starts_with("record PASS "),
+        "step 8: a failing docker_bypass for HOST_IP:8443 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":5432 " {fw}; then"#)
+        )
+        .starts_with("record FAIL "),
+        "step 8: a failing docker_bypass for 127.0.0.1:5432 is a FAIL"
+    );
+    // Step 8 is required and must not false-SKIP.
+    assert!(
+        !lines.iter().any(|l| l.contains(r#"record SKIP "8"#)),
+        "step 8 is required: missing setup must FAIL, not SKIP"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("ufw status") && l.contains("| grep")),
+        "capture `ufw status` before grep; a pipe under pipefail can SIGPIPE"
+    );
+}
+
+#[test]
+fn acceptance_script_checks_each_step_and_cleans_up() {
+    let path = root().join("scripts/m7-acceptance.sh");
+    let text = fs::read_to_string(&path).expect("scripts/m7-acceptance.sh");
+    assert!(text.starts_with("#!/usr/bin/env bash\n"), "bash shebang");
+    let lines = code_lines(&text);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "set -uo pipefail" || l == "set -euo pipefail"),
+        "the script must run with -u and pipefail"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("trap cleanup EXIT")),
+        "the script must undo its changes on exit (trap cleanup EXIT)"
+    );
+    for want in [
+        "zwei-host scan --format json",
+        "--format jsonl | head -1",
+        "--only",
+        "firewall.docker_bypass",
+        "firewall.active",
+        "deploy.app_root",
+        "fs.suid_dangerous",
+        "deploy.env_readable",
+        "needs root",
+        "-p 8080:80",
+        "-p 127.0.0.1:5432:5432",
+        ":8443:443",
+        "docker rm -f",
+        "chmod g+w /usr/local/bin/zwei-host",
+        "chmod g-w /usr/local/bin/zwei-host",
+        "unprivileged",
+    ] {
+        assert!(
+            text.contains(want),
+            "scripts/m7-acceptance.sh lacks `{want}`"
+        );
+    }
+    for bad in [
+        "curl ",
+        "wget ",
+        "apt-get install",
+        "apt install",
+        "ufw enable",
+        "ufw disable",
+    ] {
+        assert!(
+            !lines.iter().any(|l| l.contains(bad)),
+            "scripts/m7-acceptance.sh must not run `{bad}`"
+        );
+    }
 }
 
 #[test]
@@ -817,5 +1036,142 @@ fn site_build_steps_cannot_be_skipped_or_soft_fail() {
                 "{name}: `{line}` could skip or soften a build or policy step"
             );
         }
+    }
+}
+
+// ---- zweihander#150: CI split into parallel jobs, cache, prebuilt tools ----
+
+const CACHE_PIN: &str = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const DENY_URL: &str = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz";
+const DENY_SHA: &str = "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c";
+const AUDIT_URL: &str = "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz";
+const AUDIT_SHA: &str = "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811";
+
+#[test]
+fn ci_splits_rust_into_lint_test_and_supply_chain() {
+    let text = ci();
+    let lint = run_cmds(&job(&text, "lint"));
+    assert!(
+        lint.iter().any(|c| c == "cargo fmt --check"),
+        "lint must run cargo fmt --check: {lint:?}"
+    );
+    assert!(
+        lint.iter()
+            .any(|c| c == "cargo clippy --all-targets -- -D warnings"),
+        "lint must run clippy with -D warnings: {lint:?}"
+    );
+    let test = run_cmds(&job(&text, "test"));
+    assert!(
+        test.iter().any(|c| c == "cargo test"),
+        "test must run cargo test: {test:?}"
+    );
+    job(&text, "supply-chain");
+    assert!(
+        !jobs(&text).iter().any(|(j, _)| j == "rust"),
+        "the old `rust` job must be split, not kept"
+    );
+}
+
+#[test]
+fn ci_actions_are_checkout_sarif_and_the_pinned_cache_only() {
+    let text = ci();
+    let allowed = [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",
+        CACHE_PIN,
+    ];
+    for line in text.lines() {
+        let t = code(line).trim_start().trim_start_matches("- ");
+        if let Some(spec) = t.strip_prefix("uses:") {
+            let spec = spec.trim();
+            assert!(
+                allowed.contains(&spec),
+                "ci.yml: unexpected action `{spec}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn lint_and_test_cache_cargo_and_target_by_lockfile() {
+    let text = ci();
+    for name in ["lint", "test"] {
+        let body = job(&text, name);
+        let lines: Vec<String> = body.lines().map(|l| code(l).trim().to_string()).collect();
+        assert!(
+            lines.iter().any(|l| l == &format!("- uses: {CACHE_PIN}")),
+            "{name}: no actions/cache step pinned to {CACHE_PIN}"
+        );
+        for p in [
+            "~/.cargo/registry/index",
+            "~/.cargo/registry/cache",
+            "~/.cargo/git/db",
+            "target",
+        ] {
+            assert!(lines.iter().any(|l| l == p), "{name}: cache lacks path {p}");
+        }
+        let key = format!(
+            "key: ${{{{ runner.os }}}}-{name}-rust-1.98.1-${{{{ hashFiles('Cargo.lock') }}}}"
+        );
+        assert!(lines.contains(&key), "{name}: cache key must be `{key}`");
+        let restore = format!("${{{{ runner.os }}}}-{name}-rust-1.98.1-");
+        assert!(
+            lines.contains(&restore),
+            "{name}: restore-keys must list `{restore}`"
+        );
+        for v in [
+            "CARGO_PROFILE_DEV_DEBUG: line-tables-only",
+            "CARGO_PROFILE_TEST_DEBUG: line-tables-only",
+        ] {
+            assert!(lines.iter().any(|l| l == v), "{name}: missing env `{v}`");
+        }
+    }
+}
+
+#[test]
+fn supply_chain_uses_checksummed_prebuilt_tools() {
+    let text = ci();
+    let body = job(&text, "supply-chain");
+    for (url, sha) in [(DENY_URL, DENY_SHA), (AUDIT_URL, AUDIT_SHA)] {
+        assert!(
+            body.lines()
+                .any(|l| code(l).contains("curl -fsSL") && code(l).contains(url)),
+            "supply-chain must `curl -fsSL {url}`"
+        );
+        assert!(body.contains(sha), "supply-chain lacks sha256 {sha}");
+    }
+    let lines: Vec<&str> = body.lines().map(|l| code(l).trim()).collect();
+    let check = lines
+        .iter()
+        .position(|l| l.contains("sha256sum -c"))
+        .expect("supply-chain must run sha256sum -c");
+    for use_ in ["tar ", "cargo deny check", "cargo audit"] {
+        let at = lines
+            .iter()
+            .position(|l| l.contains(use_))
+            .unwrap_or_else(|| panic!("supply-chain lacks `{use_}`"));
+        assert!(check < at, "sha256sum -c must come before `{use_}`");
+    }
+    for line in text.lines() {
+        let l = code(line);
+        assert!(
+            !(l.contains("cargo install")
+                && (l.contains("cargo-deny") || l.contains("cargo-audit"))),
+            "ci.yml still builds a tool from source: {l}"
+        );
+    }
+}
+
+#[test]
+fn ci_grants_no_write_permission_outside_self_scan() {
+    let text = ci();
+    for (name, body) in jobs(&text) {
+        if name == "self-scan" {
+            continue;
+        }
+        assert!(
+            !body.lines().any(|l| code(l).trim().ends_with(": write")),
+            "job `{name}` grants a write permission"
+        );
     }
 }

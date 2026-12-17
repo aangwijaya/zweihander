@@ -174,7 +174,14 @@ fn rejects_bad_arguments() {
     rejected(&["--format", "html"]);
     rejected(&["--history"]);
     rejected(&["--online"]);
-    for sub in ["host", "web", "paths", "attack"] {
+    // `zwei host` exists since M7.9; `--ssh` (M8) does not.
+    assert!(
+        parse(&["host", "--ssh", "u@h"])
+            .unwrap_err()
+            .to_string()
+            .contains("not available")
+    );
+    for sub in ["web", "paths", "attack"] {
         let err = parse(&[sub]).unwrap_err().to_string();
         assert!(err.contains("not available"), "{sub}: {err}");
     }
@@ -299,7 +306,7 @@ fn unavailable_things_exit_two() {
         &["--format", "html"][..],
         &["--history"][..],
         &["--online"][..],
-        &["host"][..],
+        &["host", "--ssh", "u@h"][..],
         &["web"][..],
         &["coding-agents", "--format", "sarif"][..],
         &["--rules", "x"][..],

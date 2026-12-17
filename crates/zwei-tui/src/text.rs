@@ -15,6 +15,10 @@ pub fn render(report: &Report, lang: Lang) -> String {
         .targets
         .iter()
         .any(|t| matches!(t, Target::CodingAgents { .. }));
+    let host = report.targets.iter().any(|t| matches!(t, Target::Host(_)));
+    if host && !code && !agents {
+        return render_host(report, lang);
+    }
     match (code, agents) {
         (true, true) => {
             render_code(&only_area(report, Area::Code))
@@ -127,6 +131,62 @@ pub fn render_coding_agents(report: &Report, lang: Lang) -> String {
     }
 
     let score = hardening_score(&report.findings, Area::CodingAgents)
+        .map_or_else(|| "-".to_string(), |s| s.to_string());
+    lines.push(format!("{score_label}: {score}"));
+    lines.push(counts_line(&report.findings));
+    finish(&lines)
+}
+
+/// `hostname (OS, kernel, root|unprivileged)`, then failed Findings (highest
+/// Severity first), `info` and `skipped` lines, the Host Hardening Score and
+/// the counts.
+pub fn render_host(report: &Report, lang: Lang) -> String {
+    let (title, score_label) = match lang {
+        Lang::En => ("Host", "Hardening Score"),
+        Lang::Id => ("Host", "Skor Hardening"),
+    };
+    let mut lines = Vec::new();
+    for t in &report.targets {
+        if let Target::Host(info) = t {
+            let privs = if info.euid == 0 {
+                "root"
+            } else {
+                "unprivileged"
+            };
+            lines.push(format!(
+                "{title} {} ({}, {}, {privs})",
+                info.hostname, info.os, info.kernel
+            ));
+        }
+    }
+    let mut failed: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    failed.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    for f in failed {
+        lines.push(
+            format!(
+                "{} {} {} {} {}",
+                severity_name(f.severity),
+                exposure_name(f.exposure),
+                f.rule_id,
+                f.title,
+                evidence(f),
+            ) + &assumptions(f),
+        );
+    }
+    for f in &report.findings {
+        let label = match f.status {
+            Status::Info => "info",
+            Status::Skipped => "skipped",
+            Status::Error => "error",
+            _ => continue,
+        };
+        lines.push(format!("{label} {} {}", f.rule_id, evidence(f)));
+    }
+    let score = hardening_score(&report.findings, Area::Host)
         .map_or_else(|| "-".to_string(), |s| s.to_string());
     lines.push(format!("{score_label}: {score}"));
     lines.push(counts_line(&report.findings));

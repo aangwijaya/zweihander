@@ -1,0 +1,5 @@
+Package: openssh-server
+Status: install ok installed
+Architecture: amd64
+Version: 1:8.9p1-3ubuntu0.10
+Description: secure shell (SSH) server

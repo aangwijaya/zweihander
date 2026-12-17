@@ -471,8 +471,8 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 | `network.listeners` | Info | sebagian | — | (informasi) semua socket listen + proses pemiliknya | `/proc/net/{tcp,tcp6,udp,udp6}`, `/proc/*/fd` |
 | `network.exposed_services` | High / Critical | sebagian | `internet`** | Tidak ada port sensitif yang listen di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama |
 | `kernel.sysctl` (±14 aturan) | Low–High | tidak | `local` | Nilai sesuai baseline: `randomize_va_space = 2`, `kptr_restrict ≥ 1`, `dmesg_restrict = 1`, `yama.ptrace_scope ≥ 1`, `protected_symlinks/hardlinks = 1`, `suid_dumpable = 0`, `tcp_syncookies = 1`, `accept_redirects = 0`, `send_redirects = 0`, `accept_source_route = 0`, `rp_filter ≥ 1`, `ip_forward = 0`, `unprivileged_bpf_disabled ≥ 1` | `/proc/sys/*` |
-| `firewall.active` | High | ya | `internet`** | Ada chain nftables dengan `hook input` yang berisi rule atau `policy drop`; fallback `iptables -S INPUT`, lalu `ufw status` | `nft list ruleset` |
-| `firewall.docker_bypass` | High / Critical | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
+| `firewall.active` | High | ya | `internet`** | Ada chain nftables dengan `hook input` yang berisi rule atau `policy drop`; fallback `iptables -S INPUT`, lalu `ufw status` | `nft -j list ruleset` |
+| `firewall.docker_bypass` | High / Critical | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft -j list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
 | `deploy.app_root` | High | sebagian | `internet`** | Tidak ada proses aplikasi (Node, Python, Bun, Deno, Java, PHP-FPM) yang listen di port non-loopback dan jalan sebagai root (kecuali master proses web server yang dikenal) | `/proc/*/status`, `/proc/net/*` |
 | `deploy.env_readable` | High | ya | `local` | File `.env*` dan secret di direktori aplikasi (`/var/www`, `/srv`, `/opt`, home user layanan) tidak bisa dibaca other | walk terbatas + `stat` |
 
@@ -482,6 +482,8 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 **Detail implementasi penting**
 
 - **sshd\_config:** nilai pertama yang ditemukan yang menang (perilaku sshd). Ikuti `Include` (path relatif terhadap `/etc/ssh`, glob `*`/`?` di nama file, kedalaman maks 8). Berhenti membaca file saat bertemu blok `Match`. Kalau key tidak ada, pakai default sshd dan tulis "built-in default" di evidence.
+- **Versi OpenSSH** (untuk `KexAlgorithms`): baca `Version` paket `openssh-server` dari `/var/lib/dpkg/status` tanpa menjalankan perintah. Kalau tidak ada (distro non-Debian), jalankan `/usr/sbin/sshd -V` (ada sejak OpenSSH 9.2), lalu `/usr/bin/ssh -V`, keduanya dengan path tetap dan `env_clear`. Kalau versi tetap tidak terbaca, Finding memakai Assumption "versi OpenSSH tidak diketahui" dan menganggap key exchange PQ tidak tersedia.
+- **nftables:** dibaca sebagai JSON (`nft -j list ruleset`) dan di-parse dengan `serde_json`, bukan dari output teks.
 - **/proc/net:** alamat IPv4 adalah hex dalam urutan byte native (`0100007F` = 127.0.0.1 di little-endian); IPv6 adalah 4 word 32-bit. Konversi alamat IPv4-mapped ke IPv4. State listen TCP = `0A`, UDP terikat = `07`.
 - **Docker bypass:** kalau `userland-proxy` dimatikan, port yang dipublish tidak terlihat sebagai listener di `/proc/net`, jadi Rule ini harus membaca aturan NAT, bukan hanya listener.
 - **ip\_forward / send\_redirects** wajar bernilai 1 di host Docker atau router; deskripsinya harus menyebut itu.
@@ -812,7 +814,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M4 | Claude Code, Codex CLI, Gemini CLI, OpenCode, dan Jcode | Cursor, extension VS Code/Cursor, Aider; setting yang tersimpan di SQLite |
 | M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI. Rule Crypto post-quantum di Area Code ditarik dari v0.3 | Binary rilis macOS |
 | M6W | Semua item | URL repo GitHub sebagai input |
-| M7 | Semua item. `zwei host` hanya untuk host lokal | `--ssh` (M8) |
+| M7 | Semua item. `zwei host` hanya untuk host lokal. Binary `zwei-host` ikut di archive rilis Linux musl | `--ssh` (M8) |
 
 ### v0.1
 
@@ -977,12 +979,12 @@ Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, aku
 
 ## Perlu diverifikasi
 
-Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sumber resmi sebelum Rule terkait ditulis: tautan insiden Oktober–November 2026; nama class dan opsi framework LLM App; key config Coding Agent; key `wrangler.toml`/`wrangler.jsonc` dan Terraform; API dan scope token read-only provider untuk Cloud Account; perilaku hitung baris PostgREST untuk Probe BaaS; versi minimum OpenSSL, Go, dan Node yang menyalakan `X25519MLKEM768` secara default; cara Host Scanner membaca versi OpenSSH.
+Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sumber resmi sebelum Rule terkait ditulis: tautan insiden Oktober–November 2026; nama class dan opsi framework LLM App; key config Coding Agent; key `wrangler.toml`/`wrangler.jsonc` dan Terraform; API dan scope token read-only provider untuk Cloud Account; perilaku hitung baris PostgREST untuk Probe BaaS; versi minimum OpenSSL, Go, dan Node yang menyalakan `X25519MLKEM768` secara default.
 
 ## Tips sesi Claude Code
 
 Aturan kerja ada di `AGENTS.md`, dan `CLAUDE.md` mengimpornya. Mulai sesi dengan prompt seperti: *"Baca docs/SPEC.md, GLOSSARY.md, dan docs/adr/, lalu kerjakan M1."*
 
-- Minta Claude Code membuat test parser dulu dari contoh nyata: file config Coding Agent milikmu (dengan secret diganti), lalu untuk v0.2 output `cat /proc/net/tcp`, `sshd -T`, dan `nft list ruleset` dari VPS.
+- Minta Claude Code membuat test parser dulu dari contoh nyata: file config Coding Agent milikmu (dengan secret diganti), lalu untuk v0.2 output `cat /proc/net/tcp`, `sshd -T`, dan `nft -j list ruleset` dari VPS.
 - Untuk M5, minta ia memverifikasi API `ratatui` 0.30 di docs.rs. Beberapa nama berubah antar versi (misalnya `row_highlight_style` di `Table`).
 - Uji Host Scanner sebagai root di VM atau container sekali pakai, jangan langsung di server production.
