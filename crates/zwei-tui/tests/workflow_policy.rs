@@ -333,7 +333,13 @@ fn release_builds_both_musl_targets_locked() {
         .map(code)
         .find(|l| l.contains("cargo build"))
         .expect("cargo build step");
-    for want in ["--release", "--locked", "-p zwei-tui", "--target"] {
+    for want in [
+        "--release",
+        "--locked",
+        "-p zwei-tui",
+        "-p zwei-host",
+        "--target",
+    ] {
         assert!(cmd.contains(want), "build command lacks {want}: {cmd}");
     }
 }
@@ -425,8 +431,8 @@ fn release_checks_tag_against_version_before_building() {
     );
 }
 
-/// The files the Archive step copies next to the binary, joining `\` continuation lines.
-fn archived_files(build: &str) -> Vec<String> {
+/// Everything the Archive step's `cp` copies (binaries and files), joining `\` continuation lines.
+fn archived_sources(build: &str) -> Vec<String> {
     let mut cmd = String::new();
     let mut lines = build
         .lines()
@@ -451,10 +457,210 @@ fn archived_files(build: &str) -> Vec<String> {
         "\"$dir/\"",
         "cp must copy into the archive folder"
     );
-    words[2..words.len() - 1]
+    words[1..words.len() - 1]
         .iter()
         .map(|w| w.to_string())
         .collect()
+}
+
+/// The repo files the Archive step copies next to the binaries.
+fn archived_files(build: &str) -> Vec<String> {
+    archived_sources(build)
+        .into_iter()
+        .filter(|w| !w.starts_with("\"target/"))
+        .collect()
+}
+
+/// M7.10: every archive holds both `zwei` and the Host Scanner `zwei-host`.
+#[test]
+fn release_archive_ships_zwei_and_zwei_host() {
+    let build = job(&release(), "build");
+    let bins: Vec<String> = archived_sources(&build)
+        .into_iter()
+        .filter(|w| w.starts_with("\"target/"))
+        .collect();
+    assert_eq!(
+        bins,
+        [
+            "\"target/$TARGET/release/zwei\"",
+            "\"target/$TARGET/release/zwei-host\"",
+        ],
+        "the archive must ship both binaries built for the matrix target"
+    );
+}
+
+// ---- M7.10: README "Host" section and scripts/m7-acceptance.sh ----
+
+/// The README section under `## Host`, up to the next `## ` heading.
+fn readme_host_section() -> String {
+    let text = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            inside = line.trim() == "## Host";
+            continue;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(!out.trim().is_empty(), "README.md has no `## Host` section");
+    out
+}
+
+#[test]
+fn readme_host_section_installs_as_root_and_states_limits() {
+    let host = readme_host_section();
+    for want in [
+        "sudo install -o root -g root -m 0755",
+        "/usr/local/bin/",
+        "zwei host",
+        "WSL is not a server",
+        "Linux VM or VPS",
+    ] {
+        assert!(host.contains(want), "README `## Host` lacks `{want}`");
+    }
+}
+
+/// The code line right after the line equal to `cond` (the branch it takes).
+fn line_after<'a>(lines: &'a [String], cond: &str) -> &'a str {
+    let i = lines
+        .iter()
+        .position(|l| l == cond)
+        .unwrap_or_else(|| panic!("scripts/m7-acceptance.sh lacks the line `{cond}`"));
+    lines.get(i + 1).map(String::as_str).unwrap_or("")
+}
+
+#[test]
+fn acceptance_script_checks_have_the_right_direction_and_limits() {
+    let text = fs::read_to_string(root().join("scripts/m7-acceptance.sh"))
+        .expect("scripts/m7-acceptance.sh");
+    let lines = code_lines(&text);
+    // Step 2: the 10 s limit.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == r#"if [ "$rc" = 0 ] && lt "$total" 10; then"#),
+        "step 2 must require exit 0 and under 10 s"
+    );
+    // Step 6: a scan without sudo.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(r#""$HOST_BIN" scan --format json >"$WORK/user.json""#)),
+        "step 6 must run zwei-host without sudo"
+    );
+    // Step 7: the real command pipes jsonl into head -1.
+    assert!(
+        lines.iter().any(
+            |l| l.starts_with(r#""$HOST_BIN" scan "#) && l.contains("--format jsonl | head -1")
+        ),
+        "step 7 must run zwei-host --format jsonl | head -1"
+    );
+    assert!(
+        lines.iter().any(|l| l == "rc=${PIPESTATUS[0]}"),
+        "step 7 must check the exit of zwei-host, not of head"
+    );
+    // Step 8: 8080 and HOST_IP:8443 must fail, 5432 must not.
+    let fw = r#""$WORK/fw.json" >/dev/null"#;
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":8080 " {fw}; then"#)
+        )
+        .starts_with(r#"record PASS "8 docker_bypass fails for -p 8080:80""#),
+        "step 8: a failing docker_bypass for 8080 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail "$HOST_IP:8443 " {fw} ||"#)
+        ) == format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#),
+        "step 8: HOST_IP:8443 must also match the iptables `<ip>/32` evidence"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"report status firewall.docker_bypass fail "$HOST_IP/32:8443 " {fw}; then"#)
+        )
+        .starts_with("record PASS "),
+        "step 8: a failing docker_bypass for HOST_IP:8443 is a PASS"
+    );
+    assert!(
+        line_after(
+            &lines,
+            &format!(r#"if report status firewall.docker_bypass fail ":5432 " {fw}; then"#)
+        )
+        .starts_with("record FAIL "),
+        "step 8: a failing docker_bypass for 127.0.0.1:5432 is a FAIL"
+    );
+    // Step 8 is required and must not false-SKIP.
+    assert!(
+        !lines.iter().any(|l| l.contains(r#"record SKIP "8"#)),
+        "step 8 is required: missing setup must FAIL, not SKIP"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("ufw status") && l.contains("| grep")),
+        "capture `ufw status` before grep; a pipe under pipefail can SIGPIPE"
+    );
+}
+
+#[test]
+fn acceptance_script_checks_each_step_and_cleans_up() {
+    let path = root().join("scripts/m7-acceptance.sh");
+    let text = fs::read_to_string(&path).expect("scripts/m7-acceptance.sh");
+    assert!(text.starts_with("#!/usr/bin/env bash\n"), "bash shebang");
+    let lines = code_lines(&text);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "set -uo pipefail" || l == "set -euo pipefail"),
+        "the script must run with -u and pipefail"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("trap cleanup EXIT")),
+        "the script must undo its changes on exit (trap cleanup EXIT)"
+    );
+    for want in [
+        "zwei-host scan --format json",
+        "--format jsonl | head -1",
+        "--only",
+        "firewall.docker_bypass",
+        "firewall.active",
+        "deploy.app_root",
+        "fs.suid_dangerous",
+        "deploy.env_readable",
+        "needs root",
+        "-p 8080:80",
+        "-p 127.0.0.1:5432:5432",
+        ":8443:443",
+        "docker rm -f",
+        "chmod g+w /usr/local/bin/zwei-host",
+        "chmod g-w /usr/local/bin/zwei-host",
+        "unprivileged",
+    ] {
+        assert!(
+            text.contains(want),
+            "scripts/m7-acceptance.sh lacks `{want}`"
+        );
+    }
+    for bad in [
+        "curl ",
+        "wget ",
+        "apt-get install",
+        "apt install",
+        "ufw enable",
+        "ufw disable",
+    ] {
+        assert!(
+            !lines.iter().any(|l| l.contains(bad)),
+            "scripts/m7-acceptance.sh must not run `{bad}`"
+        );
+    }
 }
 
 #[test]
