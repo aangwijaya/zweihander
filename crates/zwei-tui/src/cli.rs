@@ -23,8 +23,11 @@ pub enum Mode {
     Code { path: PathBuf },
     /// `zwei coding-agents`.
     CodingAgents,
-    /// `zwei --report FILE`: show a saved Report, no scan.
+    /// `zwei --report FILE` (or `zwei host --report FILE`): show a saved
+    /// Report, no scan.
     Report { file: PathBuf },
+    /// `zwei host`: run the local Host Scanner.
+    Host,
 }
 
 /// A parsed command line.
@@ -42,6 +45,12 @@ pub struct Command {
     pub rules: Option<PathBuf>,
     /// `zwei coding-agents` and `zwei` without subcommand.
     pub shell_history: bool,
+    /// `zwei host` only: `--host-scanner PATH`.
+    pub host_scanner: Option<PathBuf>,
+    /// `zwei host` only: run the Host Scanner without sudo.
+    pub no_sudo: bool,
+    /// `zwei host` only: `--only` groups, checked against [`crate::host::GROUPS`].
+    pub only: Vec<String>,
 }
 
 impl Command {
@@ -87,6 +96,7 @@ USAGE:
     zwei [OPTIONS]                     scan Coding Agents (and Code in a git repo)
     zwei code <PATH> [OPTIONS]         scan a codebase
     zwei coding-agents [OPTIONS]       scan Coding Agents of this user
+    zwei host [OPTIONS]                scan this host with the Host Scanner
     zwei --report FILE [OPTIONS]       show a saved JSON report
 
 OPTIONS:
@@ -99,19 +109,25 @@ OPTIONS:
     --allow-root                       allow running as root
     --rules FILE                       extra Rules (zwei code only)
     --shell-history                    also scan shell history (not for zwei code)
+    --host-scanner PATH                Host Scanner to run (zwei host); it and its
+                                       folders must be owned by root
+    --only LIST                        Host groups: accounts,ssh,fs,network,
+                                       kernel,firewall,deploy (zwei host)
+    --no-sudo                          run the Host Scanner without root
     -h, --help                         print this help
     -V, --version                      print the version
 
 EXIT CODES: 0 ok, 1 --fail-on met, 2 bad arguments, 3 scan or file error
 ";
 
-const UNAVAILABLE_COMMANDS: [&str; 4] = ["host", "web", "paths", "attack"];
+const UNAVAILABLE_COMMANDS: [&str; 3] = ["web", "paths", "attack"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Default,
     Code,
     CodingAgents,
+    Host,
 }
 
 fn set_once<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), CliError> {
@@ -143,6 +159,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         kind = match first {
             "code" => Kind::Code,
             "coding-agents" => Kind::CodingAgents,
+            "host" => Kind::Host,
             c if UNAVAILABLE_COMMANDS.contains(&c) => {
                 return err(format!("`zwei {c}` is not available yet"));
             }
@@ -162,6 +179,9 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
     let mut no_mouse = false;
     let mut allow_root = false;
     let mut shell_history = false;
+    let mut host_scanner: Option<PathBuf> = None;
+    let mut only: Option<Vec<String>> = None;
+    let mut no_sudo = false;
 
     let mut i = 0;
     while i < rest.len() {
@@ -217,6 +237,21 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
                 let v = value("--report", "a file path")?;
                 set_once(&mut report, "--report", PathBuf::from(v))?;
             }
+            "--host-scanner" => {
+                let p = PathBuf::from(value("--host-scanner", "a file path")?);
+                if !p.is_absolute() {
+                    return err("--host-scanner needs an absolute path");
+                }
+                set_once(&mut host_scanner, "--host-scanner", p)?;
+            }
+            "--only" => {
+                let v = value("--only", "a list of groups")?;
+                set_once(&mut only, "--only", parse_groups(&v)?)?;
+            }
+            "--no-sudo" => no_sudo = true,
+            "--ssh" | "--remote-path" => {
+                return err(format!("{arg} is not available yet"));
+            }
             "--no-mouse" => no_mouse = true,
             "--allow-root" => allow_root = true,
             "--shell-history" => shell_history = true,
@@ -234,6 +269,18 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         i += 1;
     }
 
+    let host_options = host_scanner.is_some() || only.is_some() || no_sudo;
+    if kind != Kind::Host && host_options {
+        return err("--host-scanner, --only and --no-sudo apply only to `zwei host`");
+    }
+    if kind == Kind::Host {
+        if rules.is_some() {
+            return err("--rules applies only to `zwei code`");
+        }
+        if shell_history {
+            return err("--shell-history does not apply to `zwei host`");
+        }
+    }
     let mode = match (kind, report) {
         (Kind::Default, Some(file)) => {
             if rules.is_some() {
@@ -244,7 +291,19 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
             }
             Mode::Report { file }
         }
+        (Kind::Host, Some(file)) => {
+            if host_options {
+                return err("--report shows a saved Report; it does not run the Host Scanner");
+            }
+            Mode::Report { file }
+        }
         (_, Some(_)) => return err("--report cannot be combined with a command"),
+        (Kind::Host, None) => {
+            if format == Some(Format::Sarif) {
+                return err("--format sarif applies only to Code");
+            }
+            Mode::Host
+        }
         (Kind::Default, None) => {
             if rules.is_some() {
                 return err("--rules applies only to `zwei code`");
@@ -282,5 +341,25 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         allow_root,
         rules,
         shell_history,
+        host_scanner,
+        no_sudo,
+        only: only.unwrap_or_default(),
     }))
+}
+
+/// `--only accounts,ssh`: known groups only, duplicates dropped.
+fn parse_groups(value: &str) -> Result<Vec<String>, CliError> {
+    let mut groups: Vec<String> = Vec::new();
+    for g in value.split(',').map(str::trim) {
+        if !crate::host::GROUPS.contains(&g) {
+            return err(format!(
+                "unknown group in --only: `{g}` (one of {})",
+                crate::host::GROUPS.join(",")
+            ));
+        }
+        if !groups.iter().any(|o| o == g) {
+            groups.push(g.to_string());
+        }
+    }
+    Ok(groups)
 }

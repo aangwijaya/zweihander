@@ -1,0 +1,7 @@
+{"type":"started","target":{"kind":"host","hostname":"web-01","os":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-FAKE","euid":1000},"total_rules":2,"started_at":1765000000,"zwei_version":"0.1.0"}
+{"type":"progress","index":0,"rule_id":"ssh.password_auth","rule_name":"SSH password login"}
+{"type":"finding","finding":{"rule_id":"ssh.password_auth","fingerprint":"zwei-fp-v1:EXAMPLE0001","area":"host","category":"ssh","severity":"high","status":"fail","confidence":"high","exposure":"internet","assumptions":["no cloud firewall"],"title":"SSH allows password login","description":"PasswordAuthentication is yes.","evidence":["/etc/ssh/sshd_config: PasswordAuthentication yes"],"remediation":"Set PasswordAuthentication no.","location":null,"http":null,"cwe":["CWE-307"],"owasp":[],"cvss":null,"needs_root":false}}
+
+{"type":"progress","index":1,"rule_id":"accounts.shadow_perms","rule_name":"Shadow file permissions"}
+{"type":"finding","finding":{"rule_id":"accounts.shadow_perms","fingerprint":"zwei-fp-v1:EXAMPLE0002","area":"host","category":"accounts","severity":"high","status":"skipped","confidence":"high","exposure":"local","assumptions":[],"title":"Shadow file permissions","description":"Needs root.","evidence":["needs root"],"remediation":"Run with sudo.","location":null,"http":null,"cwe":["CWE-732"],"owasp":[],"cvss":null,"needs_root":true}}
+{"type":"finished","finished_at":1765000002}

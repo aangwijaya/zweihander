@@ -13,7 +13,9 @@ use zwei_core::summary::area_name;
 use zwei_core::{Area, Finding, Lang, REPORT_VERSION, Report, ScanEvent};
 
 use crate::app::App;
+use crate::cli::Command;
 use crate::context::{self, Context};
+use crate::host;
 use crate::{EXIT_ARG, EXIT_ERROR};
 
 /// Largest Report file `--report` and `--baseline` read.
@@ -151,6 +153,22 @@ fn scan_coding_agents_with(
     Ok(scan_home(&home, meta.uid(), &opts, emit))
 }
 
+/// Find and check the Host Scanner for `zwei host`: refuses root without
+/// `--allow-root`; a missing or unsafe binary is exit 3 with install steps.
+pub fn find_host_scanner(command: &Command) -> Result<PathBuf, Failure> {
+    zwei_code::check_root(host::euid(), command.allow_root).map_err(|e| scan_failure(&e))?;
+    host::find_scanner(command.host_scanner.as_deref(), host::Trust::system())
+        .map_err(|e| Failure::new(EXIT_ERROR, e.to_string()))
+}
+
+/// `zwei host` without the TUI: `sudo -v` (only `sudo -n -v` when stdin is
+/// not a terminal) unless `--no-sudo`, then run the Host Scanner.
+pub fn scan_host(command: &Command, interactive: bool) -> Result<Report, Failure> {
+    let scanner = find_host_scanner(command)?;
+    let run = host::plan(scanner, command.no_sudo, command.only.clone(), interactive);
+    host::run_scanner(&run, &mut |_| {}).map_err(|m| Failure::new(EXIT_ERROR, m))
+}
+
 /// Combine Reports: Targets and Findings are joined, the earliest start and
 /// latest finish are kept, `applied_context` and `suppressed` are joined.
 pub fn merge(reports: Vec<Report>) -> Report {
@@ -272,6 +290,13 @@ impl Job {
     pub fn coding_agents(lang: Lang, shell_history: bool, allow_root: bool) -> Job {
         Job::new(Area::CodingAgents, Context::default(), move |emit| {
             scan_coding_agents_with(lang, shell_history, allow_root, emit).map_err(|f| f.message)
+        })
+    }
+
+    /// Host scan: run the checked Host Scanner as `run` says.
+    pub fn host(run: host::Run) -> Job {
+        Job::new(Area::Host, Context::default(), move |emit| {
+            host::run_scanner(&run, emit)
         })
     }
 }
