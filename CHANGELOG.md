@@ -2,11 +2,13 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
-## Unreleased
-- Host Scanner `zwei-host`: Rules for accounts, SSH (including post-quantum key exchange), setuid files, network listeners, sysctl, firewall and Docker port bypass, and readable secret files
-- `zwei host`: runs the local Host Scanner only from a root-owned path, with sudo, and `R` to rescan as root
-- CI: cache, prebuilt cargo-deny/cargo-audit and parallel jobs
-- `firewall.docker_bypass` reads Docker's iptables-nft DNAT rules from `nft -j` (Ubuntu 24.04); the TUI footer lists `R` (rescan as root)
+## 0.2.0
+2026-12-18
+- Host Scanner `zwei-host` (binary statis, read-only, tanpa jaringan): Rule untuk akun, SSH (termasuk key exchange post-quantum), file setuid, listener jaringan, sysctl, firewall dan bypass port Docker, serta file secret yang bisa dibaca user lain
+- `zwei host`: menjalankan Host Scanner lokal hanya dari path milik root, dengan sudo; `R` (Shift+R) scan ulang sebagai root
+- `zwei-host` ikut di archive rilis Linux musl x86\_64 dan aarch64; diuji di VM Ubuntu 24.04 (scan 0,98 detik)
+- `firewall.docker_bypass` membaca aturan DNAT Docker dari `nft -j`, termasuk format iptables-nft di Ubuntu 24.04
+- CI: cache, cargo-deny/cargo-audit prebuilt, dan job paralel (sekitar 6 menit, dari 14,5)
 
 ## 0.1.3
 2026-12-16
