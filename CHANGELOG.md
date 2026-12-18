@@ -2,6 +2,13 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.1
+2026-12-18
+- Secrets: URL database ke host loopback (`localhost`, `127.x`, `[::1]`, `0.0.0.0`, `host.docker.internal`) kini Rule baru `secrets.database_url_password_local` dengan severity Low, juga di `.env.sample` dan file test; host lain tetap Critical
+- Secrets: `go.sum` tidak lagi diperiksa Rule secret, dan kunci Supabase `sb_publishable_` tidak lagi dilaporkan (`sb_secret_` tetap)
+- Client exposure: policy Supabase `for select to authenticated using (true)` menjadi Medium; policy tanpa klausa `TO` (berarti PUBLIC) kini terdeteksi sebagai High
+- Fingerprint `secrets.database_url_password` kini dihitung dari URL lengkap, jadi entri baseline v0.2.0 untuk Rule ini perlu dibuat ulang
+
 ## 0.2.0
 2026-12-18
 - Host Scanner `zwei-host` (binary statis, read-only, tanpa jaringan): Rule untuk akun, SSH (termasuk key exchange post-quantum), file setuid, listener jaringan, sysctl, firewall dan bypass port Docker, serta file secret yang bisa dibaca user lain
