@@ -1,0 +1,11 @@
+[[rule]]
+id = "secrets.example"
+category = "secrets"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+not_files = ["**/go.sum"]
+pattern = '''example_[A-Za-z0-9]{8}'''
+cwe = ["CWE-798"]
+message = { en = "Example secret", id = "Secret contoh" }
+remediation = { en = "Remove it.", id = "Hapus." }

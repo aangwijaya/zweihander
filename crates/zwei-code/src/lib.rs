@@ -106,6 +106,9 @@ pub const RISKY_SECRET_PATHS: &[&str] = &[
     "**/*.ipynb",
 ];
 
+/// Secret Rules whose severity stays as set in a risky location.
+const LOW_IN_RISKY_PATHS: &[&str] = &["secrets.database_url_password_local"];
+
 /// [`RISKY_SECRET_PATHS`] compiled once, one matcher per glob so the glob
 /// that matched can be named.
 fn risky_matchers() -> &'static [(&'static str, Gitignore)] {
@@ -140,7 +143,12 @@ fn raise_risky_secrets(found: &mut [Finding], path: &str) {
         return;
     };
     for f in found.iter_mut().filter(|f| f.category == Category::Secrets) {
-        f.severity = f.severity.max(Severity::High);
+        // A loopback database URL is Low by decision (#163): in a sample env
+        // or a test file it is a local default, the very case this floor
+        // would undo. The note is still added.
+        if !LOW_IN_RISKY_PATHS.contains(&f.rule_id.as_str()) {
+            f.severity = f.severity.max(Severity::High);
+        }
         f.evidence
             .push(format!("location often assumed safe: {glob}"));
     }
