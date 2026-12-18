@@ -231,6 +231,66 @@ fn supabase_policy_true_detects_open_policies() {
 }
 
 #[test]
+fn supabase_policy_true_authenticated_select_is_medium() {
+    let medium = "client_exposure.supabase_policy_true_authenticated_select";
+    let high = "client_exposure.supabase_policy_true";
+    let rel = "supabase/migrations/20240103000000_policies.sql";
+
+    let vulnerable = scan_as(
+        "supabase_policy_true_authenticated_select",
+        "vulnerable.sql",
+        rel,
+    );
+    let medium_hits = of_rule(&vulnerable, medium);
+    assert_eq!(medium_hits.len(), 2, "{vulnerable:#?}");
+    for hit in &medium_hits {
+        assert_eq!(hit.severity, Severity::Medium);
+    }
+    assert!(
+        of_rule(&vulnerable, high).is_empty(),
+        "select to authenticated using (true) must not stay High: {vulnerable:#?}"
+    );
+
+    let safe = scan_as("supabase_policy_true_authenticated_select", "safe.sql", rel);
+    assert!(of_rule(&safe, medium).is_empty(), "{safe:#?}");
+    assert!(of_rule(&safe, high).is_empty(), "{safe:#?}");
+
+    let boundary = scan_as(
+        "supabase_policy_true_authenticated_select",
+        "boundary.sql",
+        rel,
+    );
+    assert!(
+        of_rule(&boundary, medium).is_empty(),
+        "with check (true) must stay High, not Medium: {boundary:#?}"
+    );
+    assert_eq!(of_rule(&boundary, high).len(), 1, "{boundary:#?}");
+
+    let commands = scan_as("supabase_policy_true", "high_commands.sql", rel);
+    assert_eq!(
+        of_rule(&commands, high).len(),
+        8,
+        "insert/update/delete/all, anon/public, default ALL and with check (true) stay High: {commands:#?}"
+    );
+    assert!(
+        of_rule(&commands, medium).is_empty(),
+        "non-select or anon/public policies are not Medium: {commands:#?}"
+    );
+
+    let existing = scan_as("supabase_policy_true", "vulnerable.sql", rel);
+    assert_eq!(of_rule(&existing, high).len(), 2, "{existing:#?}");
+    assert!(of_rule(&existing, medium).is_empty(), "{existing:#?}");
+
+    let rule = rules()
+        .into_iter()
+        .find(|r| r.id == medium)
+        .expect("new Rule is embedded");
+    let description = rule.description.as_ref().expect("description");
+    assert!(description.en.contains("sign up"), "{description:?}");
+    assert!(description.en.contains("read-only"), "{description:?}");
+}
+
+#[test]
 fn firebase_rules_if_true_detects_open_firestore_and_storage() {
     let id = "client_exposure.firebase_rules_if_true";
     assert_vulnerable(
@@ -273,7 +333,7 @@ fn client_exposure_rules_have_expected_fields() {
         .collect();
     assert_eq!(
         client.len(),
-        6,
+        7,
         "{:#?}",
         client.iter().map(|r| &r.id).collect::<Vec<_>>()
     );
@@ -300,6 +360,11 @@ fn client_exposure_rules_have_expected_fields() {
             Confidence::High,
         ),
         (
+            "client_exposure.supabase_policy_true_authenticated_select",
+            Severity::Medium,
+            Confidence::High,
+        ),
+        (
             "client_exposure.firebase_rules_if_true",
             Severity::Critical,
             Confidence::High,
@@ -319,5 +384,70 @@ fn client_exposure_rules_have_expected_fields() {
         assert_eq!(rule.severity, *severity, "{id}: severity");
         assert_eq!(rule.confidence, *confidence, "{id}: confidence");
         assert_eq!(rule.exposure, Exposure::Internet, "{id}: exposure");
+    }
+}
+
+/// Each policy shape and the Rule (and severity) it must give. A policy with
+/// no TO clause applies to PUBLIC (PostgreSQL CREATE POLICY), so anyone,
+/// signed in or not, reads every row: High.
+#[test]
+fn supabase_policy_shapes_get_the_right_rule() {
+    let rules = rules();
+    let cases = [
+        (
+            "create policy \"a\" on public.docs for select to authenticated using (true);",
+            Some((
+                "client_exposure.supabase_policy_true_authenticated_select",
+                Severity::Medium,
+            )),
+        ),
+        (
+            "create policy \"b\" on public.docs for select to anon using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"c\" on public.docs for all to authenticated using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"d\" on public.docs to authenticated using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"e\" on public.docs for select to authenticated, anon using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"f\" on public.docs for select using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy f2 on docs using (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"g\" on public.docs for insert to authenticated with check (true);",
+            Some(("client_exposure.supabase_policy_true", Severity::High)),
+        ),
+        (
+            "create policy \"h\" on public.docs for select to authenticated using (auth.uid() = owner);",
+            None,
+        ),
+        (
+            "create policy \"i\" on public.docs for select using (auth.uid() = owner);",
+            None,
+        ),
+    ];
+    for (sql, want) in cases {
+        let found: Vec<(String, Severity)> =
+            scan_text(&rules, "supabase/migrations/1.sql", sql, Lang::En)
+                .into_iter()
+                .filter(|f| f.rule_id.starts_with("client_exposure.supabase_policy"))
+                .map(|f| (f.rule_id, f.severity))
+                .collect();
+        match want {
+            Some((id, sev)) => assert_eq!(found, vec![(id.to_string(), sev)], "{sql}"),
+            None => assert!(found.is_empty(), "{sql}: {found:?}"),
+        }
     }
 }

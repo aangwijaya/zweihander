@@ -34,6 +34,11 @@ const RULES: &[(&str, &str, &str)] = &[
         "database-url-password",
         "src/config.ts",
     ),
+    (
+        "secrets.database_url_password_local",
+        "database-url-password-local",
+        "src/config.ts",
+    ),
     ("secrets.dotenv_committed", "dotenv-committed", ".env"),
     ("secrets.npmrc_auth_token", "npmrc-auth-token", ".npmrc"),
 ];
