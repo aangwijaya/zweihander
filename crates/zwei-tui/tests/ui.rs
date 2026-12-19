@@ -253,7 +253,10 @@ fn layout_panels_titles_counts_filter_and_score() {
         "ca pass",
     ));
 
-    let expects = ["Outside ■1 crit ■2 high ■3 med", "Inside ■2 high ■4 low"];
+    let expects = [
+        "Outside 06  1 crit  2 high  3 med",
+        "Inside 06  2 high  4 low",
+    ];
     let ca_score = hardening_score(&fs, Area::CodingAgents).unwrap();
     let score_text = format!("{} hardening {ca_score}", area_name(Area::CodingAgents));
 
@@ -263,14 +266,14 @@ fn layout_panels_titles_counts_filter_and_score() {
         let buf = term.backend().buffer();
         let text = screen(&term);
 
-        assert!(text.contains("◆ ZWEIHANDER"), "header name at {w}x{h}");
+        assert!(text.contains("ZWEIHANDER"), "header name at {w}x{h}");
         assert!(text.contains("~/projects/toko"), "target path at {w}x{h}");
         assert!(text.contains("View"), "View panel at {w}x{h}");
         assert!(text.contains("Detail"), "Detail panel at {w}x{h}");
         assert!(text.contains("Findings 12/13"), "Findings title at {w}x{h}");
         assert!(text.contains("All"), "default filter label at {w}x{h}");
 
-        let head = row_of(buf, 1);
+        let head = row_of(buf, if w >= 120 { 2 } else { 1 });
         for e in expects {
             assert!(head.contains(e), "{e:?} not in {head:?}");
         }
@@ -528,7 +531,7 @@ fn long_titles_cjk_emoji_and_200_lines_keep_borders() {
 
         // The leftmost and rightmost column of every panel stays a border
         // glyph on every row, not just the corners.
-        assert_panel_borders(buf, areas.header());
+        assert!(row_of(buf, areas.header().y).starts_with(" ZWEIHANDER "));
         assert_panel_borders(buf, areas.view_panel());
         assert_panel_borders(buf, areas.findings_panel());
         assert_panel_borders(buf, areas.detail_panel());
@@ -779,7 +782,7 @@ fn accent_is_reserved_for_focus_markers_and_titles() {
 #[test]
 fn view_is_full_height_and_findings_sit_above_detail() {
     let app = loaded(data(20));
-    for (w, h) in [(100, 30), (140, 45)] {
+    for (w, h) in [(100, 30), (119, 45)] {
         let (_term, areas) = render(w, h, &app);
         let (view, findings, detail) = (
             areas.view_panel(),
@@ -800,7 +803,7 @@ fn view_is_full_height_and_findings_sit_above_detail() {
 }
 
 #[test]
-fn every_severity_badge_has_its_theme_colour() {
+fn compact_severity_badges_keep_their_theme_colours() {
     // The first (Outside) row is selected; the Inside rows below it are not.
     let app = loaded(vec![
         code("sel", Severity::Critical, Status::Fail, Exposure::Internet),
@@ -809,7 +812,7 @@ fn every_severity_badge_has_its_theme_colour() {
         code("l", Severity::Low, Status::Fail, Exposure::Local),
         code("i", Severity::Info, Status::Fail, Exposure::Local),
     ]);
-    let (term, areas) = render(140, 45, &app);
+    let (term, areas) = render(110, 45, &app);
     let buf = term.backend().buffer();
     let panel = areas.findings_panel();
     let badge = |label: &str| {
@@ -977,7 +980,7 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ . · git a0866ba"),
+        first.contains("ZWEIHANDER  / . · git a0866ba"),
         "saved Report keeps its path: {first}"
     );
 
@@ -987,7 +990,7 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ ~/projects/toko · git a0866ba"),
+        first.contains("ZWEIHANDER  / ~/projects/toko · git a0866ba"),
         "header: {first}"
     );
 }
@@ -1002,7 +1005,146 @@ fn header_names_the_repo_while_the_scan_has_no_target_yet() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ ~/projects/toko"),
+        first.contains("ZWEIHANDER  / ~/projects/toko"),
         "header: {first}"
     );
+}
+
+#[test]
+fn wide_layout_tracks_the_selected_finding_across_resize() {
+    let mut app = loaded(data(500));
+    ch(&mut app, 'G');
+    for width in [120, 140, 180] {
+        let (term, areas) = render(width, 32, &app);
+        let buf = term.backend().buffer();
+        let view = areas.view_panel();
+        let findings = areas.findings_panel();
+        let detail = areas.detail_panel();
+        assert_eq!(view.right(), findings.left());
+        assert_eq!(findings.right(), detail.left());
+        assert_eq!(detail.right(), width);
+        for panel in [view, findings, detail] {
+            assert_eq!(panel.top(), view.top());
+            assert_eq!(panel.bottom(), 30);
+            assert_panel_borders(buf, panel);
+        }
+        let (x, y) = find(buf, "> 500").expect("pointer and visible ordinal");
+        assert_eq!(areas.hit(x, y), Some(Hit::Finding(499)));
+        assert_eq!(areas.hit(detail.x + 1, y), Some(Hit::Detail));
+        assert_eq!(buf[(x, y)].bg, Color::Rgb(0xE4, 0x00, 0x2B));
+        assert!(row_of(buf, findings.y).contains("Detail 500"));
+        assert!(row_of(buf, 30).contains("Enter detail"));
+        assert!(row_of(buf, 31).contains("q quit"));
+    }
+}
+
+#[test]
+fn silver_badge_follows_focus() {
+    let mut app = loaded(data(3));
+    for label in ["Findings", "View"] {
+        let (term, _) = render(120, 32, &app);
+        let buf = term.backend().buffer();
+        let pos = find(buf, label).unwrap();
+        assert_eq!(buf[pos].bg, theme::TEXT);
+        press(&mut app, KeyCode::Left);
+    }
+}
+
+#[test]
+fn demo_grid_matches_the_desktop_breakpoints() {
+    let mut f = code(
+        "example",
+        Severity::Medium,
+        Status::Fail,
+        Exposure::Internet,
+    );
+    f.title = "Key in browser bundle".into();
+    f.evidence = vec!["API_KEY=EXAMPLE••••".into()];
+    f.location = Some(Location {
+        file: "app.js".into(),
+        line: 8,
+        column: 1,
+        snippet: vec![],
+    });
+    f.remediation = "Rotate the key.".into();
+    let app = loaded(vec![f.clone(), f]);
+    for (w, h, left, table) in [(120, 36, 24, 52), (160, 48, 27, 73)] {
+        let (term, areas) = render(w, h, &app);
+        let buf = term.backend().buffer();
+        assert_eq!(areas.findings_panel(), Rect::new(left, 4, table, h - 6));
+        assert_eq!(find(buf, "#   Sev  Exposure  Finding"), Some((left + 3, 5)));
+        assert_eq!(find(buf, "> 01  MED  internet"), Some((left + 1, 7)));
+        assert_eq!(areas.hit(left + 1, 8), Some(Hit::Outside));
+        assert_eq!(areas.hit(left + 1, 9), Some(Hit::Finding(1)));
+        assert_eq!(find(buf, "Severity   Medium"), Some((left + table + 2, 8)));
+        assert_eq!(
+            find(buf, "Location   app.js:8"),
+            Some((left + table + 2, 12))
+        );
+        for heading in ["EVIDENCE", "WHO HAS ACCESS?", "NEXT STEP"] {
+            assert!(find(buf, heading).is_some());
+        }
+        assert_eq!(buf[(left + 7, 9)].fg, theme::MUTED);
+    }
+}
+
+#[test]
+fn regression_tabs_in_source_render_without_changing_the_report() {
+    let mut f = code("demo.tab", Severity::Low, Status::Fail, Exposure::Local);
+    f.location = Some(Location {
+        file: "server/tls.go".into(),
+        line: 7,
+        column: 3,
+        snippet: vec![
+            "func main() {".into(),
+            "\tcfg := &tls.Config{".into(),
+            "\t\tCurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},".into(),
+            "\t}".into(),
+            "\t_ = cfg".into(),
+        ],
+    });
+    for w in [120, 100, 160] {
+        for mode in [Mode::Normal, Mode::DetailPopup] {
+            let mut app = loaded(vec![f.clone()]);
+            force_mode(&mut app, mode);
+            let (term, _) = render(w, 52, &app);
+            let buf = term.backend().buffer();
+            let (x, y) = find(buf, "CurvePreferences:").expect("source in Detail");
+            assert_eq!(buf[(x, y)].bg, theme::SNIPPET_BG);
+            assert!(x >= 8);
+        }
+    }
+    let app = loaded(vec![f]);
+    assert_eq!(
+        app.report().unwrap().findings[0]
+            .location
+            .as_ref()
+            .unwrap()
+            .snippet[2],
+        "\t\tCurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},"
+    );
+    assert_eq!(
+        app.selected_finding()
+            .unwrap()
+            .location
+            .as_ref()
+            .unwrap()
+            .snippet[2],
+        "        CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},"
+    );
+}
+
+#[test]
+fn regression_header_severity_uses_the_same_ink_as_totals() {
+    let app = loaded(data(10));
+    for w in [100, 120, 160] {
+        let (term, _) = render(w, 36, &app);
+        let buf = term.backend().buffer();
+        let y = if w < 120 { 1 } else { 2 };
+        let row = row_of(buf, y);
+        for text in ["Outside", "crit", "high", "med", "low", "info", "Inside"] {
+            let x = row.find(text).unwrap() as u16;
+            assert_eq!(buf[(x, y)].fg, theme::TEXT, "{text} at {w}");
+        }
+    }
 }

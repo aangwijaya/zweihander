@@ -2,6 +2,13 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.2
+2026-12-19
+- TUI: tabel Findings dan panel Detail mengikuti demo web, dengan ringkasan severity monokrom dan peringatan hak akses tetap berwarna.
+- TUI: tab pada cuplikan kode tidak lagi menyebabkan crash saat teks panjang dibungkus ke baris berikutnya.
+- TUI: View, Findings, dan Detail tampil sejajar mulai 120 kolom, dengan nomor baris, penanda merah, dan pintasan sesuai fokus.
+- Brand: logo di README memakai wordmark baru dengan aksen merah, dan rekaman demo TUI diperbarui.
+
 ## 0.2.1
 2026-12-18
 - Secrets: URL database ke host loopback (`localhost`, `127.x`, `[::1]`, `0.0.0.0`, `host.docker.internal`) kini Rule baru `secrets.database_url_password_local` dengan severity Low, juga di `.env.sample` dan file test; host lain tetap Critical

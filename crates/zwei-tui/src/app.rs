@@ -5,16 +5,16 @@
 //! Everything the screen shows as text (key hints, titles, the Detail lines)
 //! comes from here, so `ui.rs` only draws.
 //!
-//! Display strings go through `escape_invisible` once, when a Finding enters.
+//! Display strings go through `display_text` once, when a Finding enters.
 //! The Report kept for export is never touched.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use crate::ui::display_text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zwei_core::score::hardening_score;
 use zwei_core::summary::{area_name, category_name, display_order};
-use zwei_core::text::escape_invisible;
 use zwei_core::{
     Area, Category, Confidence, Exposure, Finding, Report, ScanEvent, Severity, Status, Target,
 };
@@ -155,6 +155,7 @@ pub struct App {
     detail_scroll: usize,
     /// Width the Detail text wraps at, from the last frame (0 before the first).
     detail_width: u16,
+    wide_detail_height: Option<u16>,
     /// The scanned repo as the header shows it (resolved, `~` for home), when
     /// this session scanned one; a saved Report keeps its own path.
     code_root: Option<String>,
@@ -199,6 +200,7 @@ impl App {
             sel_key: None,
             detail_scroll: 0,
             detail_width: 0,
+            wide_detail_height: None,
             code_root: None,
             sudo_rescan: false,
             panel: Panel::Findings,
@@ -278,7 +280,7 @@ impl App {
                     Area::CodingAgents
                 };
                 self.done.insert(area, index);
-                self.label = escape_invisible(if rule_name.is_empty() {
+                self.label = display_text(if rule_name.is_empty() {
                     &rule_id
                 } else {
                     &rule_name
@@ -326,7 +328,7 @@ impl App {
     /// Show `text` as a toast (control characters escaped).
     pub fn notify(&mut self, text: &str) {
         self.toast = Some(Toast {
-            text: escape_invisible(text),
+            text: display_text(text),
             since: None,
         });
     }
@@ -595,6 +597,9 @@ impl App {
 
     /// Rows the Detail text takes once wrapped at the last drawn width.
     fn detail_rows(&self) -> usize {
+        if let Some(height) = self.wide_detail_height {
+            return crate::ui::wide_detail(self, self.detail_width, height).len();
+        }
         let width = usize::from(self.detail_width);
         self.detail_lines()
             .iter()
@@ -605,6 +610,11 @@ impl App {
     /// Record the width the Detail text was wrapped at (see
     /// [`crate::ui::Areas::detail_text_width`]), so scrolling reaches the last row.
     pub fn set_detail_width(&mut self, width: u16) {
+        self.set_detail_layout(width, None);
+    }
+
+    pub(crate) fn set_detail_layout(&mut self, width: u16, wide_height: Option<u16>) {
+        self.wide_detail_height = wide_height;
         self.detail_width = width;
         self.clamp_scroll();
     }
@@ -1090,7 +1100,7 @@ impl App {
             parts.push("pass shown".into());
         }
         if !self.query.is_empty() {
-            parts.push(format!("\"{}\"", escape_invisible(&self.query)));
+            parts.push(format!("\"{}\"", display_text(&self.query)));
         }
         if self.sort == SortMode::Area {
             parts.push("by Area".into());
@@ -1246,17 +1256,12 @@ fn haystack(f: &Finding) -> String {
     s.to_lowercase()
 }
 
-/// A copy of `f` for display: every string went through `escape_invisible`.
+/// A copy of `f` for display: every string went through `display_text`.
 fn escape_finding(f: &Finding) -> Finding {
-    let e = |s: &String| escape_invisible(s);
+    let e = |s: &String| display_text(s);
     // Line breaks stay in the texts the Detail panel shows line by line.
-    let lines = |s: &String| {
-        s.lines()
-            .map(escape_invisible)
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let ev = |v: &Vec<String>| v.iter().map(|s| escape_invisible(s)).collect::<Vec<_>>();
+    let lines = |s: &String| s.lines().map(display_text).collect::<Vec<_>>().join("\n");
+    let ev = |v: &Vec<String>| v.iter().map(|s| display_text(s)).collect::<Vec<_>>();
     let mut out = f.clone();
     out.rule_id = e(&f.rule_id);
     out.assumptions = ev(&f.assumptions);
