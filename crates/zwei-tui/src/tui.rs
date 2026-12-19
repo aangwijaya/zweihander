@@ -446,7 +446,7 @@ fn event_loop(
         }
         if dirty {
             terminal.draw(|frame| areas = ui::draw(frame, &app))?;
-            app.set_detail_width(areas.detail_text_width());
+            app.set_detail_layout(areas.detail_text_width(), areas.wide_detail_height);
             dirty = false;
         }
 

@@ -3,6 +3,8 @@
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
 ## Unreleased
+- TUI: tabel Findings dan panel Detail mengikuti demo web, dengan ringkasan severity monokrom dan peringatan hak akses tetap berwarna.
+- TUI: tab pada cuplikan kode tidak lagi menyebabkan crash saat teks panjang dibungkus ke baris berikutnya.
 - TUI: View, Findings, dan Detail tampil sejajar mulai 120 kolom, dengan nomor baris, penanda merah, dan pintasan sesuai fokus.
 
 ## 0.2.1

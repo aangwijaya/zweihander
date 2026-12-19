@@ -17,7 +17,7 @@ use ratatui::widgets::{
     ScrollbarState, Table, TableState,
 };
 
-use zwei_core::summary::{area_name, scores};
+use zwei_core::summary::{area_name, category_name, scores};
 use zwei_core::text::escape_invisible;
 use zwei_core::{Finding, Severity, Status, Target};
 
@@ -64,6 +64,7 @@ pub struct Areas {
     detail_inner: Rect,
     /// Width the Detail text wraps at: the popup's when it is open.
     detail_text_width: u16,
+    pub(crate) wide_detail_height: Option<u16>,
     view_offset: usize,
     view_rows: Vec<Rect>,
     findings_offset: usize,
@@ -121,7 +122,11 @@ impl Areas {
                 return Some(Hit::Finding(self.findings_offset + i));
             }
         }
-        if self.detail_inner.contains(pos) {
+        if self
+            .detail
+            .inner(ratatui::layout::Margin::new(1, 1))
+            .contains(pos)
+        {
             return Some(Hit::Detail);
         }
         Some(Hit::Outside)
@@ -150,7 +155,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
     } else {
         1
     };
-    let header_h = HEADER_HEIGHT;
+    let header_h = HEADER_HEIGHT + u16::from(wide && size.height >= 22);
     let (header, progress, main, keys) = if app.is_scanning() {
         let [header, progress, main, keys] = Layout::vertical([
             Constraint::Length(header_h),
@@ -170,11 +175,16 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         (header, None, main, keys)
     };
 
-    // Reserve 40 cells for wrapped Detail text at the three-column breakpoint.
+    // Match the demo at 120 (24/52/44) and 160 (27/73/60) columns.
+    let view_width = if wide && size.width < 160 {
+        24
+    } else {
+        VIEW_WIDTH
+    };
     let [view_area, right] =
-        Layout::horizontal([Constraint::Length(VIEW_WIDTH), Constraint::Fill(1)]).areas(main);
+        Layout::horizontal([Constraint::Length(view_width), Constraint::Fill(1)]).areas(main);
     let [findings_area, detail_area] = if wide {
-        let table_width = (right.width / 5 * 3).min(right.width - 40);
+        let table_width = 52 + (size.width - 120).min(40) * 21 / 40;
         Layout::horizontal([Constraint::Length(table_width), Constraint::Fill(1)]).areas(right)
     } else {
         Layout::vertical([Constraint::Length(right.height / 2), Constraint::Fill(1)]).areas(right)
@@ -187,9 +197,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
 
     let show_area = findings_area.width >= 70;
     let (view_offset, view_row_rects) = render_view(frame, view_area, app);
-    let (findings_offset, findings_row_rects) =
-        render_findings(frame, findings_area, app, show_area);
-    let detail_rect = render_detail(frame, detail_area, app);
+    let (findings_offset, findings_row_rects) = if wide {
+        render_wide_findings(frame, findings_area, app)
+    } else {
+        render_findings(frame, findings_area, app, show_area)
+    };
+    let detail_rect = render_detail(frame, detail_area, app, wide);
     render_key_bar(frame, keys, app);
 
     let popup = render_popup(frame, size, app);
@@ -201,8 +214,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         findings: findings_area,
         detail: detail_area,
         detail_inner: detail_rect,
+        wide_detail_height: wide.then_some(match (app.mode(), popup) {
+            (Mode::DetailPopup, Some(p)) => p.height,
+            _ => detail_area.height,
+        }),
         detail_text_width: match (app.mode(), popup) {
-            (Mode::DetailPopup, Some(p)) => p.width.saturating_sub(2),
+            (Mode::DetailPopup, Some(p)) => p.width.saturating_sub(if wide { 4 } else { 2 }),
             _ => detail_rect.width,
         },
         view_offset,
@@ -254,6 +271,17 @@ pub fn home_relative(path: &std::path::Path, home: Option<&std::path::Path>) -> 
         };
     }
     path.display().to_string()
+}
+
+/// Core keeps tabs in reports. Ratatui needs printable cells before measuring
+/// or wrapping lines, so expand tabs only in the terminal's display copy.
+pub(crate) fn display_text(s: &str) -> String {
+    let escaped = escape_invisible(s);
+    if escaped.contains('\t') {
+        escaped.replace('\t', "    ")
+    } else {
+        escaped
+    }
 }
 
 /// Display width in terminal cells.
@@ -379,28 +407,28 @@ fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
             Target::Codebase {
                 path, git_commit, ..
             } => {
-                let mut s = escape_invisible(code_root.unwrap_or(path));
+                let mut s = display_text(code_root.unwrap_or(path));
                 if let Some(commit) = git_commit {
-                    let short: String = escape_invisible(commit).chars().take(7).collect();
+                    let short: String = display_text(commit).chars().take(7).collect();
                     s.push_str(&format!(" · git {short}"));
                 }
                 parts.push(s);
             }
             Target::CodingAgents { users, platform } => {
                 if !users.is_empty() {
-                    parts.push(escape_invisible(&users.join(", ")));
+                    parts.push(display_text(&users.join(", ")));
                 }
                 if !platform.is_empty() {
-                    parts.push(escape_invisible(platform));
+                    parts.push(display_text(platform));
                 }
             }
             // The privilege state follows as its own span (see `privilege_spans`).
             Target::Host(info) => {
                 parts.push(format!(
                     "{} · {} · {}",
-                    escape_invisible(&info.hostname),
-                    escape_invisible(&info.os),
-                    escape_invisible(&info.kernel),
+                    display_text(&info.hostname),
+                    display_text(&info.os),
+                    display_text(&info.kernel),
                 ));
             }
             Target::Web { targets, .. } => {
@@ -409,8 +437,8 @@ fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
             Target::CloudAccount { provider, account } => {
                 parts.push(format!(
                     "{} · {}",
-                    escape_invisible(provider),
-                    escape_invisible(account)
+                    display_text(provider),
+                    display_text(account)
                 ));
             }
         }
@@ -419,7 +447,7 @@ fn target_summary(targets: &[Target], code_root: Option<&str>) -> String {
     if let Some(root) = code_root
         && !targets.iter().any(|t| matches!(t, Target::Codebase { .. }))
     {
-        parts.insert(0, escape_invisible(root));
+        parts.insert(0, display_text(root));
     }
     parts.join(" · ")
 }
@@ -470,7 +498,7 @@ fn header_content(app: &App) -> Line<'static> {
             if counts[i] > 0 {
                 seg.push(Span::styled(
                     format!("  {} {}", counts[i], sev_short(severity)),
-                    Style::new().fg(theme::severity_fg(severity)),
+                    Style::new().fg(theme::TEXT),
                 ));
             }
         }
@@ -546,7 +574,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Line::from(title), Rect::new(area.x, area.y, area.width, 1));
     frame.render_widget(
         header_content(app),
-        Rect::new(area.x + 1, area.y + 1, area.width - 2, 1),
+        Rect::new(area.x + 1, area.bottom() - 2, area.width - 2, 1),
     );
 }
 
@@ -586,7 +614,11 @@ fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let height = inner.height as usize;
+    let spaced = frame.area().width >= 120 && inner.height >= 10;
+    let row_y = |i: usize| if spaced { 1 + i + i / 4 } else { i };
+    let height = (0..inner.height as usize)
+        .take_while(|&i| row_y(i) < inner.height as usize)
+        .count();
     let offset = if height == 0 {
         0
     } else {
@@ -595,10 +627,15 @@ fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
     let shown = rows.len().saturating_sub(offset).min(height);
     let mut rects = Vec::with_capacity(shown);
     for i in 0..shown {
-        let y = inner.y + i as u16;
+        let y = inner.y + row_y(i) as u16;
         let rect = Rect::new(inner.x, y, inner.width, 1);
         frame.render_widget(
-            view_row_line(&rows[offset + i], offset + i == selected, inner.width),
+            view_row_line(
+                &rows[offset + i],
+                offset + i == selected,
+                inner.width,
+                spaced.then_some(app),
+            ),
             rect,
         );
         rects.push(rect);
@@ -606,7 +643,31 @@ fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
     (offset, rects)
 }
 
-fn view_row_line(row: &ViewRow, selected: bool, width: u16) -> Line<'static> {
+fn view_row_line(row: &ViewRow, selected: bool, width: u16, wide: Option<&App>) -> Line<'static> {
+    use crate::app::ViewKind;
+    if let Some(app) = wide {
+        let prefix = match row.kind {
+            ViewKind::All => "1 ",
+            ViewKind::Outside => "2 ",
+            ViewKind::Inside => "3 ",
+            ViewKind::Area(a) if app.is_open(a) => "− ",
+            ViewKind::Area(_) => "+ ",
+            ViewKind::Category(_, _) => "  ",
+        };
+        let score = row.score.map(|n| format!(" {n}")).unwrap_or_default();
+        let right = format!("{:02}{score} ", row.fail);
+        let room = (width as usize).saturating_sub(right.len());
+        let label = truncate(&format!(" {prefix}{}", row.label), room.saturating_sub(1));
+        let pad = " ".repeat(room.saturating_sub(width_of(&label)));
+        let style = if selected && app.panel() == Panel::View {
+            title_style(true)
+        } else if selected {
+            theme::selected_style().fg(ratatui::style::Color::White)
+        } else {
+            theme::muted_style()
+        };
+        return Line::styled(format!("{label}{pad}{right}"), style);
+    }
     let indent = if row.depth > 0 { "  " } else { "" };
     let count = row.fail.to_string();
     let score = row.score.map(|s| s.to_string());
@@ -635,6 +696,99 @@ fn view_row_line(row: &ViewRow, selected: bool, width: u16) -> Line<'static> {
     } else {
         Style::default()
     })
+}
+
+/// A one-cell gutter separates the cursor from the first column.
+/// Only lay out visible rows, with the selection centred between the ends.
+fn render_wide_findings(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
+    let focused = app.panel() == Panel::Findings;
+    let stride = if area.height >= 21 { 2 } else { 1 };
+    let capacity = usize::from(area.height.saturating_sub(4) / stride);
+    let count = app.visible_count();
+    let pos = app.selected().unwrap_or(0);
+    let offset = pos
+        .saturating_sub(capacity / 2)
+        .min(count.saturating_sub(capacity));
+    let mut block = panel_block(&app.findings_title(), focused);
+    if area.height < 16 && app.filter_label() != app.view_label() {
+        block = block.title_top(
+            Line::styled(
+                truncate(&app.filter_label(), area.width as usize - 24),
+                theme::muted_style(),
+            )
+            .right_aligned(),
+        );
+    }
+    if count > capacity {
+        block = block.title_bottom(
+            Line::styled(
+                format!(" {:02} / {count:02} ", pos + 1),
+                theme::muted_style(),
+            )
+            .right_aligned(),
+        );
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let number_width = count.to_string().len().max(3);
+    let title_width = usize::from(area.width) - 20 - number_width;
+    let header = format!("  {:number_width$} Sev  Exposure  Finding", "#");
+    frame.render_widget(Line::styled(header, theme::muted_style()), inner);
+    if let Some(reason) = app.empty_reason() {
+        frame.render_widget(
+            Line::styled(reason, theme::muted_style()),
+            Rect::new(inner.x + 1, inner.y + 2, inner.width - 1, 1),
+        );
+    }
+    let mut hits = Vec::with_capacity(capacity.min(count));
+    for (j, f) in app.visible().skip(offset).take(capacity).enumerate() {
+        let index = offset + j;
+        let selected = index == pos;
+        let y = inner.y + 2 + j as u16 * stride;
+        let rect = Rect::new(inner.x, y, inner.width, 1);
+        let cursor = if selected && focused {
+            Span::styled(
+                ">",
+                Style::new()
+                    .fg(ratatui::style::Color::White)
+                    .bg(theme::POINTER),
+            )
+        } else if selected {
+            Span::styled(">", theme::muted_style())
+        } else {
+            Span::raw(" ")
+        };
+        let severity = if f.status == Status::Fail {
+            sev_short(f.severity).to_uppercase()
+        } else {
+            match f.status {
+                Status::Skipped => "SKIP".into(),
+                Status::Error => "ERR".into(),
+                _ => status_label(f.status).to_uppercase(),
+            }
+        };
+        let meta = if selected {
+            Style::new().fg(ratatui::style::Color::White)
+        } else {
+            theme::muted_style()
+        };
+        let number = format!("{:02}", index + 1);
+        let line = Line::from(vec![
+            cursor,
+            Span::styled(format!(" {number:number_width$} "), meta),
+            Span::styled(format!("{severity:4}"), meta),
+            Span::styled(format!(" {:10}", exposure_label(f.exposure)), meta),
+            Span::raw(truncate(&f.title, title_width - 1)),
+        ]);
+        let style = if selected {
+            theme::selected_style().fg(ratatui::style::Color::White)
+        } else {
+            Style::new().fg(theme::TEXT)
+        };
+        frame.render_widget(Paragraph::new(line).style(style), rect);
+        hits.push(rect);
+    }
+    (offset, hits)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -810,8 +964,162 @@ fn detail_text(app: &App, width: u16) -> Vec<Line<'static>> {
     out
 }
 
+fn add_text(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style: Style) {
+    for line in text.lines() {
+        lines.extend(
+            wrap(line, width)
+                .into_iter()
+                .map(|row| Line::styled(row, style)),
+        );
+    }
+}
+
+fn add_field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, width: usize) {
+    for (i, row) in wrap(value, width.saturating_sub(11))
+        .into_iter()
+        .enumerate()
+    {
+        let key = if i == 0 { label } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{key:11}"), theme::muted_style()),
+            Span::raw(row),
+        ]));
+    }
+}
+
+fn section(lines: &mut Vec<Line<'static>>, name: &'static str, gap: usize) {
+    lines.extend((0..gap).map(|_| Line::default()));
+    lines.push(Line::styled(name, theme::muted_style()));
+}
+
+/// The report supplies an Exposure class, not an exact list of principals.
+fn access_text(exposure: zwei_core::Exposure) -> &'static str {
+    use zwei_core::Exposure;
+    match exposure {
+        Exposure::Internet => "Anyone on the internet.",
+        Exposure::Repo => "Anyone with access to the repository.",
+        Exposure::Content => "Anyone who can influence the content being processed.",
+        Exposure::Network => "Anyone with access to the relevant network.",
+        Exposure::Local => "Someone with local access to the host.",
+    }
+}
+
+/// Use the same wrapped rows for drawing and keyboard scroll limits.
+pub(crate) fn wide_detail(app: &App, width: u16, height: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let width = usize::from(width);
+    let gap = match height {
+        31.. => 3,
+        26.. => 2,
+        22.. => 1,
+        _ => 0,
+    };
+    let Some(f) = app.selected_finding() else {
+        return vec![
+            Line::default(),
+            Line::styled("No matching Findings", theme::muted_style()),
+        ];
+    };
+    let bold = Style::new()
+        .fg(ratatui::style::Color::White)
+        .add_modifier(Modifier::BOLD);
+    if height > 22 {
+        lines.push(Line::default());
+    }
+    add_text(&mut lines, &f.title, width, bold);
+    if height > 22 {
+        lines.push(Line::default());
+    }
+    if f.status != Status::Fail {
+        add_field(&mut lines, "Status", status_label(f.status), width);
+    }
+    add_field(&mut lines, "Severity", &format!("{:?}", f.severity), width);
+    add_field(
+        &mut lines,
+        "Confidence",
+        &format!("{:?}", f.confidence),
+        width,
+    );
+    add_field(&mut lines, "Exposure", exposure_label(f.exposure), width);
+    add_field(&mut lines, "Category", category_name(f.category), width);
+    if let Some(l) = &f.location {
+        add_field(
+            &mut lines,
+            "Location",
+            &format!("{}:{}", l.file, l.line),
+            width,
+        );
+    } else {
+        add_field(&mut lines, "Area", area_name(f.area), width);
+    }
+    if !f.evidence.is_empty() {
+        section(&mut lines, "EVIDENCE", gap);
+        for e in &f.evidence {
+            add_text(
+                &mut lines,
+                e,
+                width,
+                theme::selected_style().fg(ratatui::style::Color::White),
+            );
+        }
+    }
+    if f.status == Status::Fail {
+        section(&mut lines, "WHO HAS ACCESS?", gap);
+        add_text(&mut lines, access_text(f.exposure), width, Style::default());
+    }
+    if !f.assumptions.is_empty() {
+        for a in &f.assumptions {
+            add_text(
+                &mut lines,
+                &format!("Assumption: {a}"),
+                width,
+                theme::muted_style(),
+            );
+        }
+    }
+    if !f.remediation.is_empty() {
+        section(&mut lines, "NEXT STEP", gap);
+        add_text(&mut lines, &f.remediation, width, Style::default());
+    }
+    if !f.description.is_empty() {
+        section(&mut lines, "DESCRIPTION", gap);
+        add_text(&mut lines, &f.description, width, Style::default());
+    }
+    if let Some(l) = &f.location
+        && !l.snippet.is_empty()
+    {
+        section(&mut lines, "SOURCE", gap);
+        let matched = l.line.saturating_sub(1).min(2) as usize;
+        for (i, row) in l.snippet.iter().enumerate() {
+            let style = if i == matched {
+                Style::new().bg(theme::SNIPPET_BG)
+            } else {
+                Style::default()
+            };
+            add_text(&mut lines, row, width, style);
+        }
+    }
+    if let Some(h) = &f.http {
+        section(&mut lines, "HTTP", gap);
+        add_text(
+            &mut lines,
+            &format!("{} {} → {}", h.method, h.url, h.status),
+            width,
+            Style::default(),
+        );
+        for header in &h.request_headers {
+            add_text(&mut lines, &format!("> {header}"), width, Style::default());
+        }
+        for header in &h.response_headers {
+            add_text(&mut lines, &format!("< {header}"), width, Style::default());
+        }
+        add_text(&mut lines, &h.body_excerpt, width, Style::default());
+    }
+    lines
+}
+
 #[allow(clippy::too_many_lines)]
-fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+fn render_detail(frame: &mut Frame, area: Rect, app: &App, wide: bool) -> Rect {
     let focused = app.panel() == Panel::Detail;
     let title = app
         .selected()
@@ -828,10 +1136,27 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    draw_detail_body(frame, inner, app, wide)
+}
+
+fn draw_detail_body(frame: &mut Frame, mut inner: Rect, app: &App, wide: bool) -> Rect {
+    let lines = if wide {
+        inner.x += 1;
+        inner.width -= 2;
+        wide_detail(app, inner.width, inner.height + 2)
+    } else {
+        detail_text(app, inner.width)
+    };
+    let start = app.detail_scroll().min(lines.len().saturating_sub(1));
     frame.render_widget(
-        Paragraph::new(detail_text(app, inner.width))
-            .style(Style::new().fg(theme::TEXT))
-            .scroll((app.detail_scroll() as u16, 0)),
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(start)
+                .take(inner.height as usize)
+                .collect::<Vec<_>>(),
+        )
+        .style(Style::new().fg(theme::TEXT)),
         inner,
     );
     inner
@@ -839,7 +1164,7 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
 
 fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
     if app.mode() == Mode::Search {
-        let query = escape_invisible(app.query());
+        let query = display_text(app.query());
         frame.render_widget(
             Line::from(vec![
                 Span::styled("/", Style::new().fg(theme::TEXT)),
@@ -857,10 +1182,28 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
     if area.height == 2 {
         let [navigation, actions] = Layout::vertical([Constraint::Length(1); 2]).areas(area);
         let split = hints.len().min(3);
-        frame.render_widget(
-            key_line(&hints[..split]).style(theme::selected_style()),
-            navigation,
-        );
+        if area.width >= 120 {
+            let keys = hints[..split]
+                .iter()
+                .map(|(k, d)| format!("{k} {d}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            let summary = format!(
+                "  {keys}   {} · {} Findings",
+                app.filter_label(),
+                app.visible_count()
+            );
+            frame.render_widget(
+                Paragraph::new(summary)
+                    .style(theme::selected_style().fg(ratatui::style::Color::White)),
+                navigation,
+            );
+        } else {
+            frame.render_widget(
+                key_line(&hints[..split]).style(theme::selected_style()),
+                navigation,
+            );
+        }
         frame.render_widget(key_line(&hints[split..]), actions);
     } else {
         frame.render_widget(key_line(&hints), area);
@@ -904,12 +1247,7 @@ fn render_detail_popup(frame: &mut Frame, size: Rect, app: &App) -> Rect {
         .title_top(Line::styled("Detail", Style::new().fg(theme::ACCENT)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(
-        Paragraph::new(detail_text(app, inner.width))
-            .style(Style::new().fg(theme::TEXT))
-            .scroll((app.detail_scroll() as u16, 0)),
-        inner,
-    );
+    draw_detail_body(frame, inner, app, size.width >= 120);
     area
 }
 
@@ -956,7 +1294,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
             lines.push(head("Applied context"));
             for c in &report.applied_context {
                 lines.push(Line::styled(
-                    format!("  {}", escape_invisible(c)),
+                    format!("  {}", display_text(c)),
                     Style::new().fg(theme::TEXT),
                 ));
             }
@@ -965,11 +1303,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
             lines.push(head("Suppressed"));
             for s in &report.suppressed {
                 lines.push(Line::styled(
-                    format!(
-                        "  {}: {}",
-                        escape_invisible(&s.source),
-                        escape_invisible(&s.reason)
-                    ),
+                    format!("  {}: {}", display_text(&s.source), display_text(&s.reason)),
                     Style::new().fg(theme::MUTED),
                 ));
             }
