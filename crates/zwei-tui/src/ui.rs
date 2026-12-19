@@ -32,7 +32,7 @@ const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 15;
 /// Width of the View column.
 const VIEW_WIDTH: u16 = 27;
-/// Height of the Header block (border + one line + border).
+/// Target, summary and spacing.
 const HEADER_HEIGHT: u16 = 3;
 /// Height of the Progress block while scanning.
 const PROGRESS_HEIGHT: u16 = 3;
@@ -144,13 +144,19 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         return Areas::default();
     }
 
+    let wide = size.width >= 120;
+    let key_height = if app.mode() == Mode::Normal && size.height >= 22 {
+        2
+    } else {
+        1
+    };
     let header_h = HEADER_HEIGHT;
     let (header, progress, main, keys) = if app.is_scanning() {
         let [header, progress, main, keys] = Layout::vertical([
             Constraint::Length(header_h),
             Constraint::Length(PROGRESS_HEIGHT),
             Constraint::Fill(1),
-            Constraint::Length(1),
+            Constraint::Length(key_height),
         ])
         .areas(size);
         (header, Some(progress), main, keys)
@@ -158,24 +164,28 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         let [header, main, keys] = Layout::vertical([
             Constraint::Length(header_h),
             Constraint::Fill(1),
-            Constraint::Length(1),
+            Constraint::Length(key_height),
         ])
         .areas(size);
         (header, None, main, keys)
     };
 
-    // View runs the full height on the left; Findings and Detail share the right half and half.
+    // Reserve 40 cells for wrapped Detail text at the three-column breakpoint.
     let [view_area, right] =
         Layout::horizontal([Constraint::Length(VIEW_WIDTH), Constraint::Fill(1)]).areas(main);
-    let [findings_area, detail_area] =
-        Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(right);
+    let [findings_area, detail_area] = if wide {
+        let table_width = (right.width / 5 * 3).min(right.width - 40);
+        Layout::horizontal([Constraint::Length(table_width), Constraint::Fill(1)]).areas(right)
+    } else {
+        Layout::vertical([Constraint::Length(right.height / 2), Constraint::Fill(1)]).areas(right)
+    };
 
     render_header(frame, header, app);
     if let Some(progress) = progress {
         render_progress(frame, progress, app);
     }
 
-    let show_area = size.width >= 100;
+    let show_area = findings_area.width >= 70;
     let (view_offset, view_row_rects) = render_view(frame, view_area, app);
     let (findings_offset, findings_row_rects) =
         render_findings(frame, findings_area, app, show_area);
@@ -214,7 +224,14 @@ fn border_style(focused: bool) -> Style {
 }
 
 fn title_style(focused: bool) -> Style {
-    Style::new().fg(if focused { theme::ACCENT } else { theme::TEXT })
+    if focused {
+        Style::new()
+            .fg(theme::INK)
+            .bg(theme::TEXT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(theme::TEXT)
+    }
 }
 
 /// A border title block with the shared look, plus the focus colour.
@@ -222,7 +239,7 @@ fn panel_block(title: &str, focused: bool) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(border_style(focused))
-        .title_top(Line::styled(title.to_string(), title_style(focused)))
+        .title_top(Line::styled(format!(" {title} "), title_style(focused)))
 }
 
 /// `path` for the header: `~` or `~/…` when it lies inside `home`, as is otherwise.
@@ -442,13 +459,17 @@ fn header_content(app: &App) -> Line<'static> {
             }
         }
         let mut seg = vec![Span::styled(
-            if outside { "Outside" } else { "Inside" },
+            format!(
+                "{} {:02}",
+                if outside { "Outside" } else { "Inside" },
+                counts.iter().sum::<usize>()
+            ),
             Style::new().fg(theme::TEXT),
         )];
         for (i, &severity) in SEV_ORDER.iter().enumerate() {
             if counts[i] > 0 {
                 seg.push(Span::styled(
-                    format!(" ■{} {}", counts[i], sev_short(severity)),
+                    format!("  {} {}", counts[i], sev_short(severity)),
                     Style::new().fg(theme::severity_fg(severity)),
                 ));
             }
@@ -514,21 +535,19 @@ fn privilege_spans(app: &App) -> Vec<Span<'static>> {
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut title = vec![
-        Span::styled("◆ ZWEIHANDER", Style::new().fg(theme::ACCENT)),
-        Span::styled(" ─ ", Style::new().fg(theme::MUTED)),
+        Span::styled(" ZWEIHANDER ", title_style(true)),
+        Span::styled(" / ", Style::new().fg(theme::MUTED)),
         Span::styled(
             target_summary(app.targets(), app.code_root()),
             Style::new().fg(theme::TEXT),
         ),
     ];
     title.extend(privilege_spans(app));
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::BORDER))
-        .title_top(Line::from(title));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    frame.render_widget(header_content(app), inner);
+    frame.render_widget(Line::from(title), Rect::new(area.x, area.y, area.width, 1));
+    frame.render_widget(
+        header_content(app),
+        Rect::new(area.x + 1, area.y + 1, area.width - 2, 1),
+    );
 }
 
 fn render_progress(frame: &mut Frame, area: Rect, app: &App) {
@@ -588,7 +607,6 @@ fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
 }
 
 fn view_row_line(row: &ViewRow, selected: bool, width: u16) -> Line<'static> {
-    let marker = if selected { "▶" } else { " " };
     let indent = if row.depth > 0 { "  " } else { "" };
     let count = row.fail.to_string();
     let score = row.score.map(|s| s.to_string());
@@ -601,14 +619,7 @@ fn view_row_line(row: &ViewRow, selected: bool, width: u16) -> Line<'static> {
     let label_width = width_of(&label);
     let pad = (width as usize).saturating_sub(1 + label_width + right_width);
 
-    let mut spans = vec![Span::styled(
-        marker,
-        Style::new().fg(if selected {
-            theme::ACCENT
-        } else {
-            theme::MUTED
-        }),
-    )];
+    let mut spans = vec![Span::raw(" ")];
     spans.push(Span::raw(label));
     spans.push(Span::raw(" ".repeat(pad)));
     spans.push(Span::styled(count, Style::new().fg(theme::TEXT)));
@@ -634,11 +645,20 @@ fn render_findings(
     show_area: bool,
 ) -> (usize, Vec<Rect>) {
     let focused = app.panel() == Panel::Findings;
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border_style(focused))
-        .title_top(Line::styled(app.findings_title(), title_style(focused)))
-        .title_top(Line::styled(app.filter_label(), Style::new().fg(theme::MUTED)).right_aligned());
+    let title = app.findings_title();
+    let available = (area.width as usize).saturating_sub(width_of(&title) + 6);
+    let filter = truncate(&app.filter_label(), available);
+    let mut block = panel_block(&title, focused)
+        .title_top(Line::styled(filter, theme::muted_style()).right_aligned());
+    if let Some(index) = app.selected() {
+        block = block.title_bottom(
+            Line::styled(
+                format!(" {:02} / {:02} ", index + 1, app.visible().count()),
+                theme::muted_style(),
+            )
+            .right_aligned(),
+        );
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -658,58 +678,35 @@ fn render_findings(
     }
 
     let table_width = inner.width.saturating_sub(SCROLLBAR_WIDTH);
-    let selection_width = 1u16;
-    let spacing = 1u16;
-    let sev_width = 10u16;
-    let exp_width = 9u16;
-    let area_width = if show_area { 13u16 } else { 0u16 };
-    let spacings = if show_area { 3u16 } else { 2u16 };
-    let fixed = sev_width + exp_width + area_width + spacings * spacing;
-    let title_width = table_width
-        .saturating_sub(selection_width)
-        .saturating_sub(fixed) as usize;
-
-    let rows: Vec<Row> = visible
+    // Leave room for the pointer, inter-column spaces and the Finding title.
+    let numbered = table_width >= 44;
+    let digits = visible.len().to_string().len().max(2);
+    let mut columns = Vec::new();
+    if numbered {
+        columns.push(("#", digits as u16));
+    }
+    columns.extend([("Sev", 10), ("Exposure", 9)]);
+    if show_area {
+        columns.push(("Area", 13));
+    }
+    let fixed: u16 = columns.iter().map(|(_, width)| width + 1).sum();
+    let title_width = table_width.saturating_sub(1 + fixed) as usize;
+    let rows = visible.iter().enumerate().map(|(i, f)| {
+        let ordinal = numbered.then(|| format!("{:02}", i + 1));
+        finding_row(f, show_area, title_width, ordinal)
+    });
+    let header = Row::new(columns.iter().map(|&(name, _)| name).chain(["Finding"]))
+        .style(theme::muted_style());
+    let widths = columns
         .iter()
-        .map(|f| finding_row(f, show_area, title_width))
-        .collect();
-
-    let head_style = Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD);
-    let header_cells: Vec<Cell> = if show_area {
-        vec![
-            Cell::from("SEVERITY"),
-            Cell::from("EXPOSURE"),
-            Cell::from("AREA"),
-            Cell::from("TITLE"),
-        ]
-    } else {
-        vec![
-            Cell::from("SEVERITY"),
-            Cell::from("EXPOSURE"),
-            Cell::from("TITLE"),
-        ]
-    };
-    let widths: Vec<Constraint> = if show_area {
-        vec![
-            Constraint::Length(sev_width),
-            Constraint::Length(exp_width),
-            Constraint::Length(area_width),
-            Constraint::Fill(1),
-        ]
-    } else {
-        vec![
-            Constraint::Length(sev_width),
-            Constraint::Length(exp_width),
-            Constraint::Fill(1),
-        ]
-    };
-
+        .map(|&(_, w)| Constraint::Length(w))
+        .chain([Constraint::Fill(1)]);
     let table = Table::new(rows, widths)
-        .header(Row::new(header_cells).style(head_style))
+        .header(header)
         .highlight_symbol("▶")
         .highlight_spacing(HighlightSpacing::Always)
         .row_highlight_style(theme::selected_style())
-        .column_spacing(spacing);
+        .column_spacing(1);
 
     let table_area = Rect::new(inner.x, inner.y, table_width, inner.height);
     let mut state = TableState::new().with_selected(app.selected());
@@ -721,7 +718,14 @@ fn render_findings(
     rects.reserve(count);
     let rows_y = inner.y + 1;
     for i in 0..count {
-        rects.push(Rect::new(inner.x, rows_y + i as u16, table_width, 1));
+        let y = rows_y + i as u16;
+        // Ratatui applies the row background over its highlight symbol.
+        if app.selected() == Some(offset + i) {
+            frame.buffer_mut()[(inner.x, y)]
+                .set_fg(ratatui::style::Color::White)
+                .set_bg(theme::POINTER);
+        }
+        rects.push(Rect::new(inner.x, y, table_width, 1));
     }
 
     let scroll_area = Rect::new(
@@ -741,7 +745,12 @@ fn render_findings(
     (offset, rects)
 }
 
-fn finding_row(f: &Finding, show_area: bool, title_width: usize) -> Row<'static> {
+fn finding_row(
+    f: &Finding,
+    show_area: bool,
+    title_width: usize,
+    ordinal: Option<String>,
+) -> Row<'static> {
     let (text, style) = if f.status == Status::Fail {
         (
             severity_label(f.severity),
@@ -753,16 +762,16 @@ fn finding_row(f: &Finding, show_area: bool, title_width: usize) -> Row<'static>
     let severity = Cell::from(Span::styled(text.to_uppercase(), style));
     let exposure = Cell::from(exposure_label(f.exposure));
     let title = Cell::from(truncate(&f.title, title_width));
-    if show_area {
-        Row::new(vec![
-            severity,
-            exposure,
-            Cell::from(area_name(f.area)),
-            title,
-        ])
-    } else {
-        Row::new(vec![severity, exposure, title])
+    let mut cells = Vec::new();
+    if let Some(n) = ordinal {
+        cells.push(Cell::from(n));
     }
+    cells.extend([severity, exposure]);
+    if show_area {
+        cells.push(Cell::from(area_name(f.area)));
+    }
+    cells.push(title);
+    Row::new(cells)
 }
 
 fn detail_text(app: &App, width: u16) -> Vec<Line<'static>> {
@@ -804,7 +813,10 @@ fn detail_text(app: &App, width: u16) -> Vec<Line<'static>> {
 #[allow(clippy::too_many_lines)]
 fn render_detail(frame: &mut Frame, area: Rect, app: &App) -> Rect {
     let focused = app.panel() == Panel::Detail;
-    let mut block = panel_block("Detail", focused);
+    let title = app
+        .selected()
+        .map_or_else(|| "Detail".to_owned(), |i| format!("Detail {:02}", i + 1));
+    let mut block = panel_block(&title, focused);
     if let Some(assumption) = app.selected_finding().and_then(|f| f.assumptions.first()) {
         block = block.title_bottom(
             Line::styled(
@@ -841,21 +853,36 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
+    let hints = app.key_hints();
+    if area.height == 2 {
+        let [navigation, actions] = Layout::vertical([Constraint::Length(1); 2]).areas(area);
+        let split = hints.len().min(3);
+        frame.render_widget(
+            key_line(&hints[..split]).style(theme::selected_style()),
+            navigation,
+        );
+        frame.render_widget(key_line(&hints[split..]), actions);
+    } else {
+        frame.render_widget(key_line(&hints), area);
+    }
+}
+
+fn key_line(hints: &[(&'static str, &'static str)]) -> Line<'static> {
     let mut spans = Vec::new();
-    for (i, (key, desc)) in app.key_hints().into_iter().enumerate() {
+    for (i, &(key, desc)) in hints.iter().enumerate() {
         if i > 0 {
             spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(
             format!("{key} "),
-            Style::new().fg(theme::TEXT),
+            Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             desc.to_string(),
             Style::new().fg(theme::MUTED),
         ));
     }
-    frame.render_widget(Line::from(spans), area);
+    Line::from(spans)
 }
 
 fn render_popup(frame: &mut Frame, size: Rect, app: &App) -> Option<Rect> {

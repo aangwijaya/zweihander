@@ -253,7 +253,10 @@ fn layout_panels_titles_counts_filter_and_score() {
         "ca pass",
     ));
 
-    let expects = ["Outside ■1 crit ■2 high ■3 med", "Inside ■2 high ■4 low"];
+    let expects = [
+        "Outside 06  1 crit  2 high  3 med",
+        "Inside 06  2 high  4 low",
+    ];
     let ca_score = hardening_score(&fs, Area::CodingAgents).unwrap();
     let score_text = format!("{} hardening {ca_score}", area_name(Area::CodingAgents));
 
@@ -263,7 +266,7 @@ fn layout_panels_titles_counts_filter_and_score() {
         let buf = term.backend().buffer();
         let text = screen(&term);
 
-        assert!(text.contains("◆ ZWEIHANDER"), "header name at {w}x{h}");
+        assert!(text.contains("ZWEIHANDER"), "header name at {w}x{h}");
         assert!(text.contains("~/projects/toko"), "target path at {w}x{h}");
         assert!(text.contains("View"), "View panel at {w}x{h}");
         assert!(text.contains("Detail"), "Detail panel at {w}x{h}");
@@ -528,7 +531,7 @@ fn long_titles_cjk_emoji_and_200_lines_keep_borders() {
 
         // The leftmost and rightmost column of every panel stays a border
         // glyph on every row, not just the corners.
-        assert_panel_borders(buf, areas.header());
+        assert!(row_of(buf, areas.header().y).starts_with(" ZWEIHANDER "));
         assert_panel_borders(buf, areas.view_panel());
         assert_panel_borders(buf, areas.findings_panel());
         assert_panel_borders(buf, areas.detail_panel());
@@ -779,7 +782,7 @@ fn accent_is_reserved_for_focus_markers_and_titles() {
 #[test]
 fn view_is_full_height_and_findings_sit_above_detail() {
     let app = loaded(data(20));
-    for (w, h) in [(100, 30), (140, 45)] {
+    for (w, h) in [(100, 30), (119, 45)] {
         let (_term, areas) = render(w, h, &app);
         let (view, findings, detail) = (
             areas.view_panel(),
@@ -977,7 +980,7 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ . · git a0866ba"),
+        first.contains("ZWEIHANDER  / . · git a0866ba"),
         "saved Report keeps its path: {first}"
     );
 
@@ -987,7 +990,7 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ ~/projects/toko · git a0866ba"),
+        first.contains("ZWEIHANDER  / ~/projects/toko · git a0866ba"),
         "header: {first}"
     );
 }
@@ -1002,7 +1005,47 @@ fn header_names_the_repo_while_the_scan_has_no_target_yet() {
     let (term, _) = render(120, 40, &app);
     let first = row_of(term.backend().buffer(), 0);
     assert!(
-        first.contains("ZWEIHANDER ─ ~/projects/toko"),
+        first.contains("ZWEIHANDER  / ~/projects/toko"),
         "header: {first}"
     );
+}
+
+#[test]
+fn wide_layout_tracks_the_selected_finding_across_resize() {
+    let mut app = loaded(data(500));
+    ch(&mut app, 'G');
+    for width in [120, 140, 180] {
+        let (term, areas) = render(width, 32, &app);
+        let buf = term.backend().buffer();
+        let view = areas.view_panel();
+        let findings = areas.findings_panel();
+        let detail = areas.detail_panel();
+        assert_eq!(view.right(), findings.left());
+        assert_eq!(findings.right(), detail.left());
+        assert_eq!(detail.right(), width);
+        for panel in [view, findings, detail] {
+            assert_eq!(panel.top(), view.top());
+            assert_eq!(panel.bottom(), 30);
+            assert_panel_borders(buf, panel);
+        }
+        let (x, y) = find(buf, "▶500").expect("pointer and visible ordinal");
+        assert_eq!(areas.hit(x, y), Some(Hit::Finding(499)));
+        assert_eq!(areas.hit(detail.x + 1, y), Some(Hit::Detail));
+        assert_eq!(buf[(x, y)].bg, Color::Rgb(0xDC, 0x14, 0x37));
+        assert!(row_of(buf, findings.y).contains("Detail 500"));
+        assert!(row_of(buf, 30).contains("Enter detail"));
+        assert!(row_of(buf, 31).contains("q quit"));
+    }
+}
+
+#[test]
+fn silver_badge_follows_focus() {
+    let mut app = loaded(data(3));
+    for label in ["Findings", "View"] {
+        let (term, _) = render(120, 32, &app);
+        let buf = term.backend().buffer();
+        let pos = find(buf, label).unwrap();
+        assert_eq!(buf[pos].bg, theme::TEXT);
+        press(&mut app, KeyCode::Left);
+    }
 }

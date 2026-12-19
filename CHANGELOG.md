@@ -2,6 +2,9 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+- TUI: View, Findings, dan Detail tampil sejajar mulai 120 kolom, dengan nomor baris, penanda merah, dan pintasan sesuai fokus.
+
 ## 0.2.1
 2026-12-18
 - Secrets: URL database ke host loopback (`localhost`, `127.x`, `[::1]`, `0.0.0.0`, `host.docker.internal`) kini Rule baru `secrets.database_url_password_local` dengan severity Low, juga di `.env.sample` dan file test; host lain tetap Critical

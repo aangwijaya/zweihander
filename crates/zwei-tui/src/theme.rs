@@ -1,7 +1,5 @@
-//! The dark "steel and purple" truecolor palette (SPEC, "Warna").
-//!
-//! Everything neutral, so only Severity and focus carry colour. The terminal
-//! background is never painted; `Low` is the only green.
+//! Silver focus tabs, neutral selections and a red Finding pointer.
+//! The terminal background stays transparent.
 
 use ratatui::style::{Color, Style};
 
@@ -13,11 +11,14 @@ pub const TEXT: Color = Color::Rgb(0xDA, 0xDA, 0xDA);
 pub const MUTED: Color = Color::Rgb(0x97, 0x98, 0x9A);
 /// Panel borders.
 pub const BORDER: Color = Color::Rgb(0x42, 0x43, 0x46);
-/// Focus colour: borders, panel titles, `▶`, "ZWEIHANDER", Detail section
-/// titles. Purple.
-pub const ACCENT: Color = Color::Rgb(0xB5, 0xA0, 0xFA);
+/// Focused borders and Detail headings.
+pub const ACCENT: Color = Color::Rgb(0xBF, 0xC1, 0xC4);
+/// Ink on silver tabs.
+pub const INK: Color = Color::Rgb(0x09, 0x09, 0x09);
+/// Finding cursor, independent of Severity.
+pub const POINTER: Color = Color::Rgb(0xDC, 0x14, 0x37);
 /// Background of the selected row.
-pub const SELECTED_BG: Color = Color::Rgb(0x2B, 0x27, 0x40);
+pub const SELECTED_BG: Color = Color::Rgb(0x24, 0x24, 0x24);
 /// Background of the matched snippet lines in Detail.
 pub const SNIPPET_BG: Color = Color::Rgb(0x3D, 0x1C, 0x1F);
 
