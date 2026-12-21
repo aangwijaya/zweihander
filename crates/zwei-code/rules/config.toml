@@ -57,7 +57,7 @@ severity = "medium"
 confidence = "high"
 exposure = "local"
 files = ["Dockerfile", "Dockerfile.*", "*.Dockerfile"]
-pattern = '''(?im)^USER\s+(?:root|0)\b'''
+pattern = '''(?im)^[ \t]*USER(?:[ \t]+|[ \t]*\\[ \t]*\r?\n[ \t]*)(?:root|0)\b'''
 cwe = ["CWE-250"]
 message = { en = "Container runs as root", id = "Kontainer berjalan sebagai root" }
 remediation = { en = "Create and run as a non-root user instead.", id = "Buat dan jalankan sebagai user non-root." }
