@@ -20,13 +20,10 @@ pub fn last_user(text: &str) -> Option<LastUser> {
     let mut continuing = false;
 
     for (idx, raw) in text.lines().enumerate() {
-        if raw.trim_start().starts_with('#') {
+        if raw.trim_start().starts_with('#') || raw.trim().is_empty() {
             continue;
         }
         if !continuing {
-            if raw.trim().is_empty() {
-                continue;
-            }
             instruction.clear();
             start_line = idx + 1;
         }
