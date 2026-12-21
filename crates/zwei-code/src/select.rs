@@ -1,10 +1,12 @@
 //! Walk rules without a filesystem: pick the files to scan from a listing.
 //!
 //! Shared by [`crate::walk`] (CLI) and the web build (M6W, ADR 0011), so a
-//! repository scanned in the browser selects the same files as the CLI.
+//! repository scanned in the browser selects the same files as the CLI,
+//! except nested git repositories, which the CLI walk skips and records and
+//! a flat listing cannot (it has no `.gitmodules` content or skipped notice).
 //! Everything here is pure: paths, sizes and ignore-file texts in memory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
@@ -108,7 +110,9 @@ pub enum Kind {
 }
 
 /// Selects the files to scan from a flat listing, with the same rules as the
-/// filesystem walk and no filesystem access.
+/// filesystem walk and no filesystem access, except that nested git
+/// repositories (a directory below the root containing a `.git` entry) are
+/// not detected here.
 ///
 /// `ignores` holds `(dir, text)` pairs for the ignore files: `dir` is the
 /// relative directory a `.gitignore` lives in (`""` for the repo root), and
@@ -117,14 +121,12 @@ pub enum Kind {
 /// nested checkout at `lib`, as in the CLI walk). An ignore file's patterns apply to paths under its
 /// directory; nested files override shallower ones; a path under an ignored
 /// directory is never re-included. The `.git`, `node_modules`, `vendor`,
-/// `dist`, and `build` directories and nested git repositories (a directory
-/// below the root containing a `.git` entry) are skipped at any depth below
-/// the root, files larger than [`WalkOpts::max_file_bytes`] are skipped and
-/// counted in [`Selection::skipped`], and entries deeper than
-/// [`WalkOpts::max_depth`] are left out.
+/// `dist`, and `build` directories are skipped at any depth below the root,
+/// files larger than [`WalkOpts::max_file_bytes`] are skipped and counted in
+/// [`Selection::skipped`], and entries deeper than [`WalkOpts::max_depth`] are
+/// left out.
 pub fn select(entries: &[Entry], ignores: &[(String, String)], opts: &WalkOpts) -> Selection {
     let ignores = compile_ignores(ignores);
-    let nested = nested_repos(entries);
     let mut dirs = HashMap::new();
     let mut selection = Selection::default();
     for entry in entries {
@@ -145,7 +147,7 @@ pub fn select(entries: &[Entry], ignores: &[(String, String)], opts: &WalkOpts) 
         {
             continue;
         }
-        if skipped_by_ancestor(&ignores, &nested, &components, &mut dirs) {
+        if ignored_by_ancestor(&ignores, &components, &mut dirs) {
             continue;
         }
         if matches_ignores(&ignores, path, false) == Some(true) {
@@ -273,57 +275,28 @@ fn build_matcher(base: &Path, text: &str) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// Directories below the root containing an entry named `.git` in the flat
-/// listing, as the filesystem walk detects from a directory with a `.git`
-/// entry.
-fn nested_repos(entries: &[Entry]) -> HashSet<PathBuf> {
-    let mut repos = HashSet::new();
-    for entry in entries {
-        let components = path_components(&entry.path);
-        let Some(dot_git) = components
-            .iter()
-            .position(|part| *part == OsStr::new(".git"))
-        else {
-            continue;
-        };
-        if dot_git == 0 {
-            continue;
-        }
-        let mut repo = PathBuf::new();
-        for part in &components[..dot_git] {
-            repo.push(part);
-        }
-        repos.insert(repo);
-    }
-    repos
-}
-
-/// True when an ancestor directory of `components` is ignored or belongs to
-/// a nested repository. Nothing under an ignored directory can be re-included
-/// by a negation. `dirs` caches the answer per directory, so each directory
-/// is matched once per [`select`].
-fn skipped_by_ancestor(
+/// True when an ancestor directory of `components` is ignored. Nothing under
+/// an ignored directory can be re-included by a negation. `dirs` caches the
+/// answer per directory, so each directory is matched once per [`select`].
+fn ignored_by_ancestor(
     ignores: &[IgnoreFile],
-    nested: &HashSet<PathBuf>,
     components: &[&OsStr],
     dirs: &mut HashMap<PathBuf, bool>,
 ) -> bool {
     let mut dir = PathBuf::new();
-    let mut skipped = false;
+    let mut ignored = false;
     for part in components.iter().take(components.len().saturating_sub(1)) {
         dir.push(part);
-        skipped = match dirs.get(&dir) {
+        ignored = match dirs.get(&dir) {
             Some(&known) => known,
             None => {
-                let known = skipped
-                    || nested.contains(&dir)
-                    || matches_ignores(ignores, &dir, true) == Some(true);
+                let known = ignored || matches_ignores(ignores, &dir, true) == Some(true);
                 dirs.insert(dir.clone(), known);
                 known
             }
         };
     }
-    skipped
+    ignored
 }
 
 /// The deepest ignore file that matches `path` decides; `.gitignore` wins
