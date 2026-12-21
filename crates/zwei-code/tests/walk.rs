@@ -294,3 +294,122 @@ fn unreadable_files_are_counted() {
     assert_eq!(walked.skipped.unreadable, 1);
     assert_eq!(walked.skipped.total(), 1);
 }
+
+fn relative(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn nested_repository_with_git_directory_is_skipped_and_listed() {
+    let tmp = Tmp::new();
+    tmp.write_str("a.txt", "outer\n");
+    tmp.write_str("tools/inner/.git/HEAD", "ref: refs/heads/main\n");
+    tmp.write_str("tools/inner/leak.sh", "export TOKEN=FAKE\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["a.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["tools/inner".to_string()],
+        "{walked:#?}"
+    );
+}
+
+#[test]
+fn nested_repository_with_git_file_is_skipped_and_listed() {
+    let tmp = Tmp::new();
+    tmp.write_str("a.txt", "outer\n");
+    tmp.write_str("sub/.git", "gitdir: ../.git/modules/sub\n");
+    tmp.write_str("sub/s.sh", "echo FAKE\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["a.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["sub".to_string()],
+        "{walked:#?}"
+    );
+}
+
+#[test]
+fn nested_repository_at_depth_two_keeps_siblings_walked() {
+    let tmp = Tmp::new();
+    tmp.write_str("a/other.txt", "kept\n");
+    tmp.write_str("a/b/.git/HEAD", "ref: refs/heads/main\n");
+    tmp.write_str("a/b/inside.txt", "hidden\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(
+        names(&walked),
+        vec!["a/other.txt".to_string()],
+        "{walked:#?}"
+    );
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["a/b".to_string()],
+        "{walked:#?}"
+    );
+}
+
+#[test]
+fn root_git_directory_is_skipped_but_not_a_nested_repository() {
+    let tmp = Tmp::new();
+    tmp.write_str(".git/HEAD", "ref: refs/heads/main\n");
+    tmp.write_str(".git/config", "[core]\n");
+    tmp.write_str("a.txt", "outer\n");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["a.txt".to_string()], "{walked:#?}");
+    assert!(walked.nested_repos.is_empty(), "{walked:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_repository_with_git_symlink_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Tmp::new();
+    let outside = tmp.base.join("outside");
+    std::fs::create_dir_all(&outside).expect("create outside");
+    std::fs::write(outside.join("target.txt"), "outside\n").expect("write");
+    tmp.write_str("keep.txt", "kept\n");
+    tmp.write_str("tools/inner/leak.sh", "FAKE\n");
+    symlink(&outside, tmp.path("tools/inner/.git")).expect("symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["keep.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["tools/inner".to_string()],
+        "{walked:#?}"
+    );
+}
+
+#[test]
+fn nested_repository_with_dangling_git_symlink_is_detected() {
+    use std::os::unix::fs::symlink;
+
+    // `metadata` follows the link and fails on a missing target; only
+    // `symlink_metadata` sees the `.git` entry itself.
+    let tmp = Tmp::new();
+    tmp.write_str("keep.txt", "kept\n");
+    tmp.write_str("tools/inner/leak.sh", "FAKE\n");
+    symlink(tmp.base.join("missing"), tmp.path("tools/inner/.git")).expect("symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["keep.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["tools/inner".to_string()],
+        "{walked:#?}"
+    );
+}

@@ -1,7 +1,9 @@
 //! Walk rules without a filesystem: pick the files to scan from a listing.
 //!
 //! Shared by [`crate::walk`] (CLI) and the web build (M6W, ADR 0011), so a
-//! repository scanned in the browser selects the same files as the CLI.
+//! repository scanned in the browser selects the same files as the CLI,
+//! except nested git repositories, which the CLI walk skips and records and
+//! a flat listing cannot (it has no `.gitmodules` content or skipped notice).
 //! Everything here is pure: paths, sizes and ignore-file texts in memory.
 
 use std::collections::HashMap;
@@ -108,7 +110,9 @@ pub enum Kind {
 }
 
 /// Selects the files to scan from a flat listing, with the same rules as the
-/// filesystem walk and no filesystem access.
+/// filesystem walk and no filesystem access, except that nested git
+/// repositories (a directory below the root containing a `.git` entry) are
+/// not detected here.
 ///
 /// `ignores` holds `(dir, text)` pairs for the ignore files: `dir` is the
 /// relative directory a `.gitignore` lives in (`""` for the repo root), and

@@ -12,12 +12,16 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use zwei_core::{Category, Finding, REPORT_VERSION, Report, ScanEvent, Severity, Target};
+use zwei_core::fingerprint::Matched;
+use zwei_core::{
+    Area, Category, Exposure, Finding, Location, REPORT_VERSION, Report, ScanEvent, Severity,
+    Target,
+};
 
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
@@ -34,6 +38,12 @@ pub mod walk;
 /// `rule_id` of every [`ScanEvent::Progress`] from Area Code, which reports
 /// progress per file rather than per Rule.
 pub const FILE_PROGRESS_ID: &str = "code.file";
+
+/// Rule id of the skipped notice for a nested git repository left out of the
+/// walk.
+pub const NESTED_GIT_REPOSITORY_ID: &str = "config.nested_git_repository";
+
+const NESTED_GIT_REPOSITORY_EVIDENCE: &str = "nested git repository; scan it separately";
 
 /// Options for [`scan_files`] and [`scan_codebase`].
 #[derive(Debug, Clone, Default)]
@@ -185,7 +195,15 @@ pub fn scan_files(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
-    scan_files_with(files, Vec::new(), target, zweiignore, opts, emit)
+    scan_files_with(
+        files,
+        Vec::new(),
+        Vec::new(),
+        target,
+        zweiignore,
+        opts,
+        emit,
+    )
 }
 
 /// One of the two open-command files that the walk left out: `Ok(text)` when
@@ -198,6 +216,7 @@ type LeftOut = (String, Result<String, &'static str>);
 fn scan_files_with(
     files: impl IntoIterator<Item = (String, String)>,
     left_out: Vec<LeftOut>,
+    nested_repos: Vec<PathBuf>,
     target: Target,
     zweiignore: Option<&str>,
     opts: &ScanOpts,
@@ -326,6 +345,21 @@ fn scan_files_with(
         suppressed.extend(dropped);
     }
 
+    let nested_found: Vec<Finding> = nested_repos
+        .iter()
+        .map(|rel| nested_repository_finding(rel, opts.lang))
+        .collect();
+    if !nested_found.is_empty() {
+        let (kept, dropped) = suppress::apply(nested_found, |_: &str| None, zweiignore);
+        for finding in &kept {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(kept);
+        suppressed.extend(dropped);
+    }
+
     sort_findings(&mut findings);
     let finished_at = clock().max(started_at);
     emit(ScanEvent::Finished { finished_at });
@@ -341,6 +375,41 @@ fn scan_files_with(
         applied_context: Vec::new(),
         suppressed,
     })
+}
+
+/// Skipped notice for a nested git repository left out of the walk.
+fn nested_repository_finding(rel: &Path, lang: Lang) -> Finding {
+    let path = rel.to_string_lossy().into_owned();
+    let (title, description, remediation) = match lang {
+        Lang::En => (
+            "Nested git repository not scanned",
+            "This folder has its own .git, so it is scanned separately and not as part of this repository.",
+            format!("Scan it on its own: `zwei code {path}`."),
+        ),
+        Lang::Id => (
+            "Repository git bersarang tidak dipindai",
+            "Folder ini punya .git sendiri, jadi dipindai terpisah dan bukan bagian repo ini.",
+            format!("Pindai terpisah: `zwei code {path}`."),
+        ),
+    };
+    Finding::new(
+        NESTED_GIT_REPOSITORY_ID,
+        Area::Code,
+        Category::Config,
+        Severity::Info,
+        Exposure::Repo,
+        title,
+    )
+    .describe(description)
+    .fix(&remediation)
+    .place(Location {
+        file: path.clone(),
+        line: 1,
+        column: 1,
+        snippet: Vec::new(),
+    })
+    .matched(Matched::Plain(&path))
+    .skipped(NESTED_GIT_REPOSITORY_EVIDENCE)
 }
 
 /// Keeps `config.dockerfile_user_root` only on the line of the last `USER` of
@@ -419,7 +488,7 @@ pub use fs::{git_commit, scan_codebase};
 
 #[cfg(feature = "fs")]
 mod fs {
-    use std::path::Path;
+    use std::path::{Component, Path, PathBuf};
 
     use zwei_core::{Report, ScanEvent, Target};
 
@@ -430,7 +499,7 @@ mod fs {
     const MAX_REF_BYTES: u64 = 4 * 1024;
     /// Maximum size of `.git/packed-refs`.
     const MAX_PACKED_REFS_BYTES: u64 = 32 * 1024 * 1024;
-    /// Maximum size of `.zweiignore`.
+    /// Maximum size of `.zweiignore` and `.gitmodules`.
     const MAX_ZWEIIGNORE_BYTES: u64 = 1024 * 1024;
 
     /// Scans the repo at `root` and builds one [`Report`].
@@ -439,9 +508,9 @@ mod fs {
     /// [`ScanOpts::allow_root`]; without `/proc` the process counts as not
     /// root. Then [`walk::walk`] lists the files, each is read with
     /// `std::fs` (files that are not UTF-8, or that changed or vanished since
-    /// the walk, are skipped and not counted in `files_scanned`), `.git` and
-    /// `.zweiignore` are read as data, and everything goes to
-    /// [`scan_files`]. Nothing in the repo is executed.
+    /// the walk, are skipped and not counted in `files_scanned`), `.git`,
+    /// `.gitmodules`, and `.zweiignore` are read as data, and everything goes
+    /// to [`scan_files`]. Nothing in the repo is executed.
     pub fn scan_codebase(
         root: &Path,
         opts: &ScanOpts,
@@ -449,7 +518,17 @@ mod fs {
     ) -> Result<Report, ScanError> {
         check_root(current_euid(), opts.allow_root)?;
 
-        let walked = walk::walk(root, &opts.walk).map_err(ScanError::Walk)?;
+        // A path in the root `.gitmodules` is a tracked submodule and is
+        // walked as today; a missing or unreadable `.gitmodules` means no
+        // exceptions.
+        let gitmodules = read_file(&root.join(".gitmodules"), MAX_ZWEIIGNORE_BYTES)
+            .and_then(|b| String::from_utf8(b).ok());
+        let tracked = gitmodules
+            .as_deref()
+            .map(gitmodules_paths)
+            .unwrap_or_default();
+        let walked =
+            walk::walk_with_tracked(root, &opts.walk, &tracked).map_err(ScanError::Walk)?;
         let mut files = Vec::with_capacity(walked.files.len());
         for rel in &walked.files {
             let Some(rel_str) = rel.to_str() else {
@@ -487,7 +566,106 @@ mod fs {
             git_commit: git_commit(root),
             files_scanned: 0,
         };
-        scan_files_with(files, left_out, target, zweiignore.as_deref(), opts, emit)
+        scan_files_with(
+            files,
+            left_out,
+            walked.nested_repos,
+            target,
+            zweiignore.as_deref(),
+            opts,
+            emit,
+        )
+    }
+
+    /// Relative `path` values in a `.gitmodules` file (git config format).
+    /// Lines that do not parse and paths that are not relative without `..`
+    /// are ignored.
+    fn gitmodules_paths(text: &str) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for (index, raw) in text.lines().enumerate() {
+            let line = if index == 0 {
+                raw.trim_start_matches('\u{feff}')
+            } else {
+                raw
+            };
+            let line = line.trim();
+            if line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with(';')
+                || line.starts_with('[')
+            {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if !key.trim().eq_ignore_ascii_case("path") {
+                continue;
+            }
+            let Some(value) = git_config_value(value) else {
+                continue;
+            };
+            let mut normalized = PathBuf::new();
+            let mut ok = true;
+            for component in Path::new(&value).components() {
+                match component {
+                    Component::Normal(part) => normalized.push(part),
+                    Component::CurDir => {}
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && !normalized.as_os_str().is_empty() {
+                paths.push(normalized);
+            }
+        }
+        paths
+    }
+
+    /// The value of one git config line: trimmed, unquoted when quoted, and
+    /// cut at an unquoted `#` or `;` comment.
+    fn git_config_value(raw: &str) -> Option<String> {
+        let value = raw.trim_start();
+        if value.is_empty() {
+            return None;
+        }
+        if let Some(rest) = value.strip_prefix('"') {
+            let mut out = String::new();
+            let mut chars = rest.chars();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        let escaped = chars.next()?;
+                        match escaped {
+                            'n' => out.push('\n'),
+                            't' => out.push('\t'),
+                            'b' => out.push('\u{8}'),
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            other => {
+                                out.push('\\');
+                                out.push(other);
+                            }
+                        }
+                    }
+                    '"' => {
+                        closed = true;
+                        break;
+                    }
+                    other => out.push(other),
+                }
+            }
+            return closed.then_some(out);
+        }
+        let value: String = value
+            .chars()
+            .take_while(|c| *c != '#' && *c != ';')
+            .collect();
+        let value = value.trim_end();
+        (!value.is_empty()).then(|| value.to_string())
     }
 
     /// A repo-root open-command file that exists although the walk left it
