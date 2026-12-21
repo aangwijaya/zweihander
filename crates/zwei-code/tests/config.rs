@@ -191,6 +191,48 @@ fn dockerfile_user_root_handles_a_continued_user_line() {
 }
 
 #[test]
+fn dockerfile_user_root_keeps_only_the_last_stage_last_root_user() {
+    let same_value = "FROM a\nUSER root\nFROM b\nUSER root\n";
+    let findings = scan_dockerfile("Dockerfile", same_value);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(4));
+}
+
+#[test]
+fn dockerfile_user_root_handles_comments_and_blank_lines_in_a_continuation() {
+    let commented = "FROM alpine:3.20\nUSER \\\n# note\n  root\n";
+    let findings = scan_dockerfile("Dockerfile", commented);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+
+    let blank = "FROM alpine:3.20\nUSER app\nUSER \\\n\nroot\n";
+    let findings = scan_dockerfile("Dockerfile", blank);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(3));
+
+    let double = "FROM alpine:3.20\nUSER \\\n  \\\n  root\n";
+    let findings = scan_dockerfile("Dockerfile", double);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+}
+
+#[test]
+fn dockerfile_user_root_ignores_values_that_only_start_with_root_or_zero() {
+    for value in ["root-svc", "0-svc", "rootx"] {
+        let dockerfile = format!("FROM alpine:3.20\nUSER {value}\n");
+        let findings = scan_dockerfile("Dockerfile", &dockerfile);
+        assert!(
+            of_rule(&findings, "config.dockerfile_user_root").is_empty(),
+            "{value}: {findings:#?}"
+        );
+    }
+}
+
+#[test]
 fn dockerfile_user_root_existing_fixtures_keep_their_results_through_scan_files() {
     let vuln = scan_dockerfile(
         "Dockerfile",

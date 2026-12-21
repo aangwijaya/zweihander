@@ -59,6 +59,39 @@ fn continuation_lines_are_joined() {
 }
 
 #[test]
+fn comment_lines_inside_a_continuation_are_skipped() {
+    assert_eq!(
+        last_user(&fixture("comment_continuation.Dockerfile")),
+        Some(LastUser {
+            value: "root".to_string(),
+            line: 2,
+        })
+    );
+}
+
+#[test]
+fn blank_lines_inside_a_continuation_are_skipped() {
+    assert_eq!(
+        last_user(&fixture("blank_continuation.Dockerfile")),
+        Some(LastUser {
+            value: "root".to_string(),
+            line: 2,
+        })
+    );
+}
+
+#[test]
+fn multiple_continuations_are_joined() {
+    assert_eq!(
+        last_user(&fixture("double_continuation.Dockerfile")),
+        Some(LastUser {
+            value: "root".to_string(),
+            line: 2,
+        })
+    );
+}
+
+#[test]
 fn instructions_are_case_insensitive() {
     assert_eq!(
         last_user(&fixture("lowercase.Dockerfile")),
