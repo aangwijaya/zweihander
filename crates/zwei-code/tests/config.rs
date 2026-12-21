@@ -183,6 +183,14 @@ fn dockerfile_user_root_flags_only_a_later_root_user_in_the_same_stage() {
 }
 
 #[test]
+fn dockerfile_user_root_handles_a_continued_user_line() {
+    let findings = scan_dockerfile("Dockerfile", "FROM alpine:3.20\nUSER \\\n  root\n");
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+}
+
+#[test]
 fn dockerfile_user_root_existing_fixtures_keep_their_results_through_scan_files() {
     let vuln = scan_dockerfile(
         "Dockerfile",
