@@ -198,3 +198,9 @@ rule = "secrets.npmrc_auth_token"
 filter = "allow"
 file = "npmrc_auth_token_allow_publishable.npmrc"
 path = ".npmrc"
+
+[[case]]
+rule = "secrets.private_key"
+filter = "allow"
+file = "private_key_allow.pem"
+path = "deploy.key.sample"
