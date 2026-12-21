@@ -392,3 +392,24 @@ fn nested_repository_with_git_symlink_is_not_followed() {
         "{walked:#?}"
     );
 }
+
+#[test]
+fn nested_repository_with_dangling_git_symlink_is_detected() {
+    use std::os::unix::fs::symlink;
+
+    // `metadata` follows the link and fails on a missing target; only
+    // `symlink_metadata` sees the `.git` entry itself.
+    let tmp = Tmp::new();
+    tmp.write_str("keep.txt", "kept\n");
+    tmp.write_str("tools/inner/leak.sh", "FAKE\n");
+    symlink(tmp.base.join("missing"), tmp.path("tools/inner/.git")).expect("symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["keep.txt".to_string()], "{walked:#?}");
+    assert_eq!(
+        relative(&walked.nested_repos),
+        vec!["tools/inner".to_string()],
+        "{walked:#?}"
+    );
+}
