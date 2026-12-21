@@ -1,0 +1,4 @@
+# USER root
+FROM alpine:3.20
+   # USER 0
+USER app

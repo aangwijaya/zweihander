@@ -21,6 +21,7 @@ use zwei_core::{Category, Finding, REPORT_VERSION, Report, ScanEvent, Severity, 
 
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
+pub mod dockerfile;
 pub mod open_commands;
 pub mod repo_checks;
 pub mod rules;
@@ -237,6 +238,7 @@ fn scan_files_with(
             rule_name: path.clone(),
         });
         let mut found = secrets::scan_text(&rules, path, text, opts.lang);
+        filter_dockerfile_user_root(&mut found, text);
         if found.is_empty() {
             continue;
         }
@@ -339,6 +341,26 @@ fn scan_files_with(
         applied_context: Vec::new(),
         suppressed,
     })
+}
+
+/// Keeps `config.dockerfile_user_root` only on the line of the last `USER` of
+/// the last Dockerfile stage, when that value names root.
+fn filter_dockerfile_user_root(found: &mut Vec<Finding>, text: &str) {
+    const RULE_ID: &str = "config.dockerfile_user_root";
+    if !found.iter().any(|f| f.rule_id == RULE_ID) {
+        return;
+    }
+    let line = dockerfile::last_user(text)
+        .filter(|user| dockerfile::is_root(&user.value))
+        .map(|user| user.line);
+    found.retain(|f| {
+        f.rule_id != RULE_ID
+            || line.is_some_and(|line| {
+                f.location
+                    .as_ref()
+                    .is_some_and(|location| location.line == line)
+            })
+    });
 }
 
 /// Severity descending, then path, line, and column.
