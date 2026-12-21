@@ -1,0 +1,3 @@
+{"mcpServers": {"docs": {"command": "npx",
+  "env": {"API_TOKEN": "_FAKE_mcp_value_one", "REGION": "eu-west-1"},
+  "headers": {"X-Api-Key": "_FAKE_mcp_value_two"}}}}
