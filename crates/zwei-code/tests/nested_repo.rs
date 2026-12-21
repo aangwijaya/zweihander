@@ -13,9 +13,22 @@ use zwei_core::{Area, Category, Exposure, Report, Severity, Status, Target};
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 const NESTED_ID: &str = "config.nested_git_repository";
-const GITHUB_PAT: &str = "ghp_FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHtx";
-const API_KEY_LINE: &str = "api_key = \"FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sH\"\n";
 const GITIGNORE: &str = ".env*\n!.env.example\n.aider*\n.specstory/\n";
+
+fn fake_key_body() -> String {
+    ["FAKE", "9cQ2x", "K7mW3", "vB8nZ", "5rT1y", "U6pL4", "oI0sH"].concat()
+}
+
+fn fake_github_pat() -> String {
+    [
+        "gh", "p_", "FAKE", "9cQ2x", "K7mW3", "vB8nZ", "5rT1y", "U6pL4", "oI0sH", "tx",
+    ]
+    .concat()
+}
+
+fn fake_api_key_line() -> String {
+    format!("api_key = \"{}\"\n", fake_key_body())
+}
 
 struct Tmp {
     base: PathBuf,
@@ -73,10 +86,14 @@ fn tree() -> Tmp {
     tmp.write_str("tools/inner/.git/HEAD", "ref: refs/heads/main\n");
     tmp.write_str(
         "tools/inner/leak.sh",
-        &format!("export GITHUB_TOKEN={GITHUB_PAT}\n{API_KEY_LINE}"),
+        &format!(
+            "export GITHUB_TOKEN={}\n{}",
+            fake_github_pat(),
+            fake_api_key_line()
+        ),
     );
     tmp.write_str("sub/.git", "gitdir: ../.git/modules/sub\n");
-    tmp.write_str("sub/s.sh", API_KEY_LINE);
+    tmp.write_str("sub/s.sh", &fake_api_key_line());
     tmp
 }
 
