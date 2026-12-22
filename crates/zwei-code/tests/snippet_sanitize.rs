@@ -883,6 +883,62 @@ fn plain_scalars_with_colons_under_sensitive_keys_are_masked() {
 }
 
 #[test]
+fn secrets_list_entry_does_not_corrupt_a_sensitive_key() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/secrets-list-key-suffix.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(
+        found.len(),
+        1,
+        "secrets-list key suffix: expected one Finding"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(
+        !json.contains(VALUE),
+        "secrets-list key suffix: value leaked in JSON"
+    );
+    assert!(
+        json.contains(MASKED),
+        "secrets-list key suffix: masked value missing from JSON"
+    );
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        snippet.contains("API_TOKEN"),
+        "secrets-list key suffix: key disappeared from snippet"
+    );
+}
+
+#[test]
+fn secrets_list_entry_suffix_does_not_defeat_value_masking() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/secrets-list-value-suffix.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(
+        found.len(),
+        1,
+        "secrets-list value suffix: expected one Finding"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(
+        !json.contains("FAKE_supersecret"),
+        "secrets-list value suffix: value leaked in JSON"
+    );
+    assert!(
+        json.contains("FAKE…(18)"),
+        "secrets-list value suffix: masked value missing from JSON"
+    );
+}
+
+#[test]
 fn many_unclosed_flow_arrays_do_not_blow_up() {
     let line = "token: [a\n";
     let mut text = String::with_capacity(1024 * 1024 + 64);

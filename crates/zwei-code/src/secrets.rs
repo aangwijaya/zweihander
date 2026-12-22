@@ -359,6 +359,41 @@ impl ValueMatcher {
     }
 }
 
+fn is_token_boundary(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'"' | b'\''
+                | b'`'
+                | b'\\'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'('
+                | b')'
+                | b','
+                | b';'
+                | b':'
+                | b'='
+                | b'#'
+                | b'|'
+                | b'>'
+                | b'<'
+                | b'&'
+                | b'?'
+        )
+}
+
+/// A sensitive value is only replaced where it is a whole token, not inside a
+/// longer key name or value.
+fn is_standalone_occurrence(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let before_ok = start == 0 || is_token_boundary(bytes[start - 1]);
+    let after_ok = end == bytes.len() || is_token_boundary(bytes[end]);
+    before_ok && after_ok
+}
+
 fn is_key_occurrence(text: &str, start: usize, end: usize) -> bool {
     let bytes = text.as_bytes();
     let before_ok = start == 0
@@ -392,9 +427,9 @@ struct MaskSpan {
 
 /// Masks `text[range_start..range_end]` by position: every detected secret
 /// occurrence and every occurrence of a sensitive value found in the whole
-/// file. Key occurrences are left intact for the per-line sanitiser. When
-/// spans overlap, the longest wins (secrets on ties), so a short value never
-/// breaks a longer secret.
+/// file. Key occurrences and partial tokens are left intact for the per-line
+/// sanitiser. When spans overlap, the longest wins (secrets on ties), so a
+/// short value never breaks a longer secret.
 fn mask_range(
     text: &str,
     range_start: usize,
@@ -419,6 +454,9 @@ fn mask_range(
         }
     }
     matcher.for_each_match(text, range_start, range_end, |start, end, masked| {
+        if !is_standalone_occurrence(text, start, end) {
+            return;
+        }
         let full = start >= range_start && end <= range_end;
         if full && is_key_occurrence(text, start, end) {
             return;
