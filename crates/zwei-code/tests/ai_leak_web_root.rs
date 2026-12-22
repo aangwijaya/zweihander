@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use zwei_code::rules::{Lang, embedded_rules};
 use zwei_code::secrets::scan_text;
 use zwei_core::report::markdown::to_markdown;
-use zwei_core::{Category, Exposure, Finding, REPORT_VERSION, Report, Severity};
+use zwei_core::{Category, Confidence, Exposure, Finding, REPORT_VERSION, Report, Severity};
 
 const CREDS: &str = "ai_leak.agent_credentials_in_web_root";
+const CREDS_FILE: &str = "ai_leak.agent_credentials_file_in_web_root";
 const TOKEN: &str = "ai_leak.agent_token_in_web_root";
 const CONFIG: &str = "ai_leak.agent_config_in_web_root";
 
@@ -65,7 +66,7 @@ fn report_of(findings: Vec<Finding>) -> Report {
 #[test]
 fn new_rules_are_embedded_with_cwe_owasp_and_both_languages() {
     let rules = embedded_rules().expect("embedded rules load");
-    for id in [CREDS, TOKEN, CONFIG] {
+    for id in [CREDS, CREDS_FILE, TOKEN, CONFIG] {
         let rule = rules
             .iter()
             .find(|r| r.id == id)
@@ -109,6 +110,31 @@ fn each_rule_fires_on_its_files_inside_web_folders() {
             "wwwroot/.claude/.credentials.json",
         ),
         (CREDS, "vulnerable.json", "htdocs/.claude/.credentials.json"),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "public/.claude/.credentials.json",
+        ),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "apps/web/static/.claude/.credentials.json",
+        ),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "www/x/.claude/.credentials.json",
+        ),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "wwwroot/.claude/.credentials.json",
+        ),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "htdocs/.claude/.credentials.json",
+        ),
         (TOKEN, "vulnerable.json", "public/.mcp.json"),
         (
             TOKEN,
@@ -144,9 +170,16 @@ fn each_rule_fires_on_its_files_inside_web_folders() {
         assert_eq!(f.exposure, Exposure::Internet, "{rule} {path}");
         assert!(f.cwe == [rule_cwe(rule)], "{rule} {path}: {:?}", f.cwe);
         assert_eq!(f.assumptions, vec![ASSUMPTION.to_string()], "{rule} {path}");
+        if rule == CREDS || rule == CREDS_FILE {
+            let other = if rule == CREDS { CREDS_FILE } else { CREDS };
+            assert!(
+                of_rule(&found, other).is_empty(),
+                "{rule} {path}: both credentials Rules fired: {found:#?}"
+            );
+        }
         match rule {
             CREDS | TOKEN => assert_eq!(f.severity, Severity::Critical, "{rule} {path}"),
-            CONFIG => assert_eq!(f.severity, Severity::High, "{rule} {path}"),
+            CREDS_FILE | CONFIG => assert_eq!(f.severity, Severity::High, "{rule} {path}"),
             other => panic!("unexpected rule {other}"),
         }
     }
@@ -155,7 +188,7 @@ fn each_rule_fires_on_its_files_inside_web_folders() {
 fn rule_cwe(rule: &str) -> String {
     match rule {
         TOKEN => "CWE-798",
-        CREDS | CONFIG => "CWE-538",
+        CREDS | CREDS_FILE | CONFIG => "CWE-538",
         other => panic!("unexpected rule {other}"),
     }
     .to_string()
@@ -173,6 +206,23 @@ fn no_rule_fires_outside_a_web_folder_or_on_look_alikes() {
         ),
         (CREDS, "vulnerable.json", "public/credentials.json"),
         (CREDS, "safe.json", "publicity/.claude/.credentials.json"),
+        (CREDS_FILE, "vulnerable.json", ".claude/.credentials.json"),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "src/.claude/.credentials.json",
+        ),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "publicity/.claude/.credentials.json",
+        ),
+        (CREDS_FILE, "vulnerable.json", "public/credentials.json"),
+        (
+            CREDS_FILE,
+            "safe.json",
+            "publicity/.claude/.credentials.json",
+        ),
         (TOKEN, "vulnerable.json", ".mcp.json"),
         (TOKEN, "vulnerable.json", "src/.mcp.json"),
         (TOKEN, "vulnerable.json", "publicity/.mcp.json"),
@@ -189,6 +239,271 @@ fn no_rule_fires_outside_a_web_folder_or_on_look_alikes() {
             of_rule(&found, rule).is_empty(),
             "{rule} {path}: {found:#?}"
         );
+    }
+}
+
+#[test]
+fn neither_credentials_rule_fires_outside_a_web_folder() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let texts = [
+        ("token", fixture(CREDS, "vulnerable.json")),
+        ("no token", fixture(CREDS_FILE, "vulnerable.json")),
+    ];
+    for path in [
+        ".claude/.credentials.json",
+        "src/.claude/.credentials.json",
+        "publicity/.claude/.credentials.json",
+    ] {
+        for (name, text) in &texts {
+            let found = scan_text(&rules, path, text, Lang::En);
+            assert!(
+                of_rule(&found, CREDS).is_empty(),
+                "{name} {path}: {found:#?}"
+            );
+            assert!(
+                of_rule(&found, CREDS_FILE).is_empty(),
+                "{name} {path}: {found:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn credentials_file_rule_has_en_and_id_messages() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let rule = rules
+        .iter()
+        .find(|r| r.id == CREDS_FILE)
+        .unwrap_or_else(|| panic!("{CREDS_FILE} missing"));
+    assert_eq!(rule.severity, Severity::High);
+    assert_eq!(rule.confidence, Confidence::Medium);
+    assert_eq!(rule.cwe, vec!["CWE-538".to_string()]);
+    assert_eq!(rule.owasp, vec!["A01:2021".to_string()]);
+    assert_eq!(rule.exposure, Exposure::Internet);
+    assert_eq!(rule.assumption.as_deref(), Some(ASSUMPTION));
+    assert_eq!(
+        rule.message.en,
+        "Coding Agent credentials file is inside a published web folder and no token was seen"
+    );
+    assert_eq!(
+        rule.message.id,
+        "File kredensial Coding Agent ada di folder web yang dipublikasikan dan tidak ada token yang terlihat"
+    );
+    assert!(
+        !rule.remediation.en.is_empty() && !rule.remediation.id.is_empty(),
+        "both remediation texts"
+    );
+
+    let text = fixture(CREDS_FILE, "vulnerable.json");
+    let en = scan_text(&rules, "public/.claude/.credentials.json", &text, Lang::En);
+    let hits = of_rule(&en, CREDS_FILE);
+    assert_eq!(hits.len(), 1, "{en:#?}");
+    assert_eq!(hits[0].title, rule.message.en);
+    assert_eq!(hits[0].assumptions, vec![ASSUMPTION.to_string()]);
+
+    let id = scan_text(&rules, "public/.claude/.credentials.json", &text, Lang::Id);
+    let hits = of_rule(&id, CREDS_FILE);
+    assert_eq!(hits.len(), 1, "{id:#?}");
+    assert_eq!(hits[0].title, rule.message.id);
+}
+
+/// The eight acceptance rows: without a token-shaped value the High Rule fires,
+/// with one the Critical Rule fires, exactly one credentials Rule fires per
+/// file, and the whole file stays masked in the serialized Finding.
+#[test]
+fn credentials_file_is_high_without_token_and_critical_with_token() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let oat_prefix = ["sk", "ant", "oat01", "FAKE"].join("-");
+    let ort_prefix = ["sk", "ant", "ort01", "FAKE"].join("-");
+    let oat = format!("{oat_prefix}{}", "o".repeat(16));
+    let ort = format!("{ort_prefix}{}", "r".repeat(16));
+    let fake_access = ["FAKEACCESS", "TOKEN", "abcdefghijklmnop"].join("_");
+    let pretty = format!(
+        "\n\n{{\n  \"claudeAiOauth\": {{\n    \"AccessToken\": \"{fake_access}\",\n    \"expiresAt\": 1767225600000\n  }}\n}}\n"
+    );
+    let broken_token = format!(
+        "{{\"claudeAiOauth\": {{\"accessToken\": \"{oat_prefix}{}\n",
+        "c".repeat(20)
+    );
+    let rows: Vec<(&str, String, &str, Severity, Vec<String>)> = vec![
+        (
+            "empty object",
+            "{}".to_string(),
+            CREDS_FILE,
+            Severity::High,
+            vec!["{}".to_string()],
+        ),
+        (
+            "metadata only",
+            r#"{"claudeAiOauth":{"expiresAt":1767225600000,"scopes":["user:inference"],"subscriptionType":"pro"}}"#
+                .to_string(),
+            CREDS_FILE,
+            Severity::High,
+            vec![
+                "claudeAiOauth".to_string(),
+                "expiresAt".to_string(),
+                "1767225600000".to_string(),
+                "user:inference".to_string(),
+                "subscriptionType".to_string(),
+            ],
+        ),
+        (
+            "too short to be a token",
+            r#"{"claudeAiOauth":{"accessToken":"abc"}}"#.to_string(),
+            CREDS_FILE,
+            Severity::High,
+            vec!["accessToken".to_string(), "abc".to_string()],
+        ),
+        (
+            "placeholder",
+            r#"{"claudeAiOauth":{"accessToken":"<your token here>"}}"#.to_string(),
+            CREDS_FILE,
+            Severity::High,
+            vec![
+                "accessToken".to_string(),
+                "your token here".to_string(),
+            ],
+        ),
+        (
+            "broken json without token",
+            r#"{"claudeAiOauth": {"expiresAt": 17"#.to_string(),
+            CREDS_FILE,
+            Severity::High,
+            vec!["claudeAiOauth".to_string(), "expiresAt".to_string()],
+        ),
+        (
+            "oauth tokens",
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"{oat}","refreshToken":"{ort}","expiresAt":1767225600000}}}}"#
+            ),
+            CREDS,
+            Severity::Critical,
+            vec![
+                oat.clone(),
+                ort.clone(),
+                "accessToken".to_string(),
+                "refreshToken".to_string(),
+            ],
+        ),
+        (
+            "pretty with leading blank lines",
+            pretty,
+            CREDS,
+            Severity::Critical,
+            vec![
+                ["FAKEACCESS", "TOKEN"].join("_"),
+                "AccessToken".to_string(),
+                "claudeAiOauth".to_string(),
+                "expiresAt".to_string(),
+            ],
+        ),
+        (
+            "broken json with token",
+            broken_token.clone(),
+            CREDS,
+            Severity::Critical,
+            vec![
+                broken_token.trim().to_string(),
+                oat_prefix.clone(),
+                "accessToken".to_string(),
+                "claudeAiOauth".to_string(),
+            ],
+        ),
+    ];
+
+    for (name, text, want_rule, want_severity, leaks) in rows {
+        let found = scan_text(&rules, "public/.claude/.credentials.json", &text, Lang::En);
+        let critical = of_rule(&found, CREDS);
+        let high = of_rule(&found, CREDS_FILE);
+        assert_eq!(
+            critical.len() + high.len(),
+            1,
+            "{name}: exactly one credentials Rule must fire: {found:#?}"
+        );
+        let finding = critical.first().or_else(|| high.first()).copied().unwrap();
+        assert_eq!(finding.rule_id, want_rule, "{name}: {found:#?}");
+        assert_eq!(finding.severity, want_severity, "{name}");
+        assert_eq!(finding.assumptions, vec![ASSUMPTION.to_string()], "{name}");
+        assert_eq!(
+            found.len(),
+            1,
+            "{name}: exactly one Finding per file: {found:#?}"
+        );
+
+        let location = finding.location.as_ref().expect("location");
+        let shown = format!(
+            "{}\n{}",
+            location.snippet.join("\n"),
+            finding.evidence.join("\n")
+        );
+        let json = serde_json::to_string(&finding).expect("serialize finding");
+        let without_fingerprint = json.replace(&finding.fingerprint, "");
+        let md = to_markdown(&report_of(vec![finding.clone()]), Lang::En);
+        for leak in &leaks {
+            assert!(
+                !shown.contains(leak.as_str()),
+                "{name}: snippet or evidence leaks `{leak}`: {shown}"
+            );
+            assert!(
+                !without_fingerprint.contains(leak.as_str()),
+                "{name}: json leaks `{leak}`: {json}"
+            );
+            assert!(
+                !md.contains(leak.as_str()),
+                "{name}: markdown leaks `{leak}`: {md}"
+            );
+        }
+    }
+}
+
+/// Wherever the token sits and whatever its key is called, the Critical Rule
+/// fires alone and the token stays masked.
+#[test]
+fn any_token_position_and_key_name_is_critical_only() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let value = ["FAKE", "value", "abcdefghijklmnop"].join("_");
+    let prefixed = ["sk", "ant", "FAKEFAKEFAKEFAKE"].join("-");
+    let filler = "  \"note\": 1,\n".repeat(40);
+    let cases = [
+        (
+            "ends after the value",
+            format!("{{\"accessToken\":\"{value}\""),
+        ),
+        ("ends inside the token", format!("{{\"x\":\"{prefixed}")),
+        ("only the token", prefixed.clone()),
+        (
+            "token after line 40",
+            format!("{{\n{filler}  \"accessToken\": \"{value}\"\n}}\n"),
+        ),
+        ("key name", format!("{{\"primaryApiKey\":\"{value}\"}}")),
+        ("secret name", format!("{{\"clientSecret\":\"{value}\"}}")),
+    ];
+    for (name, text) in cases {
+        let found = scan_text(&rules, "public/.claude/.credentials.json", &text, Lang::En);
+        assert_eq!(of_rule(&found, CREDS).len(), 1, "{name}: Critical");
+        assert!(of_rule(&found, CREDS_FILE).is_empty(), "{name}: High too");
+        let json = serde_json::to_string(&found).unwrap();
+        assert!(
+            !json.contains(&value) && !json.contains(&prefixed),
+            "{name}: json leaks the token"
+        );
+    }
+}
+
+/// The safe fixture of the new Rule holds a FAKE token: the Critical Rule
+/// fires and the High Rule's `allow` drops it.
+#[test]
+fn credentials_file_safe_fixture_with_fake_token_is_critical_only() {
+    for path in [
+        "public/.claude/.credentials.json",
+        "apps/web/static/.claude/.credentials.json",
+        "www/x/.claude/.credentials.json",
+        "wwwroot/.claude/.credentials.json",
+        "htdocs/.claude/.credentials.json",
+    ] {
+        let found = scan_fixture(CREDS_FILE, "safe.json", path);
+        assert!(of_rule(&found, CREDS_FILE).is_empty(), "{path}: {found:#?}");
+        assert_eq!(of_rule(&found, CREDS).len(), 1, "{path}: {found:#?}");
     }
 }
 
@@ -266,6 +581,10 @@ fn credentials_file_never_leaks_its_content() {
             Lang::En,
         );
         assert_eq!(of_rule(&found, CREDS).len(), 1, "{name}: {found:#?}");
+        assert!(
+            of_rule(&found, CREDS_FILE).is_empty(),
+            "{name}: both credentials Rules fired: {found:#?}"
+        );
         let json = serde_json::to_string(&found).unwrap();
         let md = to_markdown(&report_of(found), Lang::En);
         for leak in [
@@ -287,6 +606,11 @@ fn credentials_file_never_leaks_its_content() {
 fn private_repo_context_does_not_lower_exposure() {
     for (rule, name, path) in [
         (CREDS, "vulnerable.json", "public/.claude/.credentials.json"),
+        (
+            CREDS_FILE,
+            "vulnerable.json",
+            "public/.claude/.credentials.json",
+        ),
         (TOKEN, "vulnerable.json", "public/.mcp.json"),
         (CONFIG, "vulnerable.json", "public/.mcp.json"),
     ] {
@@ -308,6 +632,7 @@ fn private_repo_context_does_not_lower_exposure() {
 fn every_web_folder_and_file_is_covered() {
     let rules = embedded_rules().expect("embedded rules load");
     let creds = fixture(CREDS, "vulnerable.json");
+    let creds_no_token = fixture(CREDS_FILE, "vulnerable.json");
     let token = fixture(TOKEN, "vulnerable.json");
     let scan = |path: &str, text: &str| scan_text(&rules, path, text, Lang::En);
     let folders = ["public", "static", "www", "wwwroot", "htdocs"];
@@ -323,6 +648,10 @@ fn every_web_folder_and_file_is_covered() {
             let path = format!("{prefix}{folder}/.claude/.credentials.json");
             let found = scan(&path, &creds);
             assert_eq!(of_rule(&found, CREDS).len(), 1, "{path}");
+            assert!(of_rule(&found, CREDS_FILE).is_empty(), "{path}");
+            let found = scan(&path, &creds_no_token);
+            assert_eq!(of_rule(&found, CREDS_FILE).len(), 1, "{path}");
+            assert!(of_rule(&found, CREDS).is_empty(), "{path}");
             for file in configs {
                 let path = format!("{prefix}{folder}/{file}");
                 let found = scan(&path, &token);

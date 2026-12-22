@@ -287,3 +287,70 @@ fn sarif_with_fail_on_writes_output_and_exits_1() {
     assert_eq!(v["version"], "2.1.0");
     assert!(!v["runs"][0]["results"].as_array().unwrap().is_empty());
 }
+
+fn temp_repo_with_credentials(content: &str) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let creds = dir.0.join("public/.claude");
+    std::fs::create_dir_all(&creds).unwrap();
+    std::fs::write(creds.join(".credentials.json"), content).unwrap();
+    dir
+}
+
+#[test]
+fn credentials_file_in_web_root_fails_only_with_a_token() {
+    let no_token = temp_repo_with_credentials("{}\n");
+    let out = run(&[
+        "code",
+        s(&no_token.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "critical",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    let high: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.agent_credentials_file_in_web_root")
+        .collect();
+    assert_eq!(high.len(), 1, "{report:#?}");
+    assert_eq!(high[0].severity, Severity::High);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "ai_leak.agent_credentials_in_web_root"),
+        "{report:#?}"
+    );
+
+    let token_prefix = ["sk", "ant", "oat01", "FAKE"].join("-");
+    let token = format!(
+        "{{\"claudeAiOauth\":{{\"accessToken\":\"{token_prefix}{}\"}}}}",
+        "t".repeat(16)
+    );
+    let with_token = temp_repo_with_credentials(&token);
+    let out = run(&[
+        "code",
+        s(&with_token.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "critical",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    let critical: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.agent_credentials_in_web_root")
+        .collect();
+    assert_eq!(critical.len(), 1, "{report:#?}");
+    assert_eq!(critical[0].severity, Severity::Critical);
+}
