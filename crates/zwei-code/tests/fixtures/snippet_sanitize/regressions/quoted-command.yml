@@ -1,0 +1,6 @@
+services:
+  db:
+    image: postgres:16
+    command: "run --password _FAKE_mcp_value_one --region eu-west-1"
+    ports:
+      - "0.0.0.0:5432:5432"

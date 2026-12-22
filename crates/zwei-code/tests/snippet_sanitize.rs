@@ -97,6 +97,11 @@ fn masks_the_value_of_a_sensitive_key_on_a_line() {
             r#"export GITHUB_TOKEN="ghp_FAKE…(40)""#,
             r#"export GITHUB_TOKEN="ghp_FAKE…(40)""#,
         ),
+        (
+            "value that ends in a mask",
+            "POSTGRES_PASSWORD: FAKE_hunter ghp_…(40)",
+            "POSTGRES_PASSWORD: FAKE…(21)",
+        ),
     ];
     for (name, input, expected) in cases {
         let got = sanitize_line(input);
@@ -458,5 +463,715 @@ fn odd_input_does_not_panic() {
     for unit in ["[", "\"", "'\"", "\\\"", "token=[", "token:é\\", "${", "{'"] {
         let _ = sanitize_line(&format!("token={}", unit.repeat(2000)));
         let _ = sanitize_line(&unit.repeat(2000));
+    }
+}
+
+const VALUE: &str = "_FAKE_mcp_value_one";
+const MASKED: &str = "_FAK…(19)";
+
+#[test]
+fn masks_separated_sensitive_values_in_all_nine_cases() {
+    let cases: &[(&str, &str, &str, &str, Severity)] = &[
+        (
+            "case 1 flag then inline value",
+            "static/.mcp.json",
+            "cases/case1.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 2 flag then next array item",
+            "static/.mcp.json",
+            "cases/case2.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 3 json key then next-line string",
+            "static/.mcp.json",
+            "cases/case3.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 4 multiline array under sensitive key",
+            "static/.mcp.json",
+            "cases/case4.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 5 flag then value in a command",
+            "docker-compose.yml",
+            "cases/case5.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 6 flag then next yaml list item",
+            "docker-compose.yml",
+            "cases/case6.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 7 yaml block scalar under sensitive key",
+            "docker-compose.yml",
+            "cases/case7.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 8 name/value on one line",
+            "docker-compose.yml",
+            "cases/case8.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 9 name/value on two lines",
+            "docker-compose.yml",
+            "cases/case9.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+    ];
+    for (name, path, file, rule_id, severity) in cases {
+        let report = scan_one(path, &fixture(file));
+        let found = hits(&report, rule_id);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        assert_eq!(found[0].rule_id, *rule_id, "case `{name}`: rule id changed");
+        assert_eq!(
+            found[0].severity, *severity,
+            "case `{name}`: severity changed"
+        );
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(VALUE), "case `{name}`: value leaked in JSON");
+        assert!(
+            json.contains(MASKED),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn case_six_masks_value_when_flag_is_outside_the_snippet() {
+    let report = scan_one("docker-compose.yml", &fixture("cases/case6.yml"));
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "case 6: expected one Finding");
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        !snippet.contains("--password"),
+        "case 6: flag must stay outside the snippet"
+    );
+    assert!(!snippet.contains(VALUE), "case 6: value leaked in snippet");
+    assert!(
+        snippet.contains(MASKED),
+        "case 6: masked value missing from snippet"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "case 6: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "case 6: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn readable_values_stay_readable_in_the_snippet() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "empty env value before another key",
+            "readable/empty-env.yml",
+            "eu-west-1",
+        ),
+        (
+            "empty yaml value before same-indent key",
+            "readable/empty-yaml-same.yml",
+            "eu-west-1",
+        ),
+        (
+            "empty yaml value before lower-indent key",
+            "readable/empty-yaml-lower.yml",
+            "eu-west-1",
+        ),
+        (
+            "mapping under sensitive key judged by own keys",
+            "readable/mapping.yml",
+            "eu-west-1",
+        ),
+        (
+            "region flag and value",
+            "readable/region-flag.yml",
+            "eu-west-1",
+        ),
+        (
+            "name and value pair with non-sensitive name",
+            "readable/name-value.yml",
+            "eu-west-1",
+        ),
+        (
+            "reference under sensitive key",
+            "readable/reference.yml",
+            "${API_TOKEN}",
+        ),
+        (
+            "placeholder under sensitive key",
+            "readable/placeholder.yml",
+            "<placeholder>",
+        ),
+        ("number under sensitive key", "readable/number.yml", "4096"),
+        (
+            "boolean under sensitive key",
+            "readable/boolean.yml",
+            "true",
+        ),
+    ];
+    for (name, file, readable) in cases {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "readable `{name}`: expected one Finding");
+        let snippet = found[0]
+            .location
+            .as_ref()
+            .expect("location")
+            .snippet
+            .join("\n");
+        assert!(
+            snippet.contains(readable),
+            "readable `{name}`: readable value missing from snippet"
+        );
+    }
+}
+
+#[test]
+fn plain_evidence_masks_value_when_key_is_outside_the_match() {
+    let extra = r#"
+[[rule]]
+id = "config.sanitize_probe"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "local"
+files = ["probe.conf"]
+pattern = '(?m)^  - .*$'
+cwe = ["CWE-200"]
+message = { en = "probe", id = "probe" }
+remediation = { en = "probe", id = "probe" }
+"#;
+    let opts = ScanOpts {
+        extra_rules: zwei_code::rules::load_rules(extra, "test").expect("probe Rule"),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let report = scan_files(
+        vec![("probe.conf".to_string(), fixture("plain_evidence.conf"))],
+        target,
+        None,
+        &opts,
+        &mut |_| {},
+    )
+    .expect("scan_files");
+    let found = hits(&report, "config.sanitize_probe");
+    assert_eq!(found.len(), 1, "plain evidence: expected one Finding");
+    let evidence = found[0].evidence.join("\n");
+    assert!(
+        !evidence.contains(VALUE),
+        "plain evidence: value leaked in evidence"
+    );
+    assert!(
+        evidence.contains(MASKED),
+        "plain evidence: masked value missing from evidence"
+    );
+}
+
+#[test]
+fn crlf_input_masks_a_multiline_sensitive_value() {
+    let crlf = fixture("cases/case3.mcp.json").replace('\n', "\r\n");
+    let report = scan_one("static/.mcp.json", &crlf);
+    let found = hits(&report, AGENT_CONFIG);
+    assert_eq!(found.len(), 1, "crlf: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "crlf: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "crlf: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn odd_whole_file_input_does_not_panic() {
+    let cases = [
+        "{\"API_TOKEN\":\n\"_FAKE_unclosed",
+        "tokens: [\n  \"_FAKE_one\",\n  \"_FAKE_two",
+        "API_TOKEN:",
+        "args: [\"--api-key\",\n\"_FAKE_unclosed",
+        "{\"name\": \"API_TOKEN\", \"value\": \"_FAKE_unclosed",
+        "command: [\n  \"--password\",",
+        "POSTGRES_PASSWORD: |\n  _FAKE_block",
+        "tokens:\n  - _FAKE_list\n  - \"_FAKE_quote",
+    ];
+    for (index, text) in cases.iter().enumerate() {
+        let _ = scan_one("static/.mcp.json", text);
+        let _ = index;
+    }
+}
+
+#[test]
+fn key_name_as_sensitive_value_does_not_corrupt_its_key() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/key-as-value.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "key-as-value: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "key-as-value: value leaked in JSON");
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        snippet.contains("POSTGRES_PASSWORD"),
+        "key-as-value: key disappeared from snippet"
+    );
+    assert!(
+        snippet.contains(MASKED),
+        "key-as-value: masked value missing from snippet"
+    );
+}
+
+#[test]
+fn short_sensitive_value_does_not_break_a_longer_secret() {
+    let token = format!("ghp_FAKE{}dbZZ", "AbCdEfGhIjKlMnOpQrStUvWxYz01");
+    let text =
+        fixture("regressions/short-value-substring.yml").replace("__FAKE_GITHUB_TOKEN__", &token);
+    let report = scan_one("docker-compose.yml", &text);
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "short-value: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(&token), "short-value: secret leaked in JSON");
+    assert!(
+        json.contains("ghp_…(40)"),
+        "short-value: masked secret missing from JSON"
+    );
+}
+
+#[test]
+fn flags_inside_quoted_command_strings_are_masked() {
+    for (name, file) in [
+        ("quoted command", "regressions/quoted-command.yml"),
+        ("sh -c", "regressions/quoted-sh-c.yml"),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(VALUE), "case `{name}`: value leaked in JSON");
+        assert!(
+            json.contains(MASKED),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn unquoted_flag_values_include_colons_and_equals() {
+    for (name, file, tail, masked) in [
+        ("colon", "regressions/flag-colon.yml", ":tail", "_FAK…(24)"),
+        (
+            "equals",
+            "regressions/flag-equals.yml",
+            "=tail",
+            "_FAK…(24)",
+        ),
+        ("comma", "regressions/flag-comma.yml", ",tail", "_FAK…(24)"),
+        (
+            "bracket",
+            "regressions/flag-bracket.yml",
+            "[tail]",
+            "_FAK…(25)",
+        ),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains(tail),
+            "case `{name}`: value tail leaked in JSON"
+        );
+        assert!(
+            json.contains(masked),
+            "case `{name}`: masked value missing from JSON"
+        );
+        assert!(
+            json.contains("eu-west-1"),
+            "case `{name}`: region disappeared"
+        );
+    }
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/flag-flow-unquoted.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "flow unquoted: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "flow unquoted: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "flow unquoted: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn name_value_scalars_mask_whole_plain_scalar() {
+    for (name, file, tail, masked) in [
+        (
+            "colon",
+            "regressions/name-value-colon.yml",
+            ":tail",
+            "_FAK…(24)",
+        ),
+        (
+            "spaces",
+            "regressions/name-value-spaces.yml",
+            "first second",
+            "_FAK…(32)",
+        ),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains(tail),
+            "case `{name}`: value tail leaked in JSON"
+        );
+        assert!(
+            json.contains(masked),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn plain_scalars_with_colons_under_sensitive_keys_are_masked() {
+    for (name, file) in [
+        ("list item", "regressions/plain-colon-list.yml"),
+        ("next line", "regressions/plain-colon-next-line.yml"),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains("FAKE_mcp_value_one"),
+            "case `{name}`: value leaked in JSON"
+        );
+        assert!(
+            json.contains("user…(23)"),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn secrets_list_entry_does_not_corrupt_a_sensitive_key() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/secrets-list-key-suffix.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(
+        found.len(),
+        1,
+        "secrets-list key suffix: expected one Finding"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(
+        !json.contains(VALUE),
+        "secrets-list key suffix: value leaked in JSON"
+    );
+    assert!(
+        json.contains(MASKED),
+        "secrets-list key suffix: masked value missing from JSON"
+    );
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        snippet.contains("API_TOKEN"),
+        "secrets-list key suffix: key disappeared from snippet"
+    );
+}
+
+#[test]
+fn secrets_list_entry_suffix_does_not_defeat_value_masking() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/secrets-list-value-suffix.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(
+        found.len(),
+        1,
+        "secrets-list value suffix: expected one Finding"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(
+        !json.contains("FAKE_supersecret"),
+        "secrets-list value suffix: value leaked in JSON"
+    );
+    assert!(
+        json.contains("FAKE…(18)"),
+        "secrets-list value suffix: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn many_unclosed_flow_arrays_do_not_blow_up() {
+    let line = "token: [a\n";
+    let mut text = String::with_capacity(1024 * 1024 + 64);
+    while text.len() < 1024 * 1024 {
+        text.push_str(line);
+    }
+    text.push_str("    ports:\n      - \"0.0.0.0:5432:5432\"\n");
+    let report = scan_one("docker-compose.yml", &text);
+    assert_eq!(
+        hits(&report, COMPOSE_PORT).len(),
+        1,
+        "unclosed arrays: expected one Finding"
+    );
+}
+
+/// The snippet for each `config`, placed right before the public port of a
+/// Compose service, or around it when `@` marks the port. One scan covers them all.
+fn compose_snippets(configs: &[String]) -> Vec<String> {
+    let files: Vec<(String, String)> = configs
+        .iter()
+        .enumerate()
+        .map(|(i, config)| {
+            let (before, after) = config.split_once('@').unwrap_or((config, ""));
+            let text = format!(
+                "services:\n  db:\n    image: postgres:16\n{before}    ports:\n      - \"0.0.0.0:5432:5432\"\n{after}"
+            );
+            (format!("case{i:02}/docker-compose.yml"), text)
+        })
+        .collect();
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let report =
+        scan_files(files, target, None, &ScanOpts::default(), &mut |_| {}).expect("scan_files");
+    let found = hits(&report, COMPOSE_PORT);
+    (0..configs.len())
+        .map(|i| {
+            let path = format!("case{i:02}/docker-compose.yml");
+            found
+                .iter()
+                .filter_map(|f| f.location.as_ref())
+                .find(|location| location.file == path)
+                .unwrap_or_else(|| panic!("no Finding in {path}"))
+                .snippet
+                .join("\n")
+        })
+        .collect()
+}
+
+/// `V` stands for the value. It has to be within two lines of the port.
+#[test]
+fn separated_values_are_masked_in_other_layouts() {
+    let cases = [
+        // A short value of the file inside a longer one.
+        (
+            "suffix after a colon",
+            "    secrets:\n      - db\n    environment:\n      POSTGRES_PASSWORD: V:db\n",
+        ),
+        (
+            "suffix after a blank",
+            "    secrets:\n      - db\n    environment:\n      POSTGRES_PASSWORD: V db\n",
+        ),
+        // Comments.
+        (
+            "comment in a list",
+            "    tokens:\n      - a\n      # note\n      - V\n",
+        ),
+        ("comment left of a list", "    tokens:\n# note\n      - V\n"),
+        (
+            "comment after a flag",
+            "    command:\n      - --password # note\n      - V\n",
+        ),
+        (
+            "comment line after a flag",
+            "    command:\n      - --password\n      # note\n      - V\n",
+        ),
+        (
+            "comment in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        # note\n        value: V\n",
+        ),
+        (
+            "comment after a key",
+            "    environment:\n      API_TOKEN: # note\n        # more\n        V\n",
+        ),
+        ("flag in a comment", "    # run --password V\n"),
+        // Scalars over several lines.
+        (
+            "block scalar in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value: |-\n          V\n",
+        ),
+        (
+            "next line in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value:\n          V\n",
+        ),
+        (
+            "block scalar in a list",
+            "    tokens:\n      - |\n        V\n",
+        ),
+        (
+            "block scalar with a hash",
+            "    environment:\n      API_TOKEN: |\n        # V\n",
+        ),
+        (
+            "block scalar with an anchor",
+            "    environment:\n      API_TOKEN: &a |\n        V\n",
+        ),
+        (
+            "plain scalar goes on",
+            "    environment:\n      API_TOKEN: a\n        V\n",
+        ),
+        (
+            "plain scalar on two later lines",
+            "    environment:\n      API_TOKEN:\n        a\n        V\n",
+        ),
+        (
+            "quoted scalar goes on",
+            "    environment:\n      API_TOKEN: \"a\n        V\"\n",
+        ),
+        // Arrays and lists.
+        ("hash in an array", "    tokens: [\n      a#V, V]\n"),
+        ("blanks in an array item", "    tokens: [\n      a b V]\n"),
+        ("array in a list", "    tokens:\n      - [a,\n         V]\n"),
+        ("array after an object", "    tokens: [{a: b},\n      V]\n"),
+        ("list in a list", "    tokens:\n      - - a\n        - V\n"),
+        (
+            "list item after a mapping",
+            "    tokens:\n      - region: a\n      - V\n",
+        ),
+        (
+            "list in a pair",
+            "    x-env:\n      - name: API_TOKENS\n        value:\n          - V\n",
+        ),
+        // Pairs.
+        (
+            "value before name",
+            "    x-env: [{\"value\": \"V\", \"name\": \"API_TOKEN\"}]\n",
+        ),
+        (
+            "value before name in YAML",
+            "@    x-env:\n      - value: V\n        name: API_TOKEN\n",
+        ),
+        (
+            "key between name and value",
+            "    x-env: [{\"name\": \"API_TOKEN\", \"type\": \"a\", \"value\": \"V\"}]\n",
+        ),
+        (
+            "comma in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value: a, V\n",
+        ),
+        (
+            "pair in a string",
+            "    x-env: '[{\"name\":\"API_TOKEN\",\"value\":\"V\"}]'\n",
+        ),
+        (
+            "pair in an escaped string",
+            "    x-env: \"[{\\\"name\\\":\\\"API_TOKEN\\\",\\\"value\\\":\\\"V\\\"}]\"\n",
+        ),
+        // Flags in commands.
+        (
+            "shell line goes on",
+            "    command: |\n      run --password \\\n        V\n",
+        ),
+        (
+            "folded command",
+            "    command: >\n      run --password\n      V\n",
+        ),
+        ("subshell", "    command: run --password $(echo V)\n"),
+        (
+            "quotes in quotes",
+            "    command: \"sh -c 'run --password V'\"\n",
+        ),
+        (
+            "escaped quotes",
+            "    command: \"run --password \\\"a V\\\"\"\n",
+        ),
+        ("quoted start", "    command: run --password \"a\"V\n"),
+        (
+            "apostrophe before a flag",
+            "    command: echo don't --password V # it's\n",
+        ),
+    ];
+    let snippets = compose_snippets(&cases.map(|(_, config)| config.replace('V', VALUE)));
+    for ((name, _), snippet) in cases.iter().zip(snippets) {
+        assert!(!snippet.contains(VALUE), "case `{name}`: value leaked");
+        assert!(snippet.contains('…'), "case `{name}`: value not in snippet");
+    }
+}
+
+/// `R` stands for a harmless value that has to stay readable.
+#[test]
+fn values_beside_a_separated_value_stay_readable() {
+    let cases = [
+        (
+            "key after a block scalar",
+            "    x:\n      - password: |\n          a\n        region: R\n",
+        ),
+        ("key after a list", "    tokens:\n    - a\n    region: R\n"),
+        ("mapping in a list", "    tokens:\n      - region: R\n"),
+        (
+            "key after a flag",
+            "    command: run --password\n    region: R\n",
+        ),
+        (
+            "key after a flag item",
+            "    command:\n      - --password\n    region: R\n",
+        ),
+        (
+            "key after an unclosed array",
+            "    tokens: [a\n    region: R\n",
+        ),
+        (
+            "pair before a sensitive one",
+            "    x-env: [{\"name\": \"REGION\", \"value\": \"R\"}, {\"name\": \"API_TOKEN\", \"value\": \"a\"}]\n",
+        ),
+        (
+            "pair after a sensitive one",
+            "    x-env:\n      - name: API_TOKEN\n        value: a\n      - name: REGION\n        value: R\n",
+        ),
+        (
+            "environment lookup in an array",
+            "    tokens: [\n      process.env.R]\n",
+        ),
+        ("code after a sensitive word", "    if token:\n        R\n"),
+    ];
+    let snippets = compose_snippets(&cases.map(|(_, config)| config.replace('R', "eu_west")));
+    for ((name, _), snippet) in cases.iter().zip(snippets) {
+        assert!(snippet.contains("eu_west"), "case `{name}`: value hidden");
     }
 }
