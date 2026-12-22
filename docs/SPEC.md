@@ -224,7 +224,7 @@ pub enum ScanEvent {
 | Finding | Exposure | Assumption |
 | --- | --- | --- |
 | Secret di kode | `internet` | "repo is public"; jadi `repo` kalau `repo_visibility = "private"` |
-| `NEXT_PUBLIC_*SECRET*`, service_role di bundle client | `internet` | — |
+| Variabel publik bernama rahasia (`NEXT_PUBLIC_*SECRET*`) dan service_role di kode client, dengan atau tanpa nilai | `internet` | — |
 | Coding Agent tanpa sandbox, Lethal Trifecta | `content` | — |
 | LLM App menjalankan kode tanpa sandbox | `content` | — |
 | GitHub Actions `pull_request_target` + checkout kode PR | `repo` | — |
@@ -303,7 +303,7 @@ Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali 
 | Kategori | Contoh yang dideteksi | Severity | Rilis |
 | --- | --- | --- | --- |
 | Secrets | Pola dari gitleaks (lihat Mesin Rule): AWS `AKIA…`, GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Slack `xox?-`, Stripe `sk_live_`, Google `AIza…`, kunci API LLM (`sk-…`, `sk-ant-…`), blok `PRIVATE KEY`, URL database dengan password, `password/secret/token = "…"` dengan entropi Shannon > 4.0; file `.env`, `.npmrc` dengan `_authToken` yang ter-commit | Critical / High | v0.1 |
-| Client exposure | `NEXT_PUBLIC_*`, `VITE_*`, `PUBLIC_*` (SvelteKit) yang namanya mengandung SECRET/PRIVATE/SERVICE\_ROLE; Supabase `service_role` key di kode client; migration Supabase yang membuat tabel tanpa `enable row level security`; policy `using (true)` / `with check (true)` untuk `anon`/`authenticated`; rules Firebase (`firestore.rules`, `database.rules.json`, `storage.rules`) dengan `if true` atau `".read": true` | Critical / High | v0.1 |
+| Client exposure | `NEXT_PUBLIC_*`, `VITE_*`, `PUBLIC_*` (SvelteKit) yang bernama rahasia (SECRET, SERVICE\_ROLE, `PRIVATE_*_KEY`/`TOKEN`/`PASSWORD`) dan Supabase `service_role` key di kode client: Critical hanya kalau ada nilai kredensial, Low kalau hanya dirujuk tanpa nilai, dan penyebutan di teks atau komentar tidak dilaporkan; migration Supabase yang membuat tabel tanpa `enable row level security`; policy `using (true)` / `with check (true)` untuk `anon`/`authenticated`; rules Firebase (`firestore.rules`, `database.rules.json`, `storage.rules`) dengan `if true` atau `".read": true` | Critical / High / Low | v0.1 |
 | Config | `DEBUG=True` / mode debug di config produksi; source map dipublikasikan di build produksi; Dockerfile jalan sebagai root; docker-compose mengekspos port database ke `0.0.0.0` | Medium / Low | v0.1 |
 | AI leak | Lihat tabel AI leak di bawah | Critical / High / Medium / Info | v0.1 |
 | LLM App | Lihat tabel LLM App di bawah | High / Medium | v0.1 |
