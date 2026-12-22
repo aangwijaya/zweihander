@@ -147,8 +147,8 @@ path = "src/run.ts"
 
 [[case]]
 rule = "ai_leak.agent_credentials_file_in_web_root"
-filter = "not_pattern"
-file = "agent_credentials_file_in_web_root_not_pattern.json"
+filter = "allow"
+file = "agent_credentials_file_in_web_root_allow.json"
 path = "public/.claude/.credentials.json"
 
 [[case]]

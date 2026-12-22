@@ -160,8 +160,7 @@ description = { en = "Phrases that override earlier instructions, pipe a downloa
 # High config Finding: the file is exposed either way, and a `not_pattern`
 # cannot apply the token Rule's `allow`, so a placeholder would hide both.
 # The credentials file is split in two: Critical only with a token-shaped
-# value, High otherwise, with a `not_pattern` that drops the High Rule when a
-# token is present so exactly one fires per file.
+# value, High otherwise. Exactly one fires per file.
 # Source: https://github.com/ThreatDefence/agentic-attack-detections (idea).
 
 [[rule]]
@@ -186,7 +185,7 @@ files = [
 # only its mask, never a token in it. The group stops at the last non-space
 # character, so it ends inside the snippet's last line and the mask covers the
 # whole snippet.
-pattern = '''(?s)\A([\s\S]*?(?:"[A-Za-z0-9_-]*(?i:token|key|secret)[A-Za-z0-9_-]*"\s*:\s*"[^"\s]{16,}"|sk-ant-[A-Za-z0-9_-]{16,})[\s\S]*\S)'''
+pattern = '''(?s)\A([\s\S]*?(?:"[A-Za-z0-9_-]*(?i:token|key|secret)[A-Za-z0-9_-]*"\s*:\s*"[^"\s]{16,}"|sk-ant-[A-Za-z0-9_-]{16,})(?:[\s\S]*\S)?)'''
 secret_group = 1
 cwe = ["CWE-538"]
 owasp = ["A01:2021"]
@@ -195,12 +194,10 @@ message = { en = "Coding Agent credentials file is inside a published web folder
 remediation = { en = "Remove the file from the web root, rotate the credentials it holds, and keep it outside every served folder.", id = "Hapus file dari web root, rotasi kredensial yang ada di dalamnya, dan simpan di luar semua folder yang disajikan." }
 description = { en = "A web server serves every file under this folder, so anyone who can reach the site can download the Coding Agent credentials.", id = "Web server menyajikan setiap file di folder ini, jadi siapa pun yang bisa mencapai situs dapat mengunduh kredensial Coding Agent." }
 
-# The same credentials file when no token-shaped value is seen. `not_pattern`
-# looks ±20 lines around line 1, enough for a credentials file of a few lines;
-# a token anywhere in that window drops this Finding so the Critical Rule
-# above is the only one that fires. The whole file stays the secret
-# (`secret_group = 1`), so snippet, evidence, JSON and Markdown show only its
-# mask even for a High file.
+# The same credentials file when no token-shaped value is seen. The whole file
+# is the secret, so `allow` searches all of it for the token shapes of the
+# Critical Rule above and drops this Finding when one is there. A `not_pattern`
+# would only see the first 21 lines.
 [[rule]]
 id = "ai_leak.agent_credentials_file_in_web_root"
 category = "ai_leak"
@@ -216,8 +213,8 @@ files = [
   "**/htdocs/**/.claude/.credentials.json",
 ]
 pattern = '''(?s)\A([\s\S]*\S)'''
-not_pattern = '''(?s)(?:"[A-Za-z0-9_-]*(?i:token|key|secret)[A-Za-z0-9_-]*"\s*:\s*"[^"\s]{16,}"|sk-ant-[A-Za-z0-9_-]{16,})'''
 secret_group = 1
+allow = ['''"[A-Za-z0-9_-]*(?i:token|key|secret)[A-Za-z0-9_-]*"\s*:\s*"[^"\s]{16,}"|sk-ant-[A-Za-z0-9_-]{16,}''']
 cwe = ["CWE-538"]
 owasp = ["A01:2021"]
 source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): Coding Agent credentials committed inside a published web folder are downloadable"

@@ -456,8 +456,42 @@ fn credentials_file_is_high_without_token_and_critical_with_token() {
     }
 }
 
+/// Wherever the token sits and whatever its key is called, the Critical Rule
+/// fires alone and the token stays masked.
+#[test]
+fn any_token_position_and_key_name_is_critical_only() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let value = ["FAKE", "value", "abcdefghijklmnop"].join("_");
+    let prefixed = ["sk", "ant", "FAKEFAKEFAKEFAKE"].join("-");
+    let filler = "  \"note\": 1,\n".repeat(40);
+    let cases = [
+        (
+            "ends after the value",
+            format!("{{\"accessToken\":\"{value}\""),
+        ),
+        ("ends inside the token", format!("{{\"x\":\"{prefixed}")),
+        ("only the token", prefixed.clone()),
+        (
+            "token after line 40",
+            format!("{{\n{filler}  \"accessToken\": \"{value}\"\n}}\n"),
+        ),
+        ("key name", format!("{{\"primaryApiKey\":\"{value}\"}}")),
+        ("secret name", format!("{{\"clientSecret\":\"{value}\"}}")),
+    ];
+    for (name, text) in cases {
+        let found = scan_text(&rules, "public/.claude/.credentials.json", &text, Lang::En);
+        assert_eq!(of_rule(&found, CREDS).len(), 1, "{name}: Critical");
+        assert!(of_rule(&found, CREDS_FILE).is_empty(), "{name}: High too");
+        let json = serde_json::to_string(&found).unwrap();
+        assert!(
+            !json.contains(&value) && !json.contains(&prefixed),
+            "{name}: json leaks the token"
+        );
+    }
+}
+
 /// The safe fixture of the new Rule holds a FAKE token: the Critical Rule
-/// fires and the High Rule's `not_pattern` drops it.
+/// fires and the High Rule's `allow` drops it.
 #[test]
 fn credentials_file_safe_fixture_with_fake_token_is_critical_only() {
     for path in [
