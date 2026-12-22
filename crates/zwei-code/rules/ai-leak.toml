@@ -53,14 +53,16 @@ assumption = "repo is public"
 files = [".mcp.json"]
 # The key must end with a credential word, optionally followed by a short
 # suffix (`_PROD`, `_DEV`, `_2`, ...), so metadata such as `TOKEN_TYPE` and
-# `PASSWORD_POLICY` is not a credential. The first character of the value is
+# `PASSWORD_POLICY` is not a credential. `PWD` and `OLDPWD` are folders, so
+# `pwd` needs a separator before it (`DB_PWD`). The first character of the value is
 # free: `_`, `-`, `/`, `!` and `$` are allowed when the value is not a
 # reference below.
-pattern = '''"((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|credential|authorization|(?:api|access|secret|private|auth)[_-]?key)s?(?:[_-]?(?:value|prod|production|staging|dev|test|live|primary|secondary|[0-9]+))?)"\s*:\s*"((?i:Bearer\s+)?[^"\s]{8,})"'''
+pattern = '''"((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|[_.-]pwd|credential|authorization|(?:api|access|secret|private|auth)[_-]?key)s?(?:[_-]?(?:value|prod|production|staging|dev|test|live|primary|secondary|[0-9]+))?)"\s*:\s*"((?i:Bearer\s+)?[^"\s]{8,})"'''
 secret_group = 2
-# `${VAR}`, `$VAR`, `{{VAR}}`, `%VAR%`, `<...>`, placeholders, URLs, paths,
-# and `/run/secrets/` are references or locations, not literal tokens.
-allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|\$[A-Za-z_][A-Za-z0-9_]*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?:\.{1,2}|~)/\S*|/run/secrets/\S*)$''']
+# References (`${VAR}`, `$VAR`, `{{VAR}}`, `%VAR%`, `{env:VAR}`, `$(command)`),
+# placeholders (`<...>`, `[...]`, `__NAME__`), masked values (`********`), URLs
+# and paths are not literal tokens.
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|\$[A-Za-z_][A-Za-z0-9_]*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?:\.{1,2}|~|/(?:run|etc|var|home|root|opt|usr|mnt|tmp|app|Users))/\S*|\$\([^)]*\)|(?i:\$env:)\w+|\{(?:env|file):[^}]*\}|#\{[^}]*\}|%\([^)]*\)s|`[^`]*`|\[[^\]]*\]|\*+[A-Za-z_-]*\*+|__[A-Z0-9_]+__|[^A-Za-z0-9]+)$''']
 cwe = ["CWE-798"]
 owasp = ["A07:2021"]
 source = "https://code.claude.com/docs/en/mcp (mcpServers, env, headers, ${VAR} and ${VAR:-default} expansion)"
@@ -268,9 +270,9 @@ files = [
 ]
 # Same pattern, secret_group and allow as ai_leak.mcp_plaintext_token; the
 # token is masked. The accepted-loss note on that Rule applies here too.
-pattern = '''"((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|credential|authorization|(?:api|access|secret|private|auth)[_-]?key)s?(?:[_-]?(?:value|prod|production|staging|dev|test|live|primary|secondary|[0-9]+))?)"\s*:\s*"((?i:Bearer\s+)?[^"\s]{8,})"'''
+pattern = '''"((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|[_.-]pwd|credential|authorization|(?:api|access|secret|private|auth)[_-]?key)s?(?:[_-]?(?:value|prod|production|staging|dev|test|live|primary|secondary|[0-9]+))?)"\s*:\s*"((?i:Bearer\s+)?[^"\s]{8,})"'''
 secret_group = 2
-allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|\$[A-Za-z_][A-Za-z0-9_]*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?:\.{1,2}|~)/\S*|/run/secrets/\S*)$''']
+allow = ['''^(?i:Bearer\s+)?(?:\$\{[^}]*\}.*|\$[A-Za-z_][A-Za-z0-9_]*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|(?i:your|change|example|placeholder|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?:\.{1,2}|~|/(?:run|etc|var|home|root|opt|usr|mnt|tmp|app|Users))/\S*|\$\([^)]*\)|(?i:\$env:)\w+|\{(?:env|file):[^}]*\}|#\{[^}]*\}|%\([^)]*\)s|`[^`]*`|\[[^\]]*\]|\*+[A-Za-z_-]*\*+|__[A-Z0-9_]+__|[^A-Za-z0-9]+)$''']
 cwe = ["CWE-798"]
 owasp = ["A07:2021"]
 source = "https://github.com/ThreatDefence/agentic-attack-detections (idea): plaintext token in a Coding Agent config inside a published web folder"

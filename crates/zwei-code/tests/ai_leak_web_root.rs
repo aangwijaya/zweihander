@@ -919,6 +919,53 @@ fn web_root_token_ignores_metadata_placeholders_urls_paths_and_short_values() {
     }
 }
 
+/// The first character of a value is free, so what starts with punctuation
+/// and is not a token has to be named in `allow`.
+#[test]
+fn token_rules_ignore_masked_values_and_other_references() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let count = |value: &str| {
+        let text = mcp_json("API_TOKEN", value, false);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        (of_rule(&found, TOKEN).len(), of_rule(&found, MCP).len())
+    };
+    for value in [
+        "********",
+        "Bearer ********",
+        "••••••••",
+        "***REDACTED***",
+        "[REDACTED]",
+        "__API_TOKEN__",
+        "{env:API_TOKEN}",
+        "{file:~/.token}",
+        "$(get-token)",
+        "$env:API_TOKEN",
+        "#{API_TOKEN}",
+        "%(API_TOKEN)s",
+        "`get-token`",
+        "/etc/app/token",
+        "/home/me/token",
+        "/run/secrets/token",
+        "../secrets/token",
+        "~/.config/token",
+    ] {
+        assert_eq!(count(value), (0, 0), "not a token: {value}");
+    }
+    // The working directory is not a password.
+    for (key, want) in [("PWD", 0), ("OLDPWD", 0), ("DB_PWD", 1)] {
+        let text = mcp_json(key, "srv/FAKE-app", false);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        let got = (of_rule(&found, TOKEN).len(), of_rule(&found, MCP).len());
+        assert_eq!(got, (want, want), "key {key}");
+    }
+    // The same punctuation at the start of a real value.
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    for start in ["**", "[", "__", "{", "$(", "#{", "%(", "`", "/etc"] {
+        let value = format!("{start}{v}");
+        assert_eq!(count(&value), (1, 1), "token that starts with {start}");
+    }
+}
+
 #[test]
 fn critical_token_rule_never_fires_outside_a_web_root() {
     let rules = embedded_rules().expect("embedded rules load");
