@@ -1,0 +1,9 @@
+services:
+  db:
+    image: postgres:16
+    secrets:
+      - POSTGRES_PASSWORD
+    environment:
+      POSTGRES_PASSWORD: _FAKE_mcp_value_one
+    ports:
+      - "0.0.0.0:5432:5432"

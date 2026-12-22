@@ -16,6 +16,8 @@
 //! is still reported as a plain match. `entropy` and `allow` test the
 //! secret, so for such a Rule they apply only when the secret is present.
 
+use std::collections::{BTreeMap, VecDeque};
+
 use zwei_core::fingerprint::{Matched, mask, shannon_entropy};
 use zwei_core::{Area, Category, Finding, Location};
 
@@ -117,9 +119,10 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
     } else {
         sanitize::sensitive_values(text)
     };
+    let matcher = ValueMatcher::new(&values);
 
     hits.iter()
-        .map(|h| build(h, rel_path, text, &lines, &secrets, &values, lang))
+        .map(|h| build(h, rel_path, text, &lines, &secrets, &matcher, lang))
         .collect()
 }
 
@@ -139,7 +142,7 @@ fn build(
     text: &str,
     lines: &LineIndex,
     secrets: &[&str],
-    values: &[sanitize::SensitiveValue],
+    matcher: &ValueMatcher,
     lang: Lang,
 ) -> Finding {
     let Hit {
@@ -149,7 +152,7 @@ fn build(
         secret,
     } = *hit;
     let column = text[lines.start(line)..whole.start()].chars().count() + 1;
-    let snippet = masked_snippet(text, lines, line, secrets, values);
+    let snippet = masked_snippet(text, lines, line, secrets, matcher);
     let line_no = to_u32(line + 1);
 
     let mut b = Finding::new(
@@ -184,10 +187,10 @@ fn build(
         b.matched(Matched::Secret(secret))
             .evidence(&escape_invisible(&mask(secret)))
     } else {
-        let masked = mask_values(whole.as_str(), values);
+        let masked = mask_range(text, whole.start(), whole.end(), secrets, matcher);
         b.matched(Matched::Plain(whole.as_str()))
             .evidence(&truncate(
-                &escape_invisible(&sanitize::sanitize(&mask_all(&masked, secrets))),
+                &escape_invisible(&sanitize::sanitize(&masked)),
                 EVIDENCE_MAX,
             ))
     };
@@ -206,7 +209,7 @@ fn masked_snippet(
     lines: &LineIndex,
     line: usize,
     secrets: &[&str],
-    values: &[sanitize::SensitiveValue],
+    matcher: &ValueMatcher,
 ) -> Vec<String> {
     let (lo, hi) = lines.context(line);
     let mut start = lines.start(lo);
@@ -227,8 +230,8 @@ fn masked_snippet(
         }
         (start, end) = (s, e);
     }
-    let masked = mask_values(&text[start..end], values);
-    mask_all(&masked, secrets)
+    let masked = mask_range(text, start, end, secrets, matcher);
+    masked
         .split('\n')
         .map(|l| {
             let line = l.strip_suffix('\r').unwrap_or(l);
@@ -240,25 +243,239 @@ fn masked_snippet(
         .collect()
 }
 
-/// `s` with every occurrence of every secret replaced by its mask. `secrets`
-/// is ordered longest first.
-fn mask_all(s: &str, secrets: &[&str]) -> String {
-    let mut out = s.to_string();
-    for secret in secrets {
-        if out.contains(secret) {
-            out = out.replace(secret, &mask(secret));
-        }
-    }
-    out
+struct AcNode {
+    next: BTreeMap<u8, usize>,
+    fail: usize,
+    out: Vec<usize>,
 }
 
-fn mask_values(s: &str, values: &[sanitize::SensitiveValue]) -> String {
-    let mut out = s.to_string();
-    for value in values {
-        if out.contains(&value.raw) {
-            out = out.replace(&value.raw, &value.masked);
+/// Multi-pattern matcher for sensitive values found in one file, so masking a
+/// snippet or evidence stays linear even when a malformed file yields many
+/// values.
+struct ValueMatcher {
+    nodes: Vec<AcNode>,
+    patterns: Vec<(String, String)>,
+}
+
+impl ValueMatcher {
+    fn new(values: &[sanitize::SensitiveValue]) -> Self {
+        let mut unique: BTreeMap<&str, &str> = BTreeMap::new();
+        for value in values {
+            if !value.raw.is_empty() {
+                unique
+                    .entry(value.raw.as_str())
+                    .or_insert(value.masked.as_str());
+            }
+        }
+        let patterns: Vec<(String, String)> = unique
+            .into_iter()
+            .map(|(raw, masked)| (raw.to_string(), masked.to_string()))
+            .collect();
+        let mut nodes = vec![AcNode {
+            next: BTreeMap::new(),
+            fail: 0,
+            out: Vec::new(),
+        }];
+        for (idx, (raw, _)) in patterns.iter().enumerate() {
+            let mut node = 0usize;
+            for &b in raw.as_bytes() {
+                let next = match nodes[node].next.get(&b).copied() {
+                    Some(next) => next,
+                    None => {
+                        let next = nodes.len();
+                        nodes.push(AcNode {
+                            next: BTreeMap::new(),
+                            fail: 0,
+                            out: Vec::new(),
+                        });
+                        nodes[node].next.insert(b, next);
+                        next
+                    }
+                };
+                node = next;
+            }
+            nodes[node].out.push(idx);
+        }
+        let mut queue = VecDeque::new();
+        let root_edges: Vec<(u8, usize)> = nodes[0].next.iter().map(|(&b, &n)| (b, n)).collect();
+        for (_, child) in root_edges {
+            queue.push_back(child);
+        }
+        while let Some(node) = queue.pop_front() {
+            let edges: Vec<(u8, usize)> = nodes[node].next.iter().map(|(&b, &n)| (b, n)).collect();
+            for (b, child) in edges {
+                let mut fail = nodes[node].fail;
+                while fail != 0 && !nodes[fail].next.contains_key(&b) {
+                    fail = nodes[fail].fail;
+                }
+                let next_fail = nodes[fail].next.get(&b).copied().unwrap_or(0);
+                let next_fail = if next_fail == child { 0 } else { next_fail };
+                nodes[child].fail = next_fail;
+                let inherited = nodes[next_fail].out.clone();
+                nodes[child].out.extend(inherited);
+                queue.push_back(child);
+            }
+        }
+        ValueMatcher { nodes, patterns }
+    }
+
+    fn for_each_match(
+        &self,
+        text: &str,
+        range_start: usize,
+        range_end: usize,
+        mut emit: impl FnMut(usize, usize, &str),
+    ) {
+        if self.patterns.is_empty() || range_start >= range_end {
+            return;
+        }
+        let line_start = text[..range_start]
+            .rfind('\n')
+            .map_or(0, |offset| offset + 1);
+        let scan_end = text[range_end..]
+            .find('\n')
+            .map_or(text.len(), |offset| range_end + offset);
+        let bytes = text.as_bytes();
+        let mut node = 0usize;
+        let mut i = line_start;
+        while i < scan_end {
+            let b = bytes[i];
+            while node != 0 && !self.nodes[node].next.contains_key(&b) {
+                node = self.nodes[node].fail;
+            }
+            node = self.nodes[node].next.get(&b).copied().unwrap_or(0);
+            if !self.nodes[node].out.is_empty() {
+                let end = i + 1;
+                for &idx in &self.nodes[node].out {
+                    let (raw, masked) = &self.patterns[idx];
+                    let start = end - raw.len();
+                    if start < range_end && end > range_start {
+                        emit(start, end, masked);
+                    }
+                }
+            }
+            i += 1;
         }
     }
+}
+
+fn is_key_occurrence(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let before_ok = start == 0
+        || matches!(
+            bytes[start - 1],
+            b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'{' | b',' | b'(' | b'-'
+        );
+    if !before_ok {
+        return false;
+    }
+    let mut i = end;
+    if i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'"' | b'\'') {
+            i += 2;
+        } else if matches!(bytes[i], b'"' | b'\'') {
+            i += 1;
+        }
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i < bytes.len() && matches!(bytes[i], b':' | b'=')
+}
+
+struct MaskSpan {
+    start: usize,
+    end: usize,
+    masked: String,
+    secret: bool,
+}
+
+/// Masks `text[range_start..range_end]` by position: every detected secret
+/// occurrence and every occurrence of a sensitive value found in the whole
+/// file. Key occurrences are left intact for the per-line sanitiser. When
+/// spans overlap, the longest wins (secrets on ties), so a short value never
+/// breaks a longer secret.
+fn mask_range(
+    text: &str,
+    range_start: usize,
+    range_end: usize,
+    secrets: &[&str],
+    matcher: &ValueMatcher,
+) -> String {
+    let mut spans: Vec<MaskSpan> = Vec::new();
+    let slice = &text[range_start..range_end];
+    for secret in secrets {
+        if secret.is_empty() {
+            continue;
+        }
+        for (offset, _) in slice.match_indices(*secret) {
+            let start = range_start + offset;
+            spans.push(MaskSpan {
+                start,
+                end: start + secret.len(),
+                masked: mask(secret),
+                secret: true,
+            });
+        }
+    }
+    matcher.for_each_match(text, range_start, range_end, |start, end, masked| {
+        let full = start >= range_start && end <= range_end;
+        if full && is_key_occurrence(text, start, end) {
+            return;
+        }
+        let s = start.max(range_start);
+        let e = end.min(range_end);
+        if s >= e {
+            return;
+        }
+        let masked = if full {
+            masked.to_string()
+        } else {
+            mask(&text[s..e])
+        };
+        spans.push(MaskSpan {
+            start: s,
+            end: e,
+            masked,
+            secret: false,
+        });
+    });
+    spans.sort_by(|a, b| {
+        (b.end - b.start)
+            .cmp(&(a.end - a.start))
+            .then_with(|| b.secret.cmp(&a.secret))
+            .then_with(|| a.start.cmp(&b.start))
+            .then_with(|| a.masked.cmp(&b.masked))
+    });
+    let mut chosen: BTreeMap<usize, MaskSpan> = BTreeMap::new();
+    for span in spans {
+        let overlaps_prev = chosen
+            .range(..=span.start)
+            .next_back()
+            .is_some_and(|(_, c)| c.end > span.start);
+        if overlaps_prev {
+            continue;
+        }
+        let overlaps_next = chosen
+            .range(span.start..)
+            .next()
+            .is_some_and(|(&start, _)| start < span.end);
+        if overlaps_next {
+            continue;
+        }
+        chosen.insert(span.start, span);
+    }
+    let mut out = String::with_capacity(range_end - range_start);
+    let mut pos = range_start;
+    for span in chosen.values() {
+        if span.start < pos || span.end > range_end {
+            continue;
+        }
+        out.push_str(&text[pos..span.start]);
+        out.push_str(&span.masked);
+        pos = span.end;
+    }
+    out.push_str(&text[pos..range_end]);
     out
 }
 

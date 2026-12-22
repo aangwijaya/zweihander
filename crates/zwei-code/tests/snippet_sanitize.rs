@@ -720,3 +720,180 @@ fn odd_whole_file_input_does_not_panic() {
         let _ = index;
     }
 }
+
+#[test]
+fn key_name_as_sensitive_value_does_not_corrupt_its_key() {
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/key-as-value.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "key-as-value: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "key-as-value: value leaked in JSON");
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        snippet.contains("POSTGRES_PASSWORD"),
+        "key-as-value: key disappeared from snippet"
+    );
+    assert!(
+        snippet.contains(MASKED),
+        "key-as-value: masked value missing from snippet"
+    );
+}
+
+#[test]
+fn short_sensitive_value_does_not_break_a_longer_secret() {
+    let token = format!("ghp_FAKE{}dbZZ", "AbCdEfGhIjKlMnOpQrStUvWxYz01");
+    let text =
+        fixture("regressions/short-value-substring.yml").replace("__FAKE_GITHUB_TOKEN__", &token);
+    let report = scan_one("docker-compose.yml", &text);
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "short-value: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(&token), "short-value: secret leaked in JSON");
+    assert!(
+        json.contains("ghp_…(40)"),
+        "short-value: masked secret missing from JSON"
+    );
+}
+
+#[test]
+fn flags_inside_quoted_command_strings_are_masked() {
+    for (name, file) in [
+        ("quoted command", "regressions/quoted-command.yml"),
+        ("sh -c", "regressions/quoted-sh-c.yml"),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(VALUE), "case `{name}`: value leaked in JSON");
+        assert!(
+            json.contains(MASKED),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn unquoted_flag_values_include_colons_and_equals() {
+    for (name, file, tail, masked) in [
+        ("colon", "regressions/flag-colon.yml", ":tail", "_FAK…(24)"),
+        (
+            "equals",
+            "regressions/flag-equals.yml",
+            "=tail",
+            "_FAK…(24)",
+        ),
+        ("comma", "regressions/flag-comma.yml", ",tail", "_FAK…(24)"),
+        (
+            "bracket",
+            "regressions/flag-bracket.yml",
+            "[tail]",
+            "_FAK…(25)",
+        ),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains(tail),
+            "case `{name}`: value tail leaked in JSON"
+        );
+        assert!(
+            json.contains(masked),
+            "case `{name}`: masked value missing from JSON"
+        );
+        assert!(
+            json.contains("eu-west-1"),
+            "case `{name}`: region disappeared"
+        );
+    }
+    let report = scan_one(
+        "docker-compose.yml",
+        &fixture("regressions/flag-flow-unquoted.yml"),
+    );
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "flow unquoted: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "flow unquoted: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "flow unquoted: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn name_value_scalars_mask_whole_plain_scalar() {
+    for (name, file, tail, masked) in [
+        (
+            "colon",
+            "regressions/name-value-colon.yml",
+            ":tail",
+            "_FAK…(24)",
+        ),
+        (
+            "spaces",
+            "regressions/name-value-spaces.yml",
+            "first second",
+            "_FAK…(32)",
+        ),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains(tail),
+            "case `{name}`: value tail leaked in JSON"
+        );
+        assert!(
+            json.contains(masked),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn plain_scalars_with_colons_under_sensitive_keys_are_masked() {
+    for (name, file) in [
+        ("list item", "regressions/plain-colon-list.yml"),
+        ("next line", "regressions/plain-colon-next-line.yml"),
+    ] {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(
+            !json.contains("FAKE_mcp_value_one"),
+            "case `{name}`: value leaked in JSON"
+        );
+        assert!(
+            json.contains("user…(23)"),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn many_unclosed_flow_arrays_do_not_blow_up() {
+    let line = "token: [a\n";
+    let mut text = String::with_capacity(1024 * 1024 + 64);
+    while text.len() < 1024 * 1024 {
+        text.push_str(line);
+    }
+    text.push_str("    ports:\n      - \"0.0.0.0:5432:5432\"\n");
+    let report = scan_one("docker-compose.yml", &text);
+    assert_eq!(
+        hits(&report, COMPOSE_PORT).len(),
+        1,
+        "unclosed arrays: expected one Finding"
+    );
+}

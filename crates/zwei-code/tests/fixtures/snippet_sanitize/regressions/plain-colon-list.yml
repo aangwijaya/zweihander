@@ -1,0 +1,7 @@
+services:
+  db:
+    image: postgres:16
+    tokens:
+      - user:FAKE_mcp_value_one
+    ports:
+      - "0.0.0.0:5432:5432"
