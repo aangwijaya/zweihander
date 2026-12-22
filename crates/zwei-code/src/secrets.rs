@@ -21,6 +21,7 @@ use zwei_core::{Area, Category, Finding, Location};
 
 pub use crate::rules::Lang;
 use crate::rules::Rule;
+use crate::sanitize;
 
 /// Lines before and after a match searched for `not_pattern`.
 const NOT_PATTERN_WINDOW: usize = 20;
@@ -179,7 +180,7 @@ fn build(
     } else {
         b.matched(Matched::Plain(whole.as_str()))
             .evidence(&truncate(
-                &escape_invisible(&mask_all(whole.as_str(), secrets)),
+                &escape_invisible(&sanitize::sanitize(&mask_all(whole.as_str(), secrets))),
                 EVIDENCE_MAX,
             ))
     };
@@ -216,8 +217,9 @@ fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) 
     mask_all(&text[start..end], secrets)
         .split('\n')
         .map(|l| {
+            let line = l.strip_suffix('\r').unwrap_or(l);
             truncate(
-                &escape_invisible(l.strip_suffix('\r').unwrap_or(l)),
+                &escape_invisible(&sanitize::sanitize_line(line)),
                 SNIPPET_LINE_MAX,
             )
         })

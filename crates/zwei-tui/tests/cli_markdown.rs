@@ -1,8 +1,9 @@
 //! M5.2: `zwei code <PATH> --format md`, run as a binary against the fixture
 //! repo `fixtures/code_repo/`, which holds a fake AWS access key.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn code_repo() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", "code_repo"]
@@ -116,4 +117,89 @@ fn lang_id_changes_headings() {
     let md = text(&out.stdout);
     assert!(md.contains("## Ringkasan eksekutif"), "{md}");
     assert!(!md.contains("## Executive summary"));
+}
+
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_git_repo() -> TempDir {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "zwei-cli-md-secret-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(dir.join(".git")).expect("create git dir");
+    std::fs::create_dir_all(dir.join("static")).expect("create static dir");
+    std::fs::write(
+        dir.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567",
+    )
+    .expect("write HEAD");
+    let fixture: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "zwei-code",
+        "tests",
+        "fixtures",
+        "snippet_sanitize",
+        "static",
+        ".mcp.json",
+    ]
+    .iter()
+    .collect();
+    let content = std::fs::read_to_string(&fixture).expect("read reproduction fixture");
+    std::fs::write(dir.join("static/.mcp.json"), content).expect("write .mcp.json");
+    TempDir(dir)
+}
+
+/// Reproduction 1: the agent-config Finding's snippet covers both sensitive
+/// values, which no token Rule matched. Markdown and JSON must still not
+/// carry them in full, and the Finding must stay listed.
+#[test]
+fn md_and_json_mask_unmatched_sensitive_values_in_snippets() {
+    let repo = temp_git_repo();
+    let path = repo.to_str().expect("utf-8 repo path");
+    for format in ["md", "json"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+            .args(["code", path, "--format", format])
+            .output()
+            .expect("failed to run zwei");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{format}: {}",
+            text(&out.stderr)
+        );
+        let stdout = text(&out.stdout);
+        for (name, value) in [
+            ("first value", "_FAKE_mcp_value_one"),
+            ("second value", "_FAKE_mcp_value_two"),
+        ] {
+            assert!(
+                !stdout.contains(value),
+                "{format}: reproduction 1 {name} leaked in stdout"
+            );
+        }
+        assert!(
+            stdout.contains("ai_leak.agent_config_in_web_root"),
+            "{format}: the agent-config Finding is missing"
+        );
+    }
 }

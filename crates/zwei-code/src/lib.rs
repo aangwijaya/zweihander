@@ -29,6 +29,7 @@ pub mod dockerfile;
 pub mod open_commands;
 pub mod repo_checks;
 pub mod rules;
+pub mod sanitize;
 pub mod secrets;
 pub mod select;
 pub mod suppress;
