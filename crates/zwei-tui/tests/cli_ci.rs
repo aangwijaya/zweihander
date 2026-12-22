@@ -354,3 +354,75 @@ fn credentials_file_in_web_root_fails_only_with_a_token() {
     assert_eq!(critical.len(), 1, "{report:#?}");
     assert_eq!(critical[0].severity, Severity::Critical);
 }
+
+fn temp_repo_with_web_mcp(content: &str) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let public = dir.0.join("public");
+    std::fs::create_dir_all(&public).unwrap();
+    std::fs::write(public.join(".mcp.json"), content).unwrap();
+    dir
+}
+
+#[test]
+fn mcp_metadata_is_not_a_token_and_leading_punctuation_is() {
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    let rows = [
+        (
+            "TOKEN_TYPE metadata",
+            r#"{"env":{"TOKEN_TYPE":"application"}}"#.to_string(),
+            0,
+        ),
+        (
+            "API_TOKEN with leading underscore",
+            format!("{{\"env\":{{\"API_TOKEN\":\"_{v}\"}}}}"),
+            1,
+        ),
+        (
+            "API_TOKEN plain",
+            format!("{{\"env\":{{\"API_TOKEN\":\"{v}\"}}}}"),
+            1,
+        ),
+    ];
+    for (name, content, want) in rows {
+        let repo = temp_repo_with_web_mcp(&content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(want), "exit for {name}");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let config: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.agent_config_in_web_root")
+            .collect();
+        assert_eq!(config.len(), 1, "config Finding for {name}");
+        let token: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.agent_token_in_web_root")
+            .collect();
+        let mcp: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.mcp_plaintext_token")
+            .collect();
+        if want == 0 {
+            assert!(token.is_empty(), "no Critical token Finding for {name}");
+            assert!(mcp.is_empty(), "no MCP token Finding for {name}");
+        } else {
+            assert_eq!(token.len(), 1, "Critical token Finding for {name}");
+            assert_eq!(mcp.len(), 1, "MCP token Finding for {name}");
+        }
+    }
+}

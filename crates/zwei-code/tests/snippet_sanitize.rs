@@ -8,6 +8,7 @@ use zwei_code::sanitize::sanitize_line;
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::{Report, Severity, Target};
 
+const TOKEN_RULE: &str = "ai_leak.agent_token_in_web_root";
 const AGENT_CONFIG: &str = "ai_leak.agent_config_in_web_root";
 const COMPOSE_PORT: &str = "config.compose_db_port_public";
 
@@ -216,6 +217,11 @@ fn agent_config_finding_does_not_leak_unmatched_sensitive_values() {
         found[0].severity,
         Severity::High,
         "reproduction 1: severity changed"
+    );
+    // Otherwise the token is masked as a secret and the sanitiser is not tested.
+    assert!(
+        hits(&report, TOKEN_RULE).is_empty(),
+        "reproduction 1: a token Rule matched"
     );
 
     let json = serde_json::to_string(&report).expect("serialize report");
@@ -544,6 +550,10 @@ fn masks_separated_sensitive_values_in_all_nine_cases() {
         assert_eq!(
             found[0].severity, *severity,
             "case `{name}`: severity changed"
+        );
+        assert!(
+            hits(&report, TOKEN_RULE).is_empty(),
+            "case `{name}`: a token Rule matched"
         );
         let json = serde_json::to_string(&report).expect("serialize report");
         assert!(!json.contains(VALUE), "case `{name}`: value leaked in JSON");

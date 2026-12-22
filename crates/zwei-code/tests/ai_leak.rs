@@ -213,6 +213,187 @@ fn mcp_token_lowercase_bearer_flagged_and_url_values_ignored() {
     assert!(of_rule(&safe, MCP).is_empty(), "{safe:#?}");
 }
 
+fn mcp_json(key: &str, value: &str, leading_blank: bool) -> String {
+    let json = format!("{{\"env\":{{\"{key}\":\"{value}\"}}}}");
+    if leading_blank {
+        format!("\n\n{json}")
+    } else {
+        json
+    }
+}
+
+/// The key must end with a credential word (optionally with a short suffix),
+/// and the value's first character is free: `_`, `-`, `/`, `!` and `$` all
+/// match when the value is not a reference.
+#[test]
+fn mcp_token_matches_credential_suffix_keys_and_free_first_characters() {
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    let pass = ["FAKE", "pass9"].concat();
+    let hash = ["FAKE", "hash"].concat();
+    let rows = [
+        ("API_TOKEN with V", "API_TOKEN", v.clone(), false),
+        ("GITHUB_TOKEN with V", "GITHUB_TOKEN", v.clone(), false),
+        ("X-Api-Key with V", "X-Api-Key", v.clone(), false),
+        ("apiKey with V", "apiKey", v.clone(), false),
+        ("authToken with V", "authToken", v.clone(), false),
+        (
+            "secretAccessKey with V",
+            "secretAccessKey",
+            v.clone(),
+            false,
+        ),
+        (
+            "AWS_SECRET_ACCESS_KEY with V",
+            "AWS_SECRET_ACCESS_KEY",
+            v.clone(),
+            false,
+        ),
+        ("SECRET_KEY with V", "SECRET_KEY", v.clone(), false),
+        ("clientSecret with V", "clientSecret", v.clone(), false),
+        ("PRIVATE_KEY with V", "PRIVATE_KEY", v.clone(), false),
+        ("access_tokens with V", "access_tokens", v.clone(), false),
+        ("API_KEY_PROD with V", "API_KEY_PROD", v.clone(), false),
+        ("apiKeyDev with V", "apiKeyDev", v.clone(), false),
+        ("API_KEY_2 with V", "API_KEY_2", v.clone(), false),
+        ("API_TOKEN with _V", "API_TOKEN", format!("_{v}"), false),
+        ("api_token with -V", "api_token", format!("-{v}"), false),
+        (
+            "Api_Token with /V+x==",
+            "Api_Token",
+            format!("/{v}+x=="),
+            false,
+        ),
+        (
+            "Authorization with Bearer _V",
+            "Authorization",
+            format!("Bearer _{v}"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with !pass",
+            "DB_PASSWORD",
+            format!("!{pass}"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with $pass!",
+            "DB_PASSWORD",
+            format!("${pass}!"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with bcrypt-shaped value",
+            "DB_PASSWORD",
+            format!("$2b$10${hash}.abc"),
+            false,
+        ),
+        (
+            "API_TOKEN with V after leading blank lines",
+            "API_TOKEN",
+            v.clone(),
+            true,
+        ),
+    ];
+    for (name, key, value, leading_blank) in rows {
+        let found = scan_str(".mcp.json", &mcp_json(key, &value, leading_blank));
+        assert_eq!(of_rule(&found, MCP).len(), 1, "must match: {name}");
+    }
+}
+
+#[test]
+fn mcp_token_ignores_metadata_placeholders_urls_paths_and_short_values() {
+    let rows = [
+        ("TOKEN_TYPE with application", "TOKEN_TYPE", "application"),
+        ("token_type with application", "token_type", "application"),
+        ("Token-Type with application", "Token-Type", "application"),
+        ("tokenType with application", "tokenType", "application"),
+        (
+            "PASSWORD_POLICY with strict-mode",
+            "PASSWORD_POLICY",
+            "strict-mode",
+        ),
+        (
+            "PASSWORD_FIELD with password_input",
+            "PASSWORD_FIELD",
+            "password_input",
+        ),
+        (
+            "SECRET_NAME with prod/db/main",
+            "SECRET_NAME",
+            "prod/db/main",
+        ),
+        (
+            "SECRET_ARN with arn:aws:x:y:z",
+            "SECRET_ARN",
+            "arn:aws:x:y:z",
+        ),
+        ("TOKENIZER with cl100k_base", "TOKENIZER", "cl100k_base"),
+        (
+            "API_KEY_HEADER with X-Custom-Key",
+            "API_KEY_HEADER",
+            "X-Custom-Key",
+        ),
+        (
+            "TOKEN_ENDPOINT with auth.example.com",
+            "TOKEN_ENDPOINT",
+            "auth.example.com",
+        ),
+        ("TOKEN_BUDGET with unlimited", "TOKEN_BUDGET", "unlimited"),
+        (
+            "TOKEN_FILE with /run/secrets/token",
+            "TOKEN_FILE",
+            "/run/secrets/token",
+        ),
+        (
+            "AUTHORIZATION_URL with https URL",
+            "AUTHORIZATION_URL",
+            "https://a.example.com",
+        ),
+        (
+            "API_TOKEN with https URL",
+            "API_TOKEN",
+            "https://auth.example.com/t",
+        ),
+        ("API_TOKEN with ${VAR}", "API_TOKEN", "${API_TOKEN}"),
+        ("API_TOKEN with ${VAR:-}", "API_TOKEN", "${API_TOKEN:-}"),
+        ("API_TOKEN with $VAR", "API_TOKEN", "$API_TOKEN"),
+        ("API_TOKEN with {{VAR}}", "API_TOKEN", "{{API_TOKEN}}"),
+        ("API_TOKEN with %VAR%", "API_TOKEN", "%API_TOKEN%"),
+        ("API_TOKEN with <your-token>", "API_TOKEN", "<your-token>"),
+        (
+            "API_TOKEN with your-token-here",
+            "API_TOKEN",
+            "your-token-here",
+        ),
+        (
+            "API_TOKEN with ./secrets/token.txt",
+            "API_TOKEN",
+            "./secrets/token.txt",
+        ),
+        ("API_TOKEN with short_1", "API_TOKEN", "short_1"),
+        (
+            "Authorization with Bearer ${VAR}",
+            "Authorization",
+            "Bearer ${API_TOKEN}",
+        ),
+        (
+            "Authorization with Bearer $VAR",
+            "Authorization",
+            "Bearer $API_TOKEN",
+        ),
+        (
+            "TOKEN_TYPE with application after leading blank lines",
+            "TOKEN_TYPE",
+            "application",
+        ),
+    ];
+    for (name, key, value) in rows {
+        let leading_blank = name.contains("leading blank lines");
+        let found = scan_str(".mcp.json", &mcp_json(key, value, leading_blank));
+        assert!(of_rule(&found, MCP).is_empty(), "must not match: {name}");
+    }
+}
+
 // ---- M3.5: log secrets, hidden Unicode, injection phrases ----
 
 const LOG_ENV: &str = "ai_leak.log_env_dump";

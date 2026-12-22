@@ -11,6 +11,7 @@ use zwei_core::{Category, Confidence, Exposure, Finding, REPORT_VERSION, Report,
 
 const CREDS: &str = "ai_leak.agent_credentials_in_web_root";
 const CREDS_FILE: &str = "ai_leak.agent_credentials_file_in_web_root";
+const MCP: &str = "ai_leak.mcp_plaintext_token";
 const TOKEN: &str = "ai_leak.agent_token_in_web_root";
 const CONFIG: &str = "ai_leak.agent_config_in_web_root";
 
@@ -660,4 +661,367 @@ fn every_web_folder_and_file_is_covered() {
             }
         }
     }
+}
+
+fn mcp_json(key: &str, value: &str, leading_blank: bool) -> String {
+    let json = format!("{{\"env\":{{\"{key}\":\"{value}\"}}}}");
+    if leading_blank {
+        format!("\n\n{json}")
+    } else {
+        json
+    }
+}
+
+fn matching_mcp_rows() -> Vec<(&'static str, &'static str, String, bool)> {
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    let pass = ["FAKE", "pass9"].concat();
+    let hash = ["FAKE", "hash"].concat();
+    vec![
+        ("API_TOKEN with V", "API_TOKEN", v.clone(), false),
+        ("GITHUB_TOKEN with V", "GITHUB_TOKEN", v.clone(), false),
+        ("X-Api-Key with V", "X-Api-Key", v.clone(), false),
+        ("apiKey with V", "apiKey", v.clone(), false),
+        ("authToken with V", "authToken", v.clone(), false),
+        (
+            "secretAccessKey with V",
+            "secretAccessKey",
+            v.clone(),
+            false,
+        ),
+        (
+            "AWS_SECRET_ACCESS_KEY with V",
+            "AWS_SECRET_ACCESS_KEY",
+            v.clone(),
+            false,
+        ),
+        ("SECRET_KEY with V", "SECRET_KEY", v.clone(), false),
+        ("clientSecret with V", "clientSecret", v.clone(), false),
+        ("PRIVATE_KEY with V", "PRIVATE_KEY", v.clone(), false),
+        ("access_tokens with V", "access_tokens", v.clone(), false),
+        ("API_KEY_PROD with V", "API_KEY_PROD", v.clone(), false),
+        ("apiKeyDev with V", "apiKeyDev", v.clone(), false),
+        ("API_KEY_2 with V", "API_KEY_2", v.clone(), false),
+        ("API_TOKEN with _V", "API_TOKEN", format!("_{v}"), false),
+        ("api_token with -V", "api_token", format!("-{v}"), false),
+        (
+            "Api_Token with /V+x==",
+            "Api_Token",
+            format!("/{v}+x=="),
+            false,
+        ),
+        (
+            "Authorization with Bearer _V",
+            "Authorization",
+            format!("Bearer _{v}"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with !pass",
+            "DB_PASSWORD",
+            format!("!{pass}"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with $pass!",
+            "DB_PASSWORD",
+            format!("${pass}!"),
+            false,
+        ),
+        (
+            "DB_PASSWORD with bcrypt-shaped value",
+            "DB_PASSWORD",
+            format!("$2b$10${hash}.abc"),
+            false,
+        ),
+        (
+            "API_TOKEN with V after leading blank lines",
+            "API_TOKEN",
+            v.clone(),
+            true,
+        ),
+    ]
+}
+
+#[test]
+fn web_root_token_matches_credential_suffix_keys_and_free_first_characters() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for (name, key, value, leading_blank) in matching_mcp_rows() {
+        let text = mcp_json(key, &value, leading_blank);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        let token = of_rule(&found, TOKEN);
+        assert_eq!(token.len(), 1, "must match: {name}");
+        assert_eq!(token[0].severity, Severity::Critical, "{name}");
+        assert_eq!(of_rule(&found, MCP).len(), 1, "MCP must match: {name}");
+        let cfg = of_rule(&found, CONFIG);
+        assert_eq!(cfg.len(), 1, "config Finding: {name}");
+        assert_eq!(cfg[0].severity, Severity::High, "config severity: {name}");
+    }
+}
+
+#[test]
+fn web_root_token_ignores_metadata_placeholders_urls_paths_and_short_values() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let rows = vec![
+        (
+            "TOKEN_TYPE with application",
+            "TOKEN_TYPE",
+            "application",
+            false,
+        ),
+        (
+            "token_type with application",
+            "token_type",
+            "application",
+            false,
+        ),
+        (
+            "Token-Type with application",
+            "Token-Type",
+            "application",
+            false,
+        ),
+        (
+            "tokenType with application",
+            "tokenType",
+            "application",
+            false,
+        ),
+        (
+            "PASSWORD_POLICY with strict-mode",
+            "PASSWORD_POLICY",
+            "strict-mode",
+            false,
+        ),
+        (
+            "PASSWORD_FIELD with password_input",
+            "PASSWORD_FIELD",
+            "password_input",
+            false,
+        ),
+        (
+            "SECRET_NAME with prod/db/main",
+            "SECRET_NAME",
+            "prod/db/main",
+            false,
+        ),
+        (
+            "SECRET_ARN with arn:aws:x:y:z",
+            "SECRET_ARN",
+            "arn:aws:x:y:z",
+            false,
+        ),
+        (
+            "TOKENIZER with cl100k_base",
+            "TOKENIZER",
+            "cl100k_base",
+            false,
+        ),
+        (
+            "API_KEY_HEADER with X-Custom-Key",
+            "API_KEY_HEADER",
+            "X-Custom-Key",
+            false,
+        ),
+        (
+            "TOKEN_ENDPOINT with auth.example.com",
+            "TOKEN_ENDPOINT",
+            "auth.example.com",
+            false,
+        ),
+        (
+            "TOKEN_BUDGET with unlimited",
+            "TOKEN_BUDGET",
+            "unlimited",
+            false,
+        ),
+        (
+            "TOKEN_FILE with /run/secrets/token",
+            "TOKEN_FILE",
+            "/run/secrets/token",
+            false,
+        ),
+        (
+            "AUTHORIZATION_URL with https URL",
+            "AUTHORIZATION_URL",
+            "https://a.example.com",
+            false,
+        ),
+        (
+            "API_TOKEN with https URL",
+            "API_TOKEN",
+            "https://auth.example.com/t",
+            false,
+        ),
+        ("API_TOKEN with ${VAR}", "API_TOKEN", "${API_TOKEN}", false),
+        (
+            "API_TOKEN with ${VAR:-}",
+            "API_TOKEN",
+            "${API_TOKEN:-}",
+            false,
+        ),
+        ("API_TOKEN with $VAR", "API_TOKEN", "$API_TOKEN", false),
+        (
+            "API_TOKEN with {{VAR}}",
+            "API_TOKEN",
+            "{{API_TOKEN}}",
+            false,
+        ),
+        ("API_TOKEN with %VAR%", "API_TOKEN", "%API_TOKEN%", false),
+        (
+            "API_TOKEN with <your-token>",
+            "API_TOKEN",
+            "<your-token>",
+            false,
+        ),
+        (
+            "API_TOKEN with your-token-here",
+            "API_TOKEN",
+            "your-token-here",
+            false,
+        ),
+        (
+            "API_TOKEN with ./secrets/token.txt",
+            "API_TOKEN",
+            "./secrets/token.txt",
+            false,
+        ),
+        ("API_TOKEN with short_1", "API_TOKEN", "short_1", false),
+        (
+            "Authorization with Bearer ${VAR}",
+            "Authorization",
+            "Bearer ${API_TOKEN}",
+            false,
+        ),
+        (
+            "Authorization with Bearer $VAR",
+            "Authorization",
+            "Bearer $API_TOKEN",
+            false,
+        ),
+        (
+            "TOKEN_TYPE with application after leading blank lines",
+            "TOKEN_TYPE",
+            "application",
+            true,
+        ),
+    ];
+    for (name, key, value, leading_blank) in rows {
+        let text = mcp_json(key, value, leading_blank);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        assert!(of_rule(&found, TOKEN).is_empty(), "must not match: {name}");
+        assert!(
+            of_rule(&found, MCP).is_empty(),
+            "MCP must not match: {name}"
+        );
+        let cfg = of_rule(&found, CONFIG);
+        assert_eq!(cfg.len(), 1, "config Finding: {name}");
+        assert_eq!(cfg[0].severity, Severity::High, "config severity: {name}");
+    }
+}
+
+/// The first character of a value is free, so what starts with punctuation
+/// and is not a token has to be named in `allow`.
+#[test]
+fn token_rules_ignore_masked_values_and_other_references() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let count = |value: &str| {
+        let text = mcp_json("API_TOKEN", value, false);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        (of_rule(&found, TOKEN).len(), of_rule(&found, MCP).len())
+    };
+    for value in [
+        "********",
+        "Bearer ********",
+        "••••••••",
+        "***REDACTED***",
+        "[REDACTED]",
+        "__API_TOKEN__",
+        "{env:API_TOKEN}",
+        "{file:~/.token}",
+        "$(get-token)",
+        "$env:API_TOKEN",
+        "#{API_TOKEN}",
+        "%(API_TOKEN)s",
+        "`get-token`",
+        "/etc/app/token",
+        "/home/me/token",
+        "/run/secrets/token",
+        "../secrets/token",
+        "~/.config/token",
+    ] {
+        assert_eq!(count(value), (0, 0), "not a token: {value}");
+    }
+    // The working directory is not a password.
+    for (key, want) in [("PWD", 0), ("OLDPWD", 0), ("DB_PWD", 1)] {
+        let text = mcp_json(key, "srv/FAKE-app", false);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        let got = (of_rule(&found, TOKEN).len(), of_rule(&found, MCP).len());
+        assert_eq!(got, (want, want), "key {key}");
+    }
+    // The same punctuation at the start of a real value.
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    for start in ["**", "[", "__", "{", "$(", "#{", "%(", "`", "/etc"] {
+        let value = format!("{start}{v}");
+        assert_eq!(count(&value), (1, 1), "token that starts with {start}");
+    }
+}
+
+#[test]
+fn critical_token_rule_never_fires_outside_a_web_root() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for (name, key, value, leading_blank) in matching_mcp_rows() {
+        let text = mcp_json(key, &value, leading_blank);
+        let found = scan_text(&rules, ".mcp.json", &text, Lang::En);
+        assert!(
+            of_rule(&found, TOKEN).is_empty(),
+            "critical Rule outside web root: {name}"
+        );
+        assert!(
+            of_rule(&found, CONFIG).is_empty(),
+            "config Rule outside web root: {name}"
+        );
+    }
+}
+
+#[test]
+fn matched_token_never_appears_in_report_or_markdown() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for (name, key, value, leading_blank) in matching_mcp_rows() {
+        let text = mcp_json(key, &value, leading_blank);
+        let found = scan_text(&rules, "public/.mcp.json", &text, Lang::En);
+        assert_eq!(of_rule(&found, TOKEN).len(), 1, "must match: {name}");
+        let report = report_of(found);
+        let json = serde_json::to_string(&report).expect("serialize report");
+        let md = to_markdown(&report, Lang::En);
+        assert!(!json.contains(&value), "report leaks token: {name}");
+        assert!(!md.contains(&value), "markdown leaks token: {name}");
+        if let Some(token) = value.strip_prefix("Bearer ") {
+            assert!(!json.contains(token), "report leaks bearer token: {name}");
+            assert!(!md.contains(token), "markdown leaks bearer token: {name}");
+        }
+    }
+}
+
+#[test]
+fn mcp_token_rules_share_pattern_and_allow() {
+    let rules = embedded_rules().expect("embedded rules load");
+    let find = |id: &str| {
+        rules
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"))
+    };
+    let mcp = find(MCP);
+    let token = find(TOKEN);
+    assert_eq!(
+        mcp.pattern.as_str(),
+        token.pattern.as_str(),
+        "mcp and web-root token Rules drifted on pattern"
+    );
+    let mcp_allow: Vec<&str> = mcp.allow.iter().map(|r| r.as_str()).collect();
+    let token_allow: Vec<&str> = token.allow.iter().map(|r| r.as_str()).collect();
+    assert_eq!(
+        mcp_allow, token_allow,
+        "mcp and web-root token Rules drifted on allow"
+    );
 }
