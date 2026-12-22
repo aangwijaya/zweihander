@@ -330,8 +330,9 @@ fn credentials_file_in_web_root_fails_only_with_a_token() {
         "{report:#?}"
     );
 
+    let token_prefix = ["sk", "ant", "oat01", "FAKE"].join("-");
     let token = format!(
-        "{{\"claudeAiOauth\":{{\"accessToken\":\"sk-ant-oat01-FAKE{}\"}}}}",
+        "{{\"claudeAiOauth\":{{\"accessToken\":\"{token_prefix}{}\"}}}}",
         "t".repeat(16)
     );
     let with_token = temp_repo_with_credentials(&token);

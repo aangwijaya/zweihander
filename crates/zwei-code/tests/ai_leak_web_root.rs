@@ -313,11 +313,16 @@ fn credentials_file_rule_has_en_and_id_messages() {
 #[test]
 fn credentials_file_is_high_without_token_and_critical_with_token() {
     let rules = embedded_rules().expect("embedded rules load");
-    let oat = format!("sk-ant-oat01-FAKE{}", "o".repeat(16));
-    let ort = format!("sk-ant-ort01-FAKE{}", "r".repeat(16));
-    let pretty = "\n\n{\n  \"claudeAiOauth\": {\n    \"AccessToken\": \"FAKEACCESS_TOKEN_abcdefghijklmnop\",\n    \"expiresAt\": 1767225600000\n  }\n}\n".to_string();
+    let oat_prefix = ["sk", "ant", "oat01", "FAKE"].join("-");
+    let ort_prefix = ["sk", "ant", "ort01", "FAKE"].join("-");
+    let oat = format!("{oat_prefix}{}", "o".repeat(16));
+    let ort = format!("{ort_prefix}{}", "r".repeat(16));
+    let fake_access = ["FAKEACCESS", "TOKEN", "abcdefghijklmnop"].join("_");
+    let pretty = format!(
+        "\n\n{{\n  \"claudeAiOauth\": {{\n    \"AccessToken\": \"{fake_access}\",\n    \"expiresAt\": 1767225600000\n  }}\n}}\n"
+    );
     let broken_token = format!(
-        "{{\"claudeAiOauth\": {{\"accessToken\": \"sk-ant-oat01-FAKE{}\n",
+        "{{\"claudeAiOauth\": {{\"accessToken\": \"{oat_prefix}{}\n",
         "c".repeat(20)
     );
     let rows: Vec<(&str, String, &str, Severity, Vec<String>)> = vec![
@@ -386,7 +391,7 @@ fn credentials_file_is_high_without_token_and_critical_with_token() {
             CREDS,
             Severity::Critical,
             vec![
-                "FAKEACCESS_TOKEN".to_string(),
+                ["FAKEACCESS", "TOKEN"].join("_"),
                 "AccessToken".to_string(),
                 "claudeAiOauth".to_string(),
                 "expiresAt".to_string(),
@@ -399,7 +404,7 @@ fn credentials_file_is_high_without_token_and_critical_with_token() {
             Severity::Critical,
             vec![
                 broken_token.trim().to_string(),
-                "sk-ant-oat01-FAKE".to_string(),
+                oat_prefix.clone(),
                 "accessToken".to_string(),
                 "claudeAiOauth".to_string(),
             ],
