@@ -278,3 +278,185 @@ fn compose_finding_does_not_leak_sensitive_value_in_its_snippet() {
         "reproduction 2: masked value missing from snippet"
     );
 }
+
+fn assert_cases(cases: &[(&str, &str, &str)]) {
+    for (name, input, expected) in cases {
+        assert!(
+            sanitize_line(input) == *expected,
+            "case `{name}`: sanitized line does not match"
+        );
+    }
+}
+
+#[test]
+fn masks_pairs_inside_strings() {
+    assert_cases(&[
+        (
+            "compose list form",
+            r#"  - "POSTGRES_PASSWORD=FAKEpw7""#,
+            r#"  - "POSTGRES_PASSWORD=…(7)""#,
+        ),
+        (
+            "mcp argument",
+            r#""args": ["-y", "--api-key=FAKE_arg_value_1"]"#,
+            r#""args": ["-y", "--api-key=FAKE…(16)"]"#,
+        ),
+        (
+            "curl header",
+            r#"curl -H "Authorization: Bearer FAKE_bearer_value_9" https://api.example.com"#,
+            r#"curl -H "Authorization: Bearer FAKE…(19)" https://api.example.com"#,
+        ),
+        (
+            "json in a string",
+            r#""body": "{\"api_key\": \"FAKE_body_value_1\", \"n\": 1}""#,
+            r#""body": "{\"api_key\": \"FAKE…(17)\", \"n\": 1}""#,
+        ),
+        (
+            "pair in key position",
+            r#"x ? "token=FAKEpw7" : y"#,
+            r#"x ? "token=…(7)" : …(1)"#,
+        ),
+    ]);
+}
+
+#[test]
+fn masks_arrays_and_values_with_quotes_or_commas() {
+    assert_cases(&[
+        (
+            "array",
+            r#"{"API_TOKEN": ["FAKE_a", "FAKE_b"], "REGION": ["eu-west-1"]}"#,
+            r#"{"API_TOKEN": ["…(6)", "…(6)"], "REGION": ["eu-west-1"]}"#,
+        ),
+        (
+            "nested array",
+            "tokens: [[FAKE_a], [FAKE_b]] # note",
+            "tokens: [[…(6)], […(6)]] # note",
+        ),
+        (
+            "yaml doubled quote",
+            "password: 'it''s FAKE' # note",
+            "password: '…(10)' # note",
+        ),
+        (
+            "triple quotes",
+            r#"password = """FAKE_triple""""#,
+            r#"password = """FA…(15)""#,
+        ),
+        (
+            "comma inside an env value",
+            "PASSWORD=FAKE,tail;end",
+            "PASSWORD=FAKE…(13)",
+        ),
+    ]);
+}
+
+#[test]
+fn comparisons_mask_only_string_literals() {
+    assert_cases(&[
+        (
+            "undefined",
+            "if (process.env.NEXT_PUBLIC_SECRET_KEY === undefined) {",
+            "if (process.env.NEXT_PUBLIC_SECRET_KEY === undefined) {",
+        ),
+        ("variable", "if token != other:", "if token != other:"),
+        ("path", "Token::new(x)", "Token::new(x)"),
+        (
+            "literal",
+            r#"if password == "FAKEpw7":"#,
+            r#"if password == "…(7)":"#,
+        ),
+        (
+            "php array",
+            "'password' => 'FAKEpw7',",
+            "'password' => '…(7)',",
+        ),
+        ("go", r#"token := "FAKEpw7""#, r#"token := "…(7)""#),
+    ]);
+}
+
+#[test]
+fn environment_lookups_stay_readable_but_their_defaults_do_not() {
+    for line in [
+        "const secretKey = process.env.NEXT_PUBLIC_SECRET_KEY;",
+        "const privateToken = import.meta.env.VITE_PRIVATE_TOKEN;",
+        r#"api_key = os.environ["OPENAI_API_KEY"]"#,
+        r#"api_key=os.getenv("OPENAI_API_KEY"), model="gpt-4o""#,
+        r#"String token = System.getenv("TOKEN");"#,
+        "token: ENV['TOKEN'], region: 'eu-west-1'",
+        "{ apiKey: process.env.KEY, 'model': 'gpt-4o' }",
+    ] {
+        assert_eq!(sanitize_line(line), line);
+    }
+    assert_cases(&[
+        (
+            "js default",
+            r#"const token = process.env.TOKEN || "FAKEpw7";"#,
+            r#"const token = process.env.TOKEN || "…(7)";"#,
+        ),
+        (
+            "python default",
+            r#"password = os.getenv("PW", "FAKEpw7")"#,
+            r#"password = os.getenv("PW", "…(7)")"#,
+        ),
+        (
+            "python or",
+            r#"password = os.environ.get("PW") or "FAKEpw7""#,
+            r#"password = os.environ.get("PW") or "…(7)""#,
+        ),
+        (
+            "compose default",
+            "POSTGRES_PASSWORD: ${PW:-FAKEpw7}",
+            "POSTGRES_PASSWORD: ${PW:-…(7)}",
+        ),
+    ]);
+}
+
+/// `Plain` evidence is the whole match of a non-secrets Rule.
+#[test]
+fn plain_evidence_does_not_leak_a_sensitive_value() {
+    let extra = r#"
+[[rule]]
+id = "config.sanitize_probe"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "local"
+files = ["probe.conf"]
+pattern = '(?m)^probe .*$'
+cwe = ["CWE-200"]
+message = { en = "probe", id = "probe" }
+remediation = { en = "probe", id = "probe" }
+"#;
+    let opts = ScanOpts {
+        extra_rules: zwei_code::rules::load_rules(extra, "test").expect("probe Rule"),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let text = "probe region=eu-west-1 password=FAKEpw7\n".to_string();
+    let report = scan_files(
+        vec![("probe.conf".to_string(), text)],
+        target,
+        None,
+        &opts,
+        &mut |_| {},
+    )
+    .expect("scan_files");
+    let found = hits(&report, "config.sanitize_probe");
+    assert_eq!(found.len(), 1);
+    let evidence = found[0].evidence.join("\n");
+    assert!(!evidence.contains("FAKEpw7"), "value leaked in evidence");
+    assert!(evidence.contains("region=eu-west-1 password=…(7)"));
+}
+
+/// Hostile input: no panic, no runaway recursion.
+#[test]
+fn odd_input_does_not_panic() {
+    for unit in ["[", "\"", "'\"", "\\\"", "token=[", "token:é\\", "${", "{'"] {
+        let _ = sanitize_line(&format!("token={}", unit.repeat(2000)));
+        let _ = sanitize_line(&unit.repeat(2000));
+    }
+}

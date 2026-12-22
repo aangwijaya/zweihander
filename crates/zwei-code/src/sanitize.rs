@@ -57,58 +57,59 @@ pub fn sanitize(text: &str) -> String {
     out
 }
 
+/// Strings nested deeper than this are masked whole instead of scanned.
+const MAX_NESTING: usize = 8;
+
 /// Masks the value of every sensitive key in one line, leaving keys,
-/// harmless values and surrounding text unchanged.
+/// harmless values and surrounding text unchanged. Strings are scanned too, so
+/// `"POSTGRES_PASSWORD=v"` and `"Authorization: Bearer v"` are covered.
 pub fn sanitize_line(line: &str) -> String {
+    sanitize_nested(line, 0)
+}
+
+fn sanitize_nested(line: &str, depth: usize) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut pos = 0;
     while pos < bytes.len() {
         let byte = bytes[pos];
-        if byte == b'"' || byte == b'\'' {
-            if let Some(key_end) = quote_end(line, pos, byte) {
-                let key = &line[pos + 1..key_end];
-                if let Some(sep) = separator_after(line, key_end + 1) {
-                    let sep_end = sep + 1;
-                    out.push_str(&line[pos..sep_end]);
-                    if is_sensitive_key(key) {
-                        pos = sanitize_after_separator(line, sep_end, &mut out);
-                    } else {
-                        pos = sep_end;
-                    }
-                    continue;
-                }
-                out.push_str(&line[pos..=key_end]);
-                pos = key_end + 1;
+        // A key is a quoted string or a bare word, followed by a separator.
+        let (key, key_end) = if is_quote(byte) {
+            let Some(end) = quote_end(line, pos, byte) else {
+                out.push(byte as char);
+                pos += 1;
                 continue;
+            };
+            let key = &line[pos + 1..end];
+            out.push(byte as char);
+            if depth < MAX_NESTING {
+                out.push_str(&sanitize_nested(key, depth + 1));
+            } else {
+                out.push_str(&mask(key));
             }
             out.push(byte as char);
-            pos += 1;
-            continue;
-        }
-        if is_key_byte(byte) {
+            (key, end + 1)
+        } else if is_key_byte(byte) {
             let mut end = pos;
             while end < bytes.len() && is_key_byte(bytes[end]) {
                 end += 1;
             }
-            let key = &line[pos..end];
-            if let Some(sep) = separator_after(line, end) {
-                let sep_end = sep + 1;
-                out.push_str(&line[pos..sep_end]);
-                if is_sensitive_key(key) {
-                    pos = sanitize_after_separator(line, sep_end, &mut out);
-                } else {
-                    pos = sep_end;
-                }
-            } else {
-                out.push_str(&line[pos..end]);
-                pos = end;
-            }
+            out.push_str(&line[pos..end]);
+            (&line[pos..end], end)
+        } else {
+            let ch = line[pos..].chars().next().expect("char boundary");
+            out.push(ch);
+            pos += ch.len_utf8();
             continue;
+        };
+        pos = key_end;
+        if let Some(sep) = separator_after(line, key_end) {
+            out.push_str(&line[key_end..sep.end]);
+            pos = sep.end;
+            if is_sensitive_key(key) {
+                pos = sanitize_after_separator(line, &sep, &mut out);
+            }
         }
-        let ch = line[pos..].chars().next().expect("char boundary");
-        out.push(ch);
-        pos += ch.len_utf8();
     }
     out
 }
@@ -117,103 +118,234 @@ fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
 }
 
-/// Index of the closing `quote` for the string starting at `start`, honoring
-/// backslash escapes.
+fn is_quote(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\'')
+}
+
+/// Index of the closing `quote` for the string starting at `start`. Backslash
+/// escapes and doubled quotes (YAML `'it''s'`, triple-quoted strings) do not
+/// close it.
 fn quote_end(line: &str, start: usize, quote: u8) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = start + 1;
+    // `quote` and `\` are ASCII, so stepping by bytes never mistakes a part of
+    // a multi-byte character for one.
     while i < bytes.len() {
-        let byte = bytes[i];
-        if byte == b'\\' {
-            i += 1;
-            if i < bytes.len() {
-                let ch = line[i..].chars().next().expect("char boundary");
-                i += ch.len_utf8();
-            }
-            continue;
-        }
-        if byte == quote {
+        if bytes[i] == b'\\' || (bytes[i] == quote && bytes.get(i + 1) == Some(&quote)) {
+            i += 2;
+        } else if bytes[i] == quote {
             return Some(i);
+        } else {
+            i += 1;
         }
-        let ch = line[i..].chars().next().expect("char boundary");
-        i += ch.len_utf8();
     }
     None
 }
 
-/// Index of the `:` or `=` after a key, skipping spaces and tabs.
-fn separator_after(line: &str, from: usize) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut i = from;
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-        i += 1;
-    }
-    matches!(bytes.get(i), Some(b':' | b'=')).then_some(i)
+struct Separator {
+    /// Index after the separator.
+    end: usize,
+    /// A comparison or `=>`: only a string literal after it is a value.
+    literal_only: bool,
 }
 
-fn sanitize_after_separator(line: &str, from: usize, out: &mut String) -> usize {
+/// The separator after a key, skipping spaces and tabs, and the closing `\"`
+/// of a key in JSON embedded in a string.
+fn separator_after(line: &str, from: usize) -> Option<Separator> {
     let bytes = line.as_bytes();
-    let mut pos = from;
-    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+    let mut i = from;
+    if bytes.get(i) == Some(&b'\\') && bytes.get(i + 1).is_some_and(|b| is_quote(*b)) {
+        i += 2;
+    }
+    i = skip_blanks(bytes, i);
+    let rest = &bytes[i..];
+    let (len, literal_only) = match rest {
+        [b'=' | b'!', b'=', b'=', ..] => (3, true),
+        [b'=' | b'!', b'=', ..] | [b'=', b'>', ..] => (2, true),
+        [b':', b':', ..] => return None,
+        [b':', b'=', ..] => (2, false),
+        [b':' | b'=', ..] => (1, false),
+        _ => return None,
+    };
+    Some(Separator {
+        end: i + len,
+        literal_only,
+    })
+}
+
+fn skip_blanks(bytes: &[u8], mut pos: usize) -> usize {
+    while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
         pos += 1;
     }
-    out.push_str(&line[from..pos]);
-    if pos >= bytes.len() {
-        return pos;
+    pos
+}
+
+/// Writes the sanitized value after `sep` and returns the index after it.
+fn sanitize_after_separator(line: &str, sep: &Separator, out: &mut String) -> usize {
+    let bytes = line.as_bytes();
+    let pos = skip_blanks(bytes, sep.end);
+    out.push_str(&line[sep.end..pos]);
+    match bytes.get(pos) {
+        None => pos,
+        Some(b'"' | b'\'' | b'`' | b'\\') => sanitize_one(line, pos, out),
+        Some(_) if sep.literal_only => pos,
+        // The keys inside an object decide for themselves.
+        Some(b'{') => pos,
+        Some(b'[') => sanitize_array(line, pos, out),
+        Some(_) => sanitize_one(line, pos, out),
     }
-    match bytes[pos] {
-        b'"' | b'\'' => {
-            let quote = bytes[pos];
-            if let Some(end) = quote_end(line, pos, quote) {
-                let new_value = sanitize_value(&line[pos + 1..end]);
-                out.push(quote as char);
-                out.push_str(&new_value);
-                out.push(quote as char);
-                end + 1
-            } else {
-                let new_value = sanitize_value(&line[pos + 1..]);
-                out.push(quote as char);
-                out.push_str(&new_value);
-                bytes.len()
+}
+
+/// Every element of an array under a sensitive key is a value.
+fn sanitize_array(line: &str, mut pos: usize, out: &mut String) -> usize {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            b' ' | b'\t' | b',' => {}
+            b'{' => return pos,
+            _ => {
+                let next = sanitize_one(line, pos, out);
+                if next == pos {
+                    return pos;
+                }
+                pos = next;
+                continue;
             }
         }
-        b'{' | b'[' => {
-            out.push(bytes[pos] as char);
-            pos + 1
+        out.push(bytes[pos] as char);
+        pos += 1;
+        if depth == 0 {
+            break;
+        }
+    }
+    pos
+}
+
+/// Writes one sanitized scalar starting at `pos` and returns the index after
+/// it.
+fn sanitize_one(line: &str, pos: usize, out: &mut String) -> usize {
+    let bytes = line.as_bytes();
+    match bytes[pos] {
+        quote @ (b'"' | b'\'' | b'`') => {
+            let end = quote_end(line, pos, quote);
+            out.push(quote as char);
+            out.push_str(&sanitize_value(&line[pos + 1..end.unwrap_or(line.len())]));
+            if end.is_some() {
+                out.push(quote as char);
+            }
+            end.map_or(line.len(), |end| end + 1)
+        }
+        // `\"v\"`: a string in JSON embedded in a string.
+        b'\\' if bytes.get(pos + 1).is_some_and(|b| is_quote(*b)) => {
+            let quote = &line[pos..pos + 2];
+            let start = pos + 2;
+            let end = line[start..].find(quote).map(|at| start + at);
+            out.push_str(quote);
+            out.push_str(&sanitize_value(&line[start..end.unwrap_or(line.len())]));
+            end.unwrap_or(line.len())
         }
         _ => {
-            let start = pos;
-            let mut end = pos;
-            let mut brace_depth = 0usize;
-            while end < bytes.len() {
-                let byte = bytes[end];
-                if brace_depth == 0
-                    && (matches!(byte, b',' | b']' | b';')
-                        || (byte == b'#'
-                            && (end == start || matches!(bytes[end - 1], b' ' | b'\t'))))
-                {
-                    break;
-                }
-                if byte == b'{' {
-                    brace_depth += 1;
-                } else if byte == b'}' {
-                    if brace_depth == 0 {
-                        break;
-                    }
-                    brace_depth -= 1;
-                }
-                let ch = line[end..].chars().next().expect("char boundary");
-                end += ch.len_utf8();
+            if let Some(end) = env_lookup(line, pos, out) {
+                return end;
             }
-            let mut value_end = end;
-            while value_end > start && matches!(bytes[value_end - 1], b' ' | b'\t') {
-                value_end -= 1;
-            }
-            out.push_str(&sanitize_value(&line[start..value_end]));
-            out.push_str(&line[value_end..end]);
-            end
+            let end = unquoted_end(line, pos);
+            let value = line[pos..end].trim_end_matches([' ', '\t']);
+            out.push_str(&sanitize_value(value));
+            pos + value.len()
         }
     }
+}
+
+/// End of an unquoted value: a closing bracket, a comment, or a `,` or `;`
+/// that ends the item. One inside the value (`PASSWORD=a,b`) does not.
+fn unquoted_end(line: &str, start: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut end = start;
+    while end < bytes.len() {
+        let blank_before = end == start || matches!(bytes[end - 1], b' ' | b'\t');
+        let blank_after = matches!(bytes.get(end + 1), None | Some(b' ' | b'\t'));
+        match bytes[end] {
+            b'{' => depth += 1,
+            b'}' if depth > 0 => depth -= 1,
+            b'}' => break,
+            b']' if depth == 0 => break,
+            b'#' if depth == 0 && blank_before => break,
+            b',' | b';' if depth == 0 && blank_after => break,
+            _ => {}
+        }
+        end += 1;
+    }
+    end
+}
+
+/// Code that reads an environment variable names it and holds no secret.
+const ENV_LOOKUPS: &[&str] = &[
+    "process.env",
+    "import.meta.env",
+    "os.environ",
+    "os.getenv",
+    "System.getenv",
+    "ENV",
+];
+
+/// Copies an environment lookup such as `process.env.X`, `os.environ["X"]` or
+/// `os.getenv("X", "default")`, masking a literal default (also after `||`,
+/// `??` or `or`). `None` when there is no lookup at `pos`.
+fn env_lookup(line: &str, pos: usize, out: &mut String) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let prefix = ENV_LOOKUPS
+        .iter()
+        .find(|prefix| line[pos..].starts_with(**prefix))?;
+    let mut end = pos + prefix.len();
+    if !matches!(bytes.get(end), Some(b'.' | b'[' | b'(')) {
+        return None;
+    }
+    while bytes
+        .get(end)
+        .is_some_and(|b| *b == b'.' || *b == b'_' || b.is_ascii_alphanumeric())
+    {
+        end += 1;
+    }
+    let open = matches!(bytes.get(end), Some(b'[' | b'('));
+    if open {
+        let name = end + 1;
+        let quote = *bytes.get(name).filter(|b| is_quote(**b))?;
+        let close = quote_end(line, name, quote)?;
+        if !is_variable_name(&line[name + 1..close]) {
+            return None;
+        }
+        end = close + 1;
+    }
+    let mut next = end;
+    if open {
+        next = skip_blanks(bytes, next);
+        if bytes.get(next) == Some(&b',') {
+            next = skip_blanks(bytes, next + 1);
+        } else if matches!(bytes.get(next), Some(b']' | b')')) {
+            next += 1;
+            end = next;
+        }
+    }
+    let after = skip_blanks(bytes, next);
+    for operator in ["||", "??", "or "] {
+        if line[after..].starts_with(operator) {
+            next = skip_blanks(bytes, after + operator.len());
+        }
+    }
+    if matches!(bytes.get(next), Some(b'"' | b'\'' | b'`')) {
+        out.push_str(&line[pos..next]);
+        return Some(sanitize_one(line, next, out));
+    }
+    out.push_str(&line[pos..end]);
+    Some(end)
+}
+
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
 }
 
 fn sanitize_value(value: &str) -> String {
@@ -225,6 +357,14 @@ fn sanitize_value(value: &str) -> String {
     let trailing = value.len() - value.trim_end().len();
     let core_end = value.len() - trailing;
     let core = &value[leading..core_end];
+    if let Some((reference, default)) = split_default(core) {
+        return format!(
+            "{}{reference}{}}}{}",
+            &value[..leading],
+            sanitize_value(default),
+            &value[core_end..]
+        );
+    }
     if let Some((prefix, credential)) = split_scheme(core) {
         let credential = credential.trim();
         if is_readable(credential) {
@@ -309,35 +449,32 @@ fn is_number(value: &str) -> bool {
     i == bytes.len()
 }
 
+/// `${NAME}`, `$NAME`, `${{ secrets.NAME }}` or `${process.env.NAME}`.
 fn is_reference(value: &str) -> bool {
-    if value.starts_with("${") {
-        return value.ends_with('}') && braces_balanced(value);
+    let braced = value
+        .strip_prefix("${{")
+        .and_then(|v| v.strip_suffix("}}"))
+        .or_else(|| value.strip_prefix("${").and_then(|v| v.strip_suffix('}')));
+    if let Some(path) = braced {
+        return path.split('.').all(|part| is_variable_name(part.trim()));
     }
-    if let Some(rest) = value.strip_prefix('$') {
-        let mut chars = rest.chars();
-        return chars
-            .next()
-            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric());
-    }
-    false
+    value.strip_prefix('$').is_some_and(|name| {
+        is_variable_name(name) && !name.starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
-fn braces_balanced(value: &str) -> bool {
-    let mut depth = 0i32;
-    for c in value.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth == 0
+/// Splits `${NAME:-default}` (also `-`, `:=` and `=`) into `${NAME:-` and
+/// `default`: the default is a literal value.
+fn split_default(value: &str) -> Option<(&str, &str)> {
+    let inner = value.strip_prefix("${")?.strip_suffix('}')?;
+    let name_len = inner
+        .find(|c: char| c != '_' && !c.is_ascii_alphanumeric())
+        .filter(|len| *len > 0)?;
+    let rest = &inner[name_len..];
+    let operator = [":-", ":=", "-", "="]
+        .into_iter()
+        .find(|operator| rest.starts_with(operator))?;
+    Some(value[..value.len() - 1].split_at(2 + name_len + operator.len()))
 }
 
 fn is_mask_form(value: &str) -> bool {
