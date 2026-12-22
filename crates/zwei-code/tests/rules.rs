@@ -20,6 +20,36 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+const EMBEDDED_FILES: [&str; 6] = [
+    "secrets.toml",
+    "client.toml",
+    "config.toml",
+    "ai-leak.toml",
+    "llm-app.toml",
+    "crypto.toml",
+];
+
+fn expected_embedded_ids() -> Vec<String> {
+    let mut ids = Vec::new();
+    for name in EMBEDDED_FILES {
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "rules", name].iter().collect();
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let origin = format!("rules/{name}");
+        ids.extend(
+            load_rules(&text, &origin)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .into_iter()
+                .map(|rule| rule.id),
+        );
+    }
+    ids
+}
+
+fn ids_of(rules: &[Rule]) -> Vec<String> {
+    rules.iter().map(|rule| rule.id.clone()).collect()
+}
+
 fn load_fixture(name: &str) -> Result<Vec<Rule>, String> {
     load_rules(&fixture(name), name).map_err(|e| e.to_string())
 }
@@ -205,6 +235,7 @@ fn is_cwe(s: &str) -> bool {
 #[test]
 fn embedded_rules_load_and_satisfy_the_schema() {
     let rules = embedded_rules().expect("embedded rules must load");
+    assert_eq!(ids_of(&rules), expected_embedded_ids());
     let mut seen = HashSet::new();
     for rule in &rules {
         assert!(seen.insert(rule.id.clone()), "duplicate id {}", rule.id);
@@ -244,8 +275,10 @@ fn embedded_rules_are_compiled_once() {
         .iter()
         .collect();
     let secrets = std::fs::read_to_string(&path).expect("read rules/secrets.toml");
+    let expected_ids = expected_embedded_ids();
 
-    embedded_rules().expect("embedded rules must load");
+    let warm = embedded_rules().expect("embedded rules must load");
+    assert_eq!(ids_of(&warm), expected_ids);
 
     let start = Instant::now();
     let loaded = load_rules(&secrets, "rules/secrets.toml").expect("secrets.toml must load");
@@ -255,7 +288,7 @@ fn embedded_rules_are_compiled_once() {
     let start = Instant::now();
     for _ in 0..20 {
         let rules = embedded_rules().expect("embedded rules must load");
-        assert!(!rules.is_empty());
+        assert_eq!(ids_of(&rules), expected_ids);
     }
     let twenty_cached = start.elapsed();
 
@@ -267,8 +300,9 @@ fn embedded_rules_are_compiled_once() {
 
 #[test]
 fn embedded_rules_returns_an_independent_copy_each_call() {
+    let expected_ids = expected_embedded_ids();
     let original = embedded_rules().expect("embedded rules must load");
-    let expected_ids: Vec<String> = original.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(ids_of(&original), expected_ids);
     let first_message = original[0].message.en.clone();
     let first_pattern = original[0].pattern.as_str().to_string();
 
@@ -278,19 +312,14 @@ fn embedded_rules_returns_an_independent_copy_each_call() {
     mutated[0].message.en = "changed".into();
 
     let next = embedded_rules().expect("embedded rules must load");
-    let next_ids: Vec<String> = next.iter().map(|r| r.id.clone()).collect();
-    assert_eq!(next_ids, expected_ids);
+    assert_eq!(ids_of(&next), expected_ids);
     assert_eq!(next[0].message.en, first_message);
     assert_eq!(next[0].pattern.as_str(), first_pattern);
 }
 
 #[test]
 fn embedded_rules_from_parallel_threads_keep_id_order() {
-    let expected: Vec<String> = embedded_rules()
-        .expect("embedded rules must load")
-        .iter()
-        .map(|r| r.id.clone())
-        .collect();
+    let expected = expected_embedded_ids();
 
     let threads = 8;
     let calls = 4;
