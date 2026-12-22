@@ -18,12 +18,15 @@
 # secret ships to the browser wherever it is set (.env, compose, Dockerfile,
 # code). The value is captured as `secret_group` and masked in the snippet and
 # evidence; the pattern requires a value, so a mention or reference alone does
-# not match. A value starting with `=`, `>` or `{` is a comparison or JSX
-# expression, not a credential. Docs and example/sample/template files are left to the secrets.*
+# not match. Docs and example/sample/template files are left to the secrets.*
 # Rules. Accepted loss: an unquoted YAML value (`NEXT_PUBLIC_API_SECRET: abc`)
 # looks the same as a JS variable and is not reported; values under 8
 # characters are not reported; PRIVATE alone is no longer enough, it needs
 # _KEY, _TOKEN or _PASSWORD.
+# A bare `=` also occurs in code without blanks, so `allow` drops a comparison
+# (`==undefined`), an arrow, a JSX expression (`{secretValue}`) and a call
+# (`getSecret(`). After a single `=` or in a call, a name with a digit is
+# kept: it can be a value.
 [[rule]]
 id = "client_exposure.public_env_secret"
 category = "client_exposure"
@@ -33,7 +36,7 @@ exposure = "internet"
 not_files = ["*.md", "*.mdx", "*.rst", "*.adoc", "*.txt", "*.example", "*.sample", "*.template"]
 pattern = '''\b(?:NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE(?:_[A-Z0-9]+)*_(?:KEY|TOKEN|PASSWORD))(?:_(?:API|ACCESS|KEY|TOKEN|PASSWORD|VALUE|PROD|PRODUCTION|STAGING|DEV|TEST|LIVE|[0-9]+))*\b["']?(?:[ \t]*(?::[ \t]*[A-Za-z]+[ \t]*)?=[ \t]*["'`]|[ \t]*:[ \t]*["'`]|=)([^\s"'`;,)#]{8,})'''
 secret_group = 1
-allow = ['''^(?:\$\{.*|\$[A-Za-z_][A-Za-z0-9_]*|\$\(.*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|\[[^\]]*\]|__[A-Z0-9_]+__|(?i:your|change|example|placeholder|replace|redacted|dummy|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?i:true|false|enabled|disabled|undefined|optional|required|production|development)|(?:process\.env|import\.meta\.env)\b.*|[=>{].*|[^A-Za-z0-9]+)$''']
+allow = ['''^(?:\$\{.*|\$[A-Za-z_][A-Za-z0-9_]*|\$\(.*|\{\{.*|%[A-Za-z0-9_]+%|<[^>]*>|\[[^\]]*\]|__[A-Z0-9_]+__|(?i:your|change|example|placeholder|replace|redacted|dummy|xxx)[A-Za-z0-9_.-]*|(?i:https?://)\S*|(?i:true|false|enabled|disabled|undefined|optional|required|production|development)|(?:process\.env|import\.meta\.env)\b.*|(?:==|>).*|=[A-Za-z_$][A-Za-z_$.]*|\{[A-Za-z_$][A-Za-z0-9_$.]*\}|[a-z_$][A-Za-z_$.]*\([A-Za-z_$.]*|[^A-Za-z0-9]+)$''']
 cwe = ["CWE-200"]
 owasp = ["A02:2021"]
 message = { en = "Public environment variable exposes a secret", id = "Variabel environment publik memaparkan secret" }

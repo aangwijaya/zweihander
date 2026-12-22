@@ -411,6 +411,56 @@ fn critical_rows_require_a_value_and_mask_it() {
     }
 }
 
+/// Code without blanks around `=` is not a value, and a value that looks like
+/// it is still one.
+#[test]
+fn unspaced_code_is_not_a_public_secret_value() {
+    let v = fake_value();
+    let cases = [
+        ("strict comparison", "if(NAME===undefined){}".to_string(), 0),
+        (
+            "comparison with a name",
+            "if(NAME==other.value){}".to_string(),
+            0,
+        ),
+        ("arrow", "const f = NAME=>fetchIt".to_string(), 0),
+        (
+            "JSX expression",
+            "<Cfg NAME={secretValue1} />".to_string(),
+            0,
+        ),
+        ("call", "NAME=getSecret()".to_string(), 0),
+        (
+            "call with an argument",
+            "NAME=vault.read(name)".to_string(),
+            0,
+        ),
+        (
+            "quoted value that starts with =",
+            format!("NAME=\"={v}\""),
+            1,
+        ),
+        ("value that starts with a brace", format!("NAME={{{v}"), 1),
+        ("value with a parenthesis", format!("NAME={v}(x1"), 1),
+    ];
+    for (name, text, want) in cases {
+        let text = text.replace("NAME", "NEXT_PUBLIC_API_SECRET");
+        let report = scan_report("src/config.tsx", &text);
+        let critical = client_findings(&report)
+            .into_iter()
+            .filter(|f| f.severity == Severity::Critical)
+            .count();
+        assert_eq!(critical, want, "case `{name}`");
+    }
+    let report = scan_report(
+        "src/config.ts",
+        "if(process.env.NEXT_PUBLIC_API_SECRET===undefined){}",
+    );
+    let found = client_findings(&report);
+    assert_eq!(found.len(), 1, "unspaced reference");
+    assert_eq!(found[0].severity, Severity::Low, "unspaced reference");
+}
+
 /// `secret_group` on each Critical Rule puts the value in the file's secret
 /// list, so the same value repeated on a nearby line stays masked even where
 /// no sensitive key names it.
