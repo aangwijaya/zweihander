@@ -491,6 +491,18 @@ fn low_reference_rows_are_low_and_never_critical() {
             pub_ref,
         ),
         (
+            "code unspaced comparison reference",
+            "src/config.ts",
+            "if(process.env.NEXT_PUBLIC_SECRET_KEY===undefined) {}\n",
+            pub_ref,
+        ),
+        (
+            "code unspaced comparison with variable",
+            "src/config.ts",
+            "if(process.env.NEXT_PUBLIC_SECRET_KEY===someVariable) {}\n",
+            pub_ref,
+        ),
+        (
             "code assignment from env",
             "src/config.ts",
             "NEXT_PUBLIC_API_SECRET: process.env.NEXT_PUBLIC_API_SECRET,\n",
@@ -670,6 +682,16 @@ fn mentions_and_names_without_values_have_no_finding_from_the_four_rules() {
             "code comparison literal",
             "src/config.ts",
             "NEXT_PUBLIC_SECRET === \"undefined-value\"\n".to_string(),
+        ),
+        (
+            "code arrow after public secret name",
+            "src/config.ts",
+            format!("const fn = NEXT_PUBLIC_SECRET_KEY=>{};\n", fake_value()),
+        ),
+        (
+            "jsx expression value",
+            "src/config.ts",
+            format!("NEXT_PUBLIC_SECRET={{{}}};\n", fake_value()),
         ),
         (
             "client service role type",

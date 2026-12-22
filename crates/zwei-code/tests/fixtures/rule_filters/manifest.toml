@@ -68,6 +68,12 @@ file = "client_public_env_secret_allow.env"
 path = ".env"
 
 [[case]]
+rule = "client_exposure.public_env_secret"
+filter = "allow"
+file = "client_public_env_secret_allow_comparison.env"
+path = ".env"
+
+[[case]]
 rule = "client_exposure.supabase_service_role_client"
 filter = "allow"
 file = "client_supabase_service_role_client_allow.tsx"
