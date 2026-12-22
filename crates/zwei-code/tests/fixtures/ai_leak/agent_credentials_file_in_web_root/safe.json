@@ -1,0 +1,7 @@
+{
+  "claudeAiOauth": {
+    "accessToken": "FAKEACCESS_TOKEN_abcdefghijklmnop",
+    "refreshToken": "FAKEREFRESH_TOKEN_abcdefghijkl",
+    "expiresAt": 1700000000000
+  }
+}

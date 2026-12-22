@@ -1,0 +1,7 @@
+{
+  "claudeAiOauth": {
+    "expiresAt": 1767225600000,
+    "scopes": ["user:inference"],
+    "subscriptionType": "pro"
+  }
+}
