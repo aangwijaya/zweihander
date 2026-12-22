@@ -114,6 +114,29 @@ fn masks_the_value_of_a_sensitive_key_on_a_line() {
 }
 
 #[test]
+fn short_service_role_value_is_masked() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "short quoted service_role value",
+            r#"service_role: "FAKEpw7""#,
+            r#"service_role: "…(7)""#,
+        ),
+        (
+            "short serviceRoleKey assignment",
+            "serviceRoleKey = 'FAKEpw7'",
+            "serviceRoleKey = '…(7)'",
+        ),
+    ];
+    for (name, input, expected) in cases {
+        let got = sanitize_line(input);
+        assert!(
+            got == *expected,
+            "case `{name}`: sanitized line does not match"
+        );
+    }
+}
+
+#[test]
 fn handles_quoted_and_unquoted_key_forms_and_token_schemes() {
     let cases: &[(&str, &str, &str)] = &[
         (

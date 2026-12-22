@@ -369,6 +369,132 @@ fn temp_repo_with_web_mcp(content: &str) -> TempDir {
     dir
 }
 
+fn temp_repo_with_file(path: &str, content: &str) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let file = dir.0.join(path);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(file, content).unwrap();
+    dir
+}
+
+#[test]
+fn client_rules_need_a_value_for_critical_in_cli() {
+    let v = format!("FAKE{}", "AbCd1234EfGh5678");
+    let j = [
+        "eyJ",
+        "FAKEheader",
+        ".",
+        "eyJ",
+        "FAKEpayload",
+        ".",
+        "FAKEsignature",
+    ]
+    .concat();
+    let client_rules = [
+        "client_exposure.public_env_secret",
+        "client_exposure.public_env_secret_reference",
+        "client_exposure.supabase_service_role_client",
+        "client_exposure.supabase_service_role_reference",
+    ];
+
+    let passes = [
+        (
+            "README mention",
+            "README.md",
+            "Never set NEXT_PUBLIC_SECRET in a browser.".to_string(),
+        ),
+        (
+            "config private mode name",
+            "config.env",
+            "VITE_PRIVATE_MODE=false".to_string(),
+        ),
+        (
+            "client comment mention",
+            "components/panel.tsx",
+            "// never use service_role here".to_string(),
+        ),
+        (
+            "low env reference",
+            "src/config.ts",
+            "const key = process.env.NEXT_PUBLIC_SECRET_KEY;".to_string(),
+        ),
+    ];
+    for (name, path, content) in passes {
+        let repo = temp_repo_with_file(path, &content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "case `{name}`: exit code");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let client: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| client_rules.contains(&f.rule_id.as_str()))
+            .collect();
+        if name == "low env reference" {
+            assert_eq!(client.len(), 1, "case `{name}`: one Low Finding");
+            assert_eq!(client[0].severity, Severity::Low, "case `{name}`: severity");
+        } else {
+            assert!(
+                client.is_empty(),
+                "case `{name}`: no Finding from the client Rules"
+            );
+        }
+    }
+
+    let failing = [
+        (
+            "public env secret value",
+            ".env",
+            format!("NEXT_PUBLIC_SECRET_KEY={v}"),
+            "client_exposure.public_env_secret",
+        ),
+        (
+            "client service role value",
+            "src/App.tsx",
+            format!("const options = {{ service_role: \"{j}\" }};"),
+            "client_exposure.supabase_service_role_client",
+        ),
+    ];
+    for (name, path, content, want_rule) in failing {
+        let repo = temp_repo_with_file(path, &content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "case `{name}`: exit code");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let critical: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == want_rule)
+            .collect();
+        assert_eq!(critical.len(), 1, "case `{name}`: one Critical Finding");
+        assert_eq!(
+            critical[0].severity,
+            Severity::Critical,
+            "case `{name}`: severity"
+        );
+    }
+}
+
 #[test]
 fn mcp_metadata_is_not_a_token_and_leading_punctuation_is() {
     let v = ["FAKE", "value", "abcdef1"].join("_");
