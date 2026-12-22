@@ -97,6 +97,11 @@ fn masks_the_value_of_a_sensitive_key_on_a_line() {
             r#"export GITHUB_TOKEN="ghp_FAKE…(40)""#,
             r#"export GITHUB_TOKEN="ghp_FAKE…(40)""#,
         ),
+        (
+            "value that ends in a mask",
+            "POSTGRES_PASSWORD: FAKE_hunter ghp_…(40)",
+            "POSTGRES_PASSWORD: FAKE…(21)",
+        ),
     ];
     for (name, input, expected) in cases {
         let got = sanitize_line(input);
@@ -654,7 +659,7 @@ severity = "low"
 confidence = "high"
 exposure = "local"
 files = ["probe.conf"]
-pattern = '(?m)^probe .*$'
+pattern = '(?m)^  - .*$'
 cwe = ["CWE-200"]
 message = { en = "probe", id = "probe" }
 remediation = { en = "probe", id = "probe" }
@@ -952,4 +957,221 @@ fn many_unclosed_flow_arrays_do_not_blow_up() {
         1,
         "unclosed arrays: expected one Finding"
     );
+}
+
+/// The snippet for each `config`, placed right before the public port of a
+/// Compose service, or around it when `@` marks the port. One scan covers them all.
+fn compose_snippets(configs: &[String]) -> Vec<String> {
+    let files: Vec<(String, String)> = configs
+        .iter()
+        .enumerate()
+        .map(|(i, config)| {
+            let (before, after) = config.split_once('@').unwrap_or((config, ""));
+            let text = format!(
+                "services:\n  db:\n    image: postgres:16\n{before}    ports:\n      - \"0.0.0.0:5432:5432\"\n{after}"
+            );
+            (format!("case{i:02}/docker-compose.yml"), text)
+        })
+        .collect();
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let report =
+        scan_files(files, target, None, &ScanOpts::default(), &mut |_| {}).expect("scan_files");
+    let found = hits(&report, COMPOSE_PORT);
+    (0..configs.len())
+        .map(|i| {
+            let path = format!("case{i:02}/docker-compose.yml");
+            found
+                .iter()
+                .filter_map(|f| f.location.as_ref())
+                .find(|location| location.file == path)
+                .unwrap_or_else(|| panic!("no Finding in {path}"))
+                .snippet
+                .join("\n")
+        })
+        .collect()
+}
+
+/// `V` stands for the value. It has to be within two lines of the port.
+#[test]
+fn separated_values_are_masked_in_other_layouts() {
+    let cases = [
+        // A short value of the file inside a longer one.
+        (
+            "suffix after a colon",
+            "    secrets:\n      - db\n    environment:\n      POSTGRES_PASSWORD: V:db\n",
+        ),
+        (
+            "suffix after a blank",
+            "    secrets:\n      - db\n    environment:\n      POSTGRES_PASSWORD: V db\n",
+        ),
+        // Comments.
+        (
+            "comment in a list",
+            "    tokens:\n      - a\n      # note\n      - V\n",
+        ),
+        ("comment left of a list", "    tokens:\n# note\n      - V\n"),
+        (
+            "comment after a flag",
+            "    command:\n      - --password # note\n      - V\n",
+        ),
+        (
+            "comment line after a flag",
+            "    command:\n      - --password\n      # note\n      - V\n",
+        ),
+        (
+            "comment in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        # note\n        value: V\n",
+        ),
+        (
+            "comment after a key",
+            "    environment:\n      API_TOKEN: # note\n        # more\n        V\n",
+        ),
+        ("flag in a comment", "    # run --password V\n"),
+        // Scalars over several lines.
+        (
+            "block scalar in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value: |-\n          V\n",
+        ),
+        (
+            "next line in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value:\n          V\n",
+        ),
+        (
+            "block scalar in a list",
+            "    tokens:\n      - |\n        V\n",
+        ),
+        (
+            "block scalar with a hash",
+            "    environment:\n      API_TOKEN: |\n        # V\n",
+        ),
+        (
+            "block scalar with an anchor",
+            "    environment:\n      API_TOKEN: &a |\n        V\n",
+        ),
+        (
+            "plain scalar goes on",
+            "    environment:\n      API_TOKEN: a\n        V\n",
+        ),
+        (
+            "plain scalar on two later lines",
+            "    environment:\n      API_TOKEN:\n        a\n        V\n",
+        ),
+        (
+            "quoted scalar goes on",
+            "    environment:\n      API_TOKEN: \"a\n        V\"\n",
+        ),
+        // Arrays and lists.
+        ("hash in an array", "    tokens: [\n      a#V, V]\n"),
+        ("blanks in an array item", "    tokens: [\n      a b V]\n"),
+        ("array in a list", "    tokens:\n      - [a,\n         V]\n"),
+        ("array after an object", "    tokens: [{a: b},\n      V]\n"),
+        ("list in a list", "    tokens:\n      - - a\n        - V\n"),
+        (
+            "list item after a mapping",
+            "    tokens:\n      - region: a\n      - V\n",
+        ),
+        (
+            "list in a pair",
+            "    x-env:\n      - name: API_TOKENS\n        value:\n          - V\n",
+        ),
+        // Pairs.
+        (
+            "value before name",
+            "    x-env: [{\"value\": \"V\", \"name\": \"API_TOKEN\"}]\n",
+        ),
+        (
+            "value before name in YAML",
+            "@    x-env:\n      - value: V\n        name: API_TOKEN\n",
+        ),
+        (
+            "key between name and value",
+            "    x-env: [{\"name\": \"API_TOKEN\", \"type\": \"a\", \"value\": \"V\"}]\n",
+        ),
+        (
+            "comma in a pair",
+            "    x-env:\n      - name: API_TOKEN\n        value: a, V\n",
+        ),
+        (
+            "pair in a string",
+            "    x-env: '[{\"name\":\"API_TOKEN\",\"value\":\"V\"}]'\n",
+        ),
+        (
+            "pair in an escaped string",
+            "    x-env: \"[{\\\"name\\\":\\\"API_TOKEN\\\",\\\"value\\\":\\\"V\\\"}]\"\n",
+        ),
+        // Flags in commands.
+        (
+            "shell line goes on",
+            "    command: |\n      run --password \\\n        V\n",
+        ),
+        (
+            "folded command",
+            "    command: >\n      run --password\n      V\n",
+        ),
+        ("subshell", "    command: run --password $(echo V)\n"),
+        (
+            "quotes in quotes",
+            "    command: \"sh -c 'run --password V'\"\n",
+        ),
+        (
+            "escaped quotes",
+            "    command: \"run --password \\\"a V\\\"\"\n",
+        ),
+        ("quoted start", "    command: run --password \"a\"V\n"),
+        (
+            "apostrophe before a flag",
+            "    command: echo don't --password V # it's\n",
+        ),
+    ];
+    let snippets = compose_snippets(&cases.map(|(_, config)| config.replace('V', VALUE)));
+    for ((name, _), snippet) in cases.iter().zip(snippets) {
+        assert!(!snippet.contains(VALUE), "case `{name}`: value leaked");
+        assert!(snippet.contains('…'), "case `{name}`: value not in snippet");
+    }
+}
+
+/// `R` stands for a harmless value that has to stay readable.
+#[test]
+fn values_beside_a_separated_value_stay_readable() {
+    let cases = [
+        (
+            "key after a block scalar",
+            "    x:\n      - password: |\n          a\n        region: R\n",
+        ),
+        ("key after a list", "    tokens:\n    - a\n    region: R\n"),
+        ("mapping in a list", "    tokens:\n      - region: R\n"),
+        (
+            "key after a flag",
+            "    command: run --password\n    region: R\n",
+        ),
+        (
+            "key after a flag item",
+            "    command:\n      - --password\n    region: R\n",
+        ),
+        (
+            "key after an unclosed array",
+            "    tokens: [a\n    region: R\n",
+        ),
+        (
+            "pair before a sensitive one",
+            "    x-env: [{\"name\": \"REGION\", \"value\": \"R\"}, {\"name\": \"API_TOKEN\", \"value\": \"a\"}]\n",
+        ),
+        (
+            "pair after a sensitive one",
+            "    x-env:\n      - name: API_TOKEN\n        value: a\n      - name: REGION\n        value: R\n",
+        ),
+        (
+            "environment lookup in an array",
+            "    tokens: [\n      process.env.R]\n",
+        ),
+        ("code after a sensitive word", "    if token:\n        R\n"),
+    ];
+    let snippets = compose_snippets(&cases.map(|(_, config)| config.replace('R', "eu_west")));
+    for ((name, _), snippet) in cases.iter().zip(snippets) {
+        assert!(snippet.contains("eu_west"), "case `{name}`: value hidden");
+    }
 }
