@@ -20,6 +20,7 @@ const SENSITIVE_TERMS: &[&str] = &[
     "privatekey",
     "credential",
     "authorization",
+    "servicerole",
 ];
 
 /// Schemes whose prefix stays readable; only the credential after it is

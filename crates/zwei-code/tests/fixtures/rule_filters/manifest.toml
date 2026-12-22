@@ -62,6 +62,18 @@ file = "supabase_table_without_rls_not_pattern.sql"
 path = "supabase/migrations/001_init.sql"
 
 [[case]]
+rule = "client_exposure.public_env_secret"
+filter = "allow"
+file = "client_public_env_secret_allow.env"
+path = ".env"
+
+[[case]]
+rule = "client_exposure.supabase_service_role_client"
+filter = "allow"
+file = "client_supabase_service_role_client_allow.tsx"
+path = "src/App.tsx"
+
+[[case]]
 rule = "config.dockerfile_no_user"
 filter = "not_pattern"
 file = "dockerfile_no_user_not_pattern.Dockerfile"
