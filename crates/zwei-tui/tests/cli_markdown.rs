@@ -203,3 +203,97 @@ fn md_and_json_mask_unmatched_sensitive_values_in_snippets() {
         );
     }
 }
+
+fn temp_case_repo(file: &str, fixture: &str) -> TempDir {
+    static NEXT_CASE: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "zwei-cli-md-case-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT_CASE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(dir.join(".git")).expect("create git dir");
+    std::fs::write(
+        dir.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567",
+    )
+    .expect("write HEAD");
+    let full = dir.join(file);
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).expect("create fixture dir");
+    }
+    let source: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "zwei-code",
+        "tests",
+        "fixtures",
+        "snippet_sanitize",
+        fixture,
+    ]
+    .iter()
+    .collect();
+    let content = std::fs::read_to_string(&source).expect("read case fixture");
+    std::fs::write(&full, content).expect("write fixture");
+    TempDir(dir)
+}
+
+/// Cases 1 and 6: the sensitive value is separated from its key in JSON and
+/// in a Compose command list. Neither report format may show it in full.
+#[test]
+fn md_and_json_mask_values_separated_from_their_key() {
+    let cases = [
+        (
+            "case 1",
+            "static/.mcp.json",
+            "cases/case1.mcp.json",
+            "ai_leak.agent_config_in_web_root",
+            false,
+        ),
+        (
+            "case 6",
+            "docker-compose.yml",
+            "cases/case6.yml",
+            "config.compose_db_port_public",
+            true,
+        ),
+    ];
+    for (name, file, fixture, rule_id, flag_outside_snippet) in cases {
+        let repo = temp_case_repo(file, fixture);
+        let path = repo.to_str().expect("utf-8 repo path");
+        for format in ["md", "json"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+                .args(["code", path, "--format", format])
+                .output()
+                .expect("failed to run zwei");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{name} {format}: {}",
+                text(&out.stderr)
+            );
+            let stdout = text(&out.stdout);
+            assert!(
+                !stdout.contains("_FAKE_mcp_value_one"),
+                "{name} {format}: value leaked in stdout"
+            );
+            assert!(
+                stdout.contains("_FAK…(19)"),
+                "{name} {format}: masked value missing from stdout"
+            );
+            assert!(
+                stdout.contains(rule_id),
+                "{name} {format}: Finding is missing"
+            );
+            if flag_outside_snippet {
+                assert!(
+                    !stdout.contains("--password"),
+                    "{name} {format}: flag must stay outside the snippet"
+                );
+            }
+        }
+    }
+}

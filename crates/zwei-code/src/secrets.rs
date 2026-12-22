@@ -112,9 +112,14 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
     let mut secrets: Vec<&str> = hits.iter().filter_map(|h| h.secret).collect();
     secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
     secrets.dedup();
+    let values = if hits.is_empty() {
+        Vec::new()
+    } else {
+        sanitize::sensitive_values(text)
+    };
 
     hits.iter()
-        .map(|h| build(h, rel_path, text, &lines, &secrets, lang))
+        .map(|h| build(h, rel_path, text, &lines, &secrets, &values, lang))
         .collect()
 }
 
@@ -134,6 +139,7 @@ fn build(
     text: &str,
     lines: &LineIndex,
     secrets: &[&str],
+    values: &[sanitize::SensitiveValue],
     lang: Lang,
 ) -> Finding {
     let Hit {
@@ -143,7 +149,7 @@ fn build(
         secret,
     } = *hit;
     let column = text[lines.start(line)..whole.start()].chars().count() + 1;
-    let snippet = masked_snippet(text, lines, line, secrets);
+    let snippet = masked_snippet(text, lines, line, secrets, values);
     let line_no = to_u32(line + 1);
 
     let mut b = Finding::new(
@@ -178,9 +184,10 @@ fn build(
         b.matched(Matched::Secret(secret))
             .evidence(&escape_invisible(&mask(secret)))
     } else {
+        let masked = mask_values(whole.as_str(), values);
         b.matched(Matched::Plain(whole.as_str()))
             .evidence(&truncate(
-                &escape_invisible(&sanitize::sanitize(&mask_all(whole.as_str(), secrets))),
+                &escape_invisible(&sanitize::sanitize(&mask_all(&masked, secrets))),
                 EVIDENCE_MAX,
             ))
     };
@@ -194,7 +201,13 @@ fn build(
 /// secret that overlaps them (a multi-line key), with every occurrence of
 /// every secret in `secrets` replaced by its mask before lines are cut to
 /// length.
-fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) -> Vec<String> {
+fn masked_snippet(
+    text: &str,
+    lines: &LineIndex,
+    line: usize,
+    secrets: &[&str],
+    values: &[sanitize::SensitiveValue],
+) -> Vec<String> {
     let (lo, hi) = lines.context(line);
     let mut start = lines.start(lo);
     let mut end = lines.end(hi);
@@ -214,7 +227,8 @@ fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) 
         }
         (start, end) = (s, e);
     }
-    mask_all(&text[start..end], secrets)
+    let masked = mask_values(&text[start..end], values);
+    mask_all(&masked, secrets)
         .split('\n')
         .map(|l| {
             let line = l.strip_suffix('\r').unwrap_or(l);
@@ -233,6 +247,16 @@ fn mask_all(s: &str, secrets: &[&str]) -> String {
     for secret in secrets {
         if out.contains(secret) {
             out = out.replace(secret, &mask(secret));
+        }
+    }
+    out
+}
+
+fn mask_values(s: &str, values: &[sanitize::SensitiveValue]) -> String {
+    let mut out = s.to_string();
+    for value in values {
+        if out.contains(&value.raw) {
+            out = out.replace(&value.raw, &value.masked);
         }
     }
     out

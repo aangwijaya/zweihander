@@ -1,0 +1,7 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      max_tokens: 4096
+    ports:
+      - "0.0.0.0:5432:5432"

@@ -460,3 +460,263 @@ fn odd_input_does_not_panic() {
         let _ = sanitize_line(&unit.repeat(2000));
     }
 }
+
+const VALUE: &str = "_FAKE_mcp_value_one";
+const MASKED: &str = "_FAK…(19)";
+
+#[test]
+fn masks_separated_sensitive_values_in_all_nine_cases() {
+    let cases: &[(&str, &str, &str, &str, Severity)] = &[
+        (
+            "case 1 flag then inline value",
+            "static/.mcp.json",
+            "cases/case1.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 2 flag then next array item",
+            "static/.mcp.json",
+            "cases/case2.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 3 json key then next-line string",
+            "static/.mcp.json",
+            "cases/case3.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 4 multiline array under sensitive key",
+            "static/.mcp.json",
+            "cases/case4.mcp.json",
+            AGENT_CONFIG,
+            Severity::High,
+        ),
+        (
+            "case 5 flag then value in a command",
+            "docker-compose.yml",
+            "cases/case5.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 6 flag then next yaml list item",
+            "docker-compose.yml",
+            "cases/case6.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 7 yaml block scalar under sensitive key",
+            "docker-compose.yml",
+            "cases/case7.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 8 name/value on one line",
+            "docker-compose.yml",
+            "cases/case8.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+        (
+            "case 9 name/value on two lines",
+            "docker-compose.yml",
+            "cases/case9.yml",
+            COMPOSE_PORT,
+            Severity::Medium,
+        ),
+    ];
+    for (name, path, file, rule_id, severity) in cases {
+        let report = scan_one(path, &fixture(file));
+        let found = hits(&report, rule_id);
+        assert_eq!(found.len(), 1, "case `{name}`: expected one Finding");
+        assert_eq!(found[0].rule_id, *rule_id, "case `{name}`: rule id changed");
+        assert_eq!(
+            found[0].severity, *severity,
+            "case `{name}`: severity changed"
+        );
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(VALUE), "case `{name}`: value leaked in JSON");
+        assert!(
+            json.contains(MASKED),
+            "case `{name}`: masked value missing from JSON"
+        );
+    }
+}
+
+#[test]
+fn case_six_masks_value_when_flag_is_outside_the_snippet() {
+    let report = scan_one("docker-compose.yml", &fixture("cases/case6.yml"));
+    let found = hits(&report, COMPOSE_PORT);
+    assert_eq!(found.len(), 1, "case 6: expected one Finding");
+    let snippet = found[0]
+        .location
+        .as_ref()
+        .expect("location")
+        .snippet
+        .join("\n");
+    assert!(
+        !snippet.contains("--password"),
+        "case 6: flag must stay outside the snippet"
+    );
+    assert!(!snippet.contains(VALUE), "case 6: value leaked in snippet");
+    assert!(
+        snippet.contains(MASKED),
+        "case 6: masked value missing from snippet"
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "case 6: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "case 6: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn readable_values_stay_readable_in_the_snippet() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "empty env value before another key",
+            "readable/empty-env.yml",
+            "eu-west-1",
+        ),
+        (
+            "empty yaml value before same-indent key",
+            "readable/empty-yaml-same.yml",
+            "eu-west-1",
+        ),
+        (
+            "empty yaml value before lower-indent key",
+            "readable/empty-yaml-lower.yml",
+            "eu-west-1",
+        ),
+        (
+            "mapping under sensitive key judged by own keys",
+            "readable/mapping.yml",
+            "eu-west-1",
+        ),
+        (
+            "region flag and value",
+            "readable/region-flag.yml",
+            "eu-west-1",
+        ),
+        (
+            "name and value pair with non-sensitive name",
+            "readable/name-value.yml",
+            "eu-west-1",
+        ),
+        (
+            "reference under sensitive key",
+            "readable/reference.yml",
+            "${API_TOKEN}",
+        ),
+        (
+            "placeholder under sensitive key",
+            "readable/placeholder.yml",
+            "<placeholder>",
+        ),
+        ("number under sensitive key", "readable/number.yml", "4096"),
+        (
+            "boolean under sensitive key",
+            "readable/boolean.yml",
+            "true",
+        ),
+    ];
+    for (name, file, readable) in cases {
+        let report = scan_one("docker-compose.yml", &fixture(file));
+        let found = hits(&report, COMPOSE_PORT);
+        assert_eq!(found.len(), 1, "readable `{name}`: expected one Finding");
+        let snippet = found[0]
+            .location
+            .as_ref()
+            .expect("location")
+            .snippet
+            .join("\n");
+        assert!(
+            snippet.contains(readable),
+            "readable `{name}`: readable value missing from snippet"
+        );
+    }
+}
+
+#[test]
+fn plain_evidence_masks_value_when_key_is_outside_the_match() {
+    let extra = r#"
+[[rule]]
+id = "config.sanitize_probe"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "local"
+files = ["probe.conf"]
+pattern = '(?m)^probe .*$'
+cwe = ["CWE-200"]
+message = { en = "probe", id = "probe" }
+remediation = { en = "probe", id = "probe" }
+"#;
+    let opts = ScanOpts {
+        extra_rules: zwei_code::rules::load_rules(extra, "test").expect("probe Rule"),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let report = scan_files(
+        vec![("probe.conf".to_string(), fixture("plain_evidence.conf"))],
+        target,
+        None,
+        &opts,
+        &mut |_| {},
+    )
+    .expect("scan_files");
+    let found = hits(&report, "config.sanitize_probe");
+    assert_eq!(found.len(), 1, "plain evidence: expected one Finding");
+    let evidence = found[0].evidence.join("\n");
+    assert!(
+        !evidence.contains(VALUE),
+        "plain evidence: value leaked in evidence"
+    );
+    assert!(
+        evidence.contains(MASKED),
+        "plain evidence: masked value missing from evidence"
+    );
+}
+
+#[test]
+fn crlf_input_masks_a_multiline_sensitive_value() {
+    let crlf = fixture("cases/case3.mcp.json").replace('\n', "\r\n");
+    let report = scan_one("static/.mcp.json", &crlf);
+    let found = hits(&report, AGENT_CONFIG);
+    assert_eq!(found.len(), 1, "crlf: expected one Finding");
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains(VALUE), "crlf: value leaked in JSON");
+    assert!(
+        json.contains(MASKED),
+        "crlf: masked value missing from JSON"
+    );
+}
+
+#[test]
+fn odd_whole_file_input_does_not_panic() {
+    let cases = [
+        "{\"API_TOKEN\":\n\"_FAKE_unclosed",
+        "tokens: [\n  \"_FAKE_one\",\n  \"_FAKE_two",
+        "API_TOKEN:",
+        "args: [\"--api-key\",\n\"_FAKE_unclosed",
+        "{\"name\": \"API_TOKEN\", \"value\": \"_FAKE_unclosed",
+        "command: [\n  \"--password\",",
+        "POSTGRES_PASSWORD: |\n  _FAKE_block",
+        "tokens:\n  - _FAKE_list\n  - \"_FAKE_quote",
+    ];
+    for (index, text) in cases.iter().enumerate() {
+        let _ = scan_one("static/.mcp.json", text);
+        let _ = index;
+    }
+}

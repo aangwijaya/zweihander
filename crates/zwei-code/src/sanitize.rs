@@ -486,3 +486,823 @@ fn is_mask_form(value: &str) -> bool {
     };
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && prefix.ends_with('…')
 }
+
+/// One sensitive value found by [`sensitive_values`], with the text that
+/// replaces it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SensitiveValue {
+    pub raw: String,
+    pub masked: String,
+}
+
+/// Finds sensitive values that the per-line sanitiser cannot see: flags whose
+/// value is the next item, keys whose value is on a later line, arrays or
+/// lists under a sensitive key, and `name`/`key` + `value` pairs.
+pub fn sensitive_values(text: &str) -> Vec<SensitiveValue> {
+    let lines = file_lines(text);
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let depths = bracket_depths(text, &lines);
+    let mut found: Vec<(String, String)> = Vec::new();
+    scan_flags(text, &lines, &depths, &mut found);
+    scan_keys(text, &lines, &mut found);
+    found.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    found.dedup_by(|a, b| a.0 == b.0);
+    found
+        .into_iter()
+        .map(|(raw, masked)| SensitiveValue { raw, masked })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct FileLine {
+    start: usize,
+    end: usize,
+}
+
+fn file_lines(text: &str) -> Vec<FileLine> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            let end = if i > start && bytes[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            lines.push(FileLine { start, end });
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        let end = if bytes[bytes.len() - 1] == b'\r' {
+            bytes.len() - 1
+        } else {
+            bytes.len()
+        };
+        lines.push(FileLine { start, end });
+    }
+    lines
+}
+
+fn indent_of_str(s: &str) -> usize {
+    s.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+}
+
+fn next_nonblank_line(text: &str, lines: &[FileLine], from: usize) -> Option<usize> {
+    (from..lines.len()).find(|&i| {
+        let line = lines[i];
+        !text[line.start..line.end].trim().is_empty()
+    })
+}
+
+fn quote_end_bounded(text: &str, pos: usize, quote: u8, limit: usize) -> Option<usize> {
+    quote_end(&text[..limit], pos, quote)
+}
+
+fn trimmed_bounds(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let mut s = start;
+    while s < end && matches!(bytes[s], b' ' | b'\t') {
+        s += 1;
+    }
+    let mut e = end;
+    while e > s && matches!(bytes[e - 1], b' ' | b'\t') {
+        e -= 1;
+    }
+    (s, e)
+}
+
+fn push_value(text: &str, start: usize, end: usize, found: &mut Vec<(String, String)>) {
+    let (s, e) = trimmed_bounds(text, start, end);
+    if s >= e {
+        return;
+    }
+    let raw = &text[s..e];
+    if raw.contains('\n') || raw.contains('\r') {
+        return;
+    }
+    let masked = sanitize_value(raw);
+    if masked != raw {
+        found.push((raw.to_string(), masked));
+    }
+}
+
+fn bracket_depths(text: &str, lines: &[FileLine]) -> Vec<i32> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut depth = 0i32;
+    for line in lines {
+        out.push(depth);
+        let mut i = line.start;
+        while i < line.end {
+            let b = bytes[i];
+            if is_quote(b) {
+                if let Some(close) = quote_end_bounded(text, i, b, line.end) {
+                    i = close + 1;
+                    continue;
+                }
+                break;
+            }
+            if b == b'#' && (i == line.start || bytes[i - 1].is_ascii_whitespace()) {
+                break;
+            }
+            match b {
+                b'[' => depth += 1,
+                b']' => depth = (depth - 1).max(0),
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn bracket_depth_at(text: &str, line: FileLine, token_start: usize, base: i32) -> i32 {
+    let bytes = text.as_bytes();
+    let mut depth = base;
+    let mut i = line.start;
+    while i < token_start && i < line.end {
+        let b = bytes[i];
+        if is_quote(b) {
+            if let Some(close) = quote_end_bounded(text, i, b, line.end) {
+                i = close + 1;
+                continue;
+            }
+            break;
+        }
+        if b == b'#' && (i == line.start || bytes[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        match b {
+            b'[' => depth += 1,
+            b']' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        i += 1;
+    }
+    depth
+}
+
+struct Token {
+    content_start: usize,
+    content_end: usize,
+    raw_start: usize,
+    raw_end: usize,
+}
+
+fn is_token_delimiter(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b',' | b'[' | b']' | b'{' | b'}' | b'(' | b')' | b':' | b';' | b'='
+        )
+}
+
+fn line_tokens(text: &str, line: FileLine) -> Vec<Token> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = line.start;
+    while i < line.end {
+        let b = bytes[i];
+        if is_token_delimiter(b) {
+            i += 1;
+            continue;
+        }
+        if is_quote(b) {
+            if let Some(close) = quote_end_bounded(text, i, b, line.end) {
+                tokens.push(Token {
+                    content_start: i + 1,
+                    content_end: close,
+                    raw_start: i,
+                    raw_end: close + 1,
+                });
+                i = close + 1;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < line.end {
+            let c = bytes[i];
+            if is_token_delimiter(c) || is_quote(c) {
+                break;
+            }
+            i += 1;
+        }
+        if i > start {
+            tokens.push(Token {
+                content_start: start,
+                content_end: i,
+                raw_start: start,
+                raw_end: i,
+            });
+        } else {
+            i += 1;
+        }
+    }
+    tokens
+}
+
+fn flags_gap_ok(text: &str, from: usize, to: usize) -> bool {
+    from <= to
+        && text
+            .as_bytes()
+            .get(from..to)
+            .is_some_and(|bytes| bytes.iter().all(|b| b.is_ascii_whitespace() || *b == b','))
+}
+
+fn is_yaml_list_str(s: &str) -> bool {
+    let t = s.trim_start();
+    t == "-" || t.starts_with("- ") || t.starts_with("-\t")
+}
+
+fn yaml_list_content(text: &str, line: FileLine) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let s = &text[line.start..line.end];
+    let indent = indent_of_str(s);
+    let marker = line.start + indent;
+    if bytes.get(marker) != Some(&b'-') {
+        return None;
+    }
+    let mut start = marker + 1;
+    while start < line.end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    if start >= line.end {
+        return None;
+    }
+    if is_quote(bytes[start]) {
+        let close = quote_end_bounded(text, start, bytes[start], line.end)?;
+        return Some((start + 1, close));
+    }
+    let mut end = line.end;
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    let mut k = start;
+    while k < end {
+        if bytes[k] == b'#' && (k == start || bytes[k - 1].is_ascii_whitespace()) {
+            end = k;
+            break;
+        }
+        k += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    (start < end).then_some((start, end))
+}
+
+fn scan_flags(text: &str, lines: &[FileLine], depths: &[i32], found: &mut Vec<(String, String)>) {
+    for (idx, line) in lines.iter().enumerate() {
+        let tokens = line_tokens(text, *line);
+        for (ti, tok) in tokens.iter().enumerate() {
+            let content = &text[tok.content_start..tok.content_end];
+            if !content.starts_with('-') || content.contains('=') || !is_sensitive_key(content) {
+                continue;
+            }
+            if let Some(next) = tokens.get(ti + 1) {
+                if flags_gap_ok(text, tok.raw_end, next.raw_start) {
+                    let val = &text[next.content_start..next.content_end];
+                    if !val.starts_with('-') {
+                        push_value(text, next.content_start, next.content_end, found);
+                    }
+                }
+                continue;
+            }
+            let remainder = &text[tok.raw_end..line.end];
+            if !remainder
+                .bytes()
+                .all(|b| b.is_ascii_whitespace() || b == b',')
+            {
+                continue;
+            }
+            let Some(ni) = next_nonblank_line(text, lines, idx + 1) else {
+                continue;
+            };
+            let next_line = lines[ni];
+            let next_str = &text[next_line.start..next_line.end];
+            let next_trim = next_str.trim();
+            let cur_str = &text[line.start..line.end];
+            if is_yaml_list_str(next_trim)
+                && is_yaml_list_str(cur_str)
+                && indent_of_str(cur_str) == indent_of_str(next_str)
+            {
+                if let Some((cs, ce)) = yaml_list_content(text, next_line) {
+                    let val = &text[cs..ce];
+                    if !val.starts_with('-') {
+                        push_value(text, cs, ce, found);
+                    }
+                }
+                continue;
+            }
+            let base = depths.get(idx).copied().unwrap_or(0);
+            let depth = bracket_depth_at(text, *line, tok.raw_start, base);
+            if depth <= 0 {
+                continue;
+            }
+            let nstart = next_line.start + (next_str.len() - next_str.trim_start().len());
+            if matches!(text.as_bytes().get(nstart), Some(b']' | b'}' | b'{' | b'[')) {
+                continue;
+            }
+            let ntokens = line_tokens(text, next_line);
+            if let Some(nt) = ntokens.first() {
+                let val = &text[nt.content_start..nt.content_end];
+                if !val.starts_with('-') {
+                    push_value(text, nt.content_start, nt.content_end, found);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct KeyOcc {
+    token_start: usize,
+    key_start: usize,
+    key_end: usize,
+    sep_end: usize,
+}
+
+fn colon_after(text: &str, from: usize, line_end: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    if i < line_end && bytes[i] == b'\\' && i + 1 < line_end && is_quote(bytes[i + 1]) {
+        i += 2;
+    }
+    while i < line_end && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i < line_end && bytes[i] == b':' {
+        let next = bytes.get(i + 1).copied();
+        if matches!(next, Some(b':' | b'=')) {
+            return None;
+        }
+        return Some(i + 1);
+    }
+    None
+}
+
+fn scan_line_keys(text: &str, line: FileLine) -> Vec<KeyOcc> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut pos = line.start;
+    while pos < line.end {
+        let b = bytes[pos];
+        if is_quote(b) {
+            let Some(close) = quote_end_bounded(text, pos, b, line.end) else {
+                break;
+            };
+            let token_end = close + 1;
+            if let Some(sep_end) = colon_after(text, token_end, line.end) {
+                out.push(KeyOcc {
+                    token_start: pos,
+                    key_start: pos + 1,
+                    key_end: close,
+                    sep_end,
+                });
+                pos = sep_end;
+            } else {
+                pos = token_end;
+            }
+            continue;
+        }
+        if is_key_byte(b) {
+            let start = pos;
+            let mut end = pos;
+            while end < line.end && is_key_byte(bytes[end]) {
+                end += 1;
+            }
+            if let Some(sep_end) = colon_after(text, end, line.end) {
+                out.push(KeyOcc {
+                    token_start: start,
+                    key_start: start,
+                    key_end: end,
+                    sep_end,
+                });
+                pos = sep_end;
+            } else {
+                pos = end;
+            }
+            continue;
+        }
+        let ch = text[pos..].chars().next().expect("char boundary");
+        pos += ch.len_utf8();
+    }
+    out
+}
+
+struct Scalar {
+    content_start: usize,
+    content_end: usize,
+    token_end: usize,
+}
+
+fn scalar_after(text: &str, from: usize, line_end: usize) -> Option<Scalar> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i < line_end && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= line_end {
+        return None;
+    }
+    if is_quote(bytes[i]) {
+        let close = quote_end_bounded(text, i, bytes[i], line_end)?;
+        return Some(Scalar {
+            content_start: i + 1,
+            content_end: close,
+            token_end: close + 1,
+        });
+    }
+    if matches!(bytes[i], b'{' | b'[') {
+        return None;
+    }
+    let start = i;
+    let mut brace = 0usize;
+    while i < line_end {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || matches!(b, b',' | b';' | b'#') {
+            break;
+        }
+        if b == b'{' {
+            brace += 1;
+        } else if b == b'}' {
+            if brace == 0 {
+                break;
+            }
+            brace -= 1;
+        } else if matches!(b, b']' | b')' | b':') && brace == 0 {
+            break;
+        }
+        i += 1;
+    }
+    (i > start).then_some(Scalar {
+        content_start: start,
+        content_end: i,
+        token_end: i,
+    })
+}
+
+fn quoted_scalar_at(text: &str, pos: usize, line_end: usize) -> Option<Scalar> {
+    let quote = *text.as_bytes().get(pos)?;
+    if !is_quote(quote) {
+        return None;
+    }
+    let close = quote_end_bounded(text, pos, quote, line_end)?;
+    Some(Scalar {
+        content_start: pos + 1,
+        content_end: close,
+        token_end: close + 1,
+    })
+}
+
+fn line_is_mapping_at(text: &str, start: usize, end: usize) -> bool {
+    let keys = scan_line_keys(text, FileLine { start, end });
+    keys.first().is_some_and(|k| k.token_start == start)
+}
+
+fn is_block_scalar_indicator(s: &str) -> bool {
+    let mut chars = s.chars();
+    if !matches!(chars.next(), Some('|' | '>')) {
+        return false;
+    }
+    let rest: String = chars
+        .take_while(|c| !c.is_whitespace() && *c != '#')
+        .collect();
+    rest.chars().all(|c| matches!(c, '-' | '+' | '0'..='9'))
+}
+
+fn mask_block_scalar(
+    text: &str,
+    lines: &[FileLine],
+    key_line: usize,
+    key_indent: usize,
+    found: &mut Vec<(String, String)>,
+) {
+    let mut j = key_line + 1;
+    while j < lines.len() {
+        let line = lines[j];
+        let s = &text[line.start..line.end];
+        if s.trim().is_empty() {
+            j += 1;
+            continue;
+        }
+        if indent_of_str(s) <= key_indent {
+            break;
+        }
+        let (ts, te) = trimmed_bounds(text, line.start, line.end);
+        push_value(text, ts, te, found);
+        j += 1;
+    }
+}
+
+fn skip_object(text: &str, open: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = open + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if is_quote(b) {
+            if let Some(close) = quote_end(text, i, b) {
+                i = close + 1;
+                continue;
+            }
+            return bytes.len();
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn mask_flow_array(text: &str, open: usize, found: &mut Vec<(String, String)>) {
+    let bytes = text.as_bytes();
+    let mut i = open + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b',' {
+            i += 1;
+            continue;
+        }
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b']' {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            i = skip_object(text, i);
+            continue;
+        }
+        if is_quote(b) {
+            let line_end = text[i..]
+                .find('\n')
+                .map_or(bytes.len(), |offset| i + offset);
+            if let Some(close) = quote_end_bounded(text, i, b, line_end) {
+                push_value(text, i + 1, close, found);
+                i = close + 1;
+            } else {
+                break;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c.is_ascii_whitespace()
+                || matches!(
+                    c,
+                    b',' | b']' | b'[' | b'{' | b'}' | b'#' | b'"' | b'\'' | b'`'
+                )
+            {
+                break;
+            }
+            i += 1;
+        }
+        if i > start {
+            push_value(text, start, i, found);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn mask_yaml_list(text: &str, lines: &[FileLine], first: usize, found: &mut Vec<(String, String)>) {
+    let bytes = text.as_bytes();
+    let first_line = lines[first];
+    let list_indent = indent_of_str(&text[first_line.start..first_line.end]);
+    let mut j = first;
+    while j < lines.len() {
+        let line = lines[j];
+        let s = &text[line.start..line.end];
+        if s.trim().is_empty() {
+            j += 1;
+            continue;
+        }
+        let ind = indent_of_str(s);
+        if ind < list_indent {
+            break;
+        }
+        let trimmed = s.trim_start();
+        if ind == list_indent || is_yaml_list_str(trimmed) {
+            if !is_yaml_list_str(trimmed) {
+                break;
+            }
+            let marker = line.start + ind;
+            let mut cs = marker + 1;
+            while cs < line.end && matches!(bytes[cs], b' ' | b'\t') {
+                cs += 1;
+            }
+            let mut ce = line.end;
+            while ce > cs && matches!(bytes[ce - 1], b' ' | b'\t') {
+                ce -= 1;
+            }
+            if cs >= ce {
+                j += 1;
+                continue;
+            }
+            if line_is_mapping_at(text, cs, ce) {
+                j += 1;
+                continue;
+            }
+            if is_block_scalar_indicator(&text[cs..ce]) {
+                let mut k = j + 1;
+                while k < lines.len() {
+                    let block_line = lines[k];
+                    let block_str = &text[block_line.start..block_line.end];
+                    if block_str.trim().is_empty() {
+                        k += 1;
+                        continue;
+                    }
+                    if indent_of_str(block_str) <= ind {
+                        break;
+                    }
+                    let (ts, te) = trimmed_bounds(text, block_line.start, block_line.end);
+                    push_value(text, ts, te, found);
+                    k += 1;
+                }
+                j += 1;
+                continue;
+            }
+            if bytes[cs] == b'[' {
+                mask_flow_array(text, cs, found);
+                j += 1;
+                continue;
+            }
+            if is_quote(bytes[cs]) {
+                if let Some(q) = quoted_scalar_at(text, cs, line.end) {
+                    push_value(text, q.content_start, q.content_end, found);
+                }
+            } else {
+                let mut e = ce;
+                let mut k = cs;
+                while k < e {
+                    if bytes[k] == b'#' && (k == cs || bytes[k - 1].is_ascii_whitespace()) {
+                        e = k;
+                        break;
+                    }
+                    k += 1;
+                }
+                while e > cs && matches!(bytes[e - 1], b' ' | b'\t') {
+                    e -= 1;
+                }
+                if e > cs && !text[cs..e].starts_with('-') {
+                    push_value(text, cs, e, found);
+                }
+            }
+        }
+        j += 1;
+    }
+}
+
+fn scan_keys(text: &str, lines: &[FileLine], found: &mut Vec<(String, String)>) {
+    for (idx, line) in lines.iter().enumerate() {
+        let keys = scan_line_keys(text, *line);
+        if keys.is_empty() {
+            continue;
+        }
+        for occ in &keys {
+            let key = &text[occ.key_start..occ.key_end];
+            if !(key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("key")) {
+                continue;
+            }
+            let Some(val) = scalar_after(text, occ.sep_end, line.end) else {
+                continue;
+            };
+            let name_val = &text[val.content_start..val.content_end];
+            if !is_sensitive_key(name_val) {
+                continue;
+            }
+            let target = keys
+                .iter()
+                .filter(|o| o.token_start >= val.token_end)
+                .min_by_key(|o| o.token_start)
+                .filter(|o| text[o.key_start..o.key_end].eq_ignore_ascii_case("value"))
+                .map(|o| (*o, *line));
+            let target = match target {
+                Some(target) => Some(target),
+                None => next_nonblank_line(text, lines, idx + 1).and_then(|ni| {
+                    let next_line = lines[ni];
+                    let next_keys = scan_line_keys(text, next_line);
+                    next_keys
+                        .first()
+                        .copied()
+                        .filter(|o| text[o.key_start..o.key_end].eq_ignore_ascii_case("value"))
+                        .map(|o| (o, next_line))
+                }),
+            };
+            if let Some((value_occ, value_line)) = target
+                && let Some(value) = scalar_after(text, value_occ.sep_end, value_line.end)
+            {
+                push_value(text, value.content_start, value.content_end, found);
+            }
+        }
+        for occ in &keys {
+            let key = &text[occ.key_start..occ.key_end];
+            if !is_sensitive_key(key) {
+                continue;
+            }
+            let rest = &text[occ.sep_end..line.end];
+            let rest_trim = rest.trim();
+            if is_block_scalar_indicator(rest_trim) {
+                mask_block_scalar(
+                    text,
+                    lines,
+                    idx,
+                    indent_of_str(&text[line.start..line.end]),
+                    found,
+                );
+                continue;
+            }
+            if rest_trim.starts_with('[')
+                && let Some(rel) = rest.find('[')
+            {
+                mask_flow_array(text, occ.sep_end + rel, found);
+                continue;
+            }
+            let rest_blank = rest.bytes().all(|b| b.is_ascii_whitespace());
+            let yaml_empty = rest_trim.is_empty() || rest_trim.starts_with('#');
+            if !rest_blank && !yaml_empty {
+                continue;
+            }
+            let Some(ni) = next_nonblank_line(text, lines, idx + 1) else {
+                continue;
+            };
+            let next_line = lines[ni];
+            let next_str = &text[next_line.start..next_line.end];
+            let next_trim = next_str.trim();
+            let next_indent = indent_of_str(next_str);
+            let key_indent = indent_of_str(&text[line.start..line.end]);
+            if rest_blank && next_trim.starts_with(['"', '\'', '`']) {
+                let nstart = next_line.start + (next_str.len() - next_str.trim_start().len());
+                if let Some(q) = quoted_scalar_at(text, nstart, next_line.end) {
+                    let after = q.token_end;
+                    let mut after_skip = after;
+                    while after_skip < next_line.end
+                        && matches!(text.as_bytes()[after_skip], b' ' | b'\t')
+                    {
+                        after_skip += 1;
+                    }
+                    let is_key = after_skip < next_line.end
+                        && matches!(text.as_bytes()[after_skip], b':' | b'=');
+                    if !is_key {
+                        push_value(text, q.content_start, q.content_end, found);
+                    }
+                }
+            }
+            if next_trim.starts_with('[')
+                && next_indent >= key_indent
+                && let Some(rel) = next_str.find('[')
+            {
+                mask_flow_array(text, next_line.start + rel, found);
+                continue;
+            }
+            if is_yaml_list_str(next_trim) && next_indent >= key_indent {
+                mask_yaml_list(text, lines, ni, found);
+                continue;
+            }
+            if next_indent > key_indent {
+                let nstart = next_line.start + (next_str.len() - next_str.trim_start().len());
+                let nend = next_line.end - (next_str.len() - next_str.trim_end().len());
+                if nstart >= nend {
+                    continue;
+                }
+                if text.as_bytes()[nstart] == b'{' || line_is_mapping_at(text, nstart, nend) {
+                    continue;
+                }
+                if is_quote(text.as_bytes()[nstart]) {
+                    if let Some(q) = quoted_scalar_at(text, nstart, next_line.end) {
+                        push_value(text, q.content_start, q.content_end, found);
+                    }
+                } else {
+                    push_value(text, nstart, nend, found);
+                }
+            }
+        }
+    }
+}
