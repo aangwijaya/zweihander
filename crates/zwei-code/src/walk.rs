@@ -2,11 +2,12 @@
 //!
 //! Implements the "Walk filesystem" and "Batasi sumber daya" security
 //! principles from `docs/SPEC.md`: symlinks are never followed, the walk stays
-//! on the root device, files are deduplicated by `(dev, ino)`, and the number
-//! of entries and the depth are bounded. The walk is read-only; nothing in the
-//! scanned repo is executed.
+//! on the root device, every hard-link name of a file is checked as its own
+//! file (up to 100 names per `(dev, ino)`), and the number of entries and the
+//! depth are bounded. The walk is read-only; nothing in the scanned repo is
+//! executed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -21,6 +22,14 @@ pub use crate::select::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES, Skipped, WalkOpts,
 };
 use crate::select::{is_binary, is_minified, is_pruned_dir};
+
+/// Maximum number of names listed for one file (`(dev, ino)`): 100.
+///
+/// Every hard-link name is checked as its own file, but without this limit a
+/// small folder with 300,000 hard links to one 1 MiB file would need 300 GB of
+/// memory. Names beyond the limit are left out in walk order (sorted by file
+/// name) and counted in [`Skipped::duplicate`].
+const MAX_NAMES_PER_FILE: usize = 100;
 
 /// Result of [`walk`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +76,11 @@ impl std::error::Error for WalkError {}
 /// directory below the root that contains a `.git` entry is a nested git
 /// repository: it is not descended and its relative path is listed in
 /// [`Walked::nested_repos`] (the root's own `.git` is handled as before).
-/// Symlinks are never followed, hard links are listed once, and the walk stops
-/// descending below [`WalkOpts::max_depth`]. Binary, oversized, minified,
-/// duplicate, and unreadable files are skipped and counted in [`Skipped`].
-/// Everything is read-only.
+/// Symlinks are never followed and every hard-link name is listed, up to
+/// `MAX_NAMES_PER_FILE` names per `(dev, ino)`; further names are skipped as
+/// duplicates. The walk stops descending below [`WalkOpts::max_depth`]. Binary,
+/// oversized, minified, duplicate, and unreadable files are skipped and
+/// counted in [`Skipped`]. Everything is read-only.
 pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
     walk_with_tracked(root, opts, &[])
 }
@@ -113,7 +123,7 @@ pub(crate) fn walk_with_tracked(
         .require_git(false) // `.gitignore` applies even without `.git`
         .follow_links(false) // never follow symlinks
         .same_file_system(true) // stay on the root device
-        .sort_by_file_name(|a, b| a.cmp(b)) // deterministic: dedup keeps the first path by name
+        .sort_by_file_name(|a, b| a.cmp(b)) // deterministic: name limit applies in sorted order
         .filter_entry(move |entry| {
             // Entries below the depth limit are neither listed nor descended.
             if entry.depth() > max_depth {
@@ -161,7 +171,7 @@ pub(crate) fn walk_with_tracked(
         depth_limit_reached: false,
     };
 
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    let mut names_seen: HashMap<(u64, u64), usize> = HashMap::new();
     let mut entries: u64 = 0;
     for result in builder.build() {
         let entry = match result {
@@ -206,10 +216,12 @@ pub(crate) fn walk_with_tracked(
             walked.skipped.unreadable += 1;
             continue;
         };
-        if !seen.insert(file_id(&meta)) {
+        let count = names_seen.entry(file_id(&meta)).or_insert(0);
+        if *count >= MAX_NAMES_PER_FILE {
             walked.skipped.duplicate += 1;
             continue;
         }
+        *count += 1;
         if meta.len() > opts.max_file_bytes {
             walked.skipped.too_large += 1;
             continue;
@@ -301,7 +313,7 @@ pub(crate) fn read_capped(
     Ok(Some(content))
 }
 
-/// Identity of a file for dedup: `(dev, ino)` on Unix.
+/// Identity of a file for name counting and swap checks: `(dev, ino)` on Unix.
 #[cfg(unix)]
 fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;

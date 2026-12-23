@@ -58,6 +58,16 @@ impl Drop for Tmp {
     }
 }
 
+fn hard_link(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::hard_link(from, to).unwrap_or_else(|e| {
+        panic!(
+            "cannot create hard link {} -> {}: {e}",
+            from.display(),
+            to.display()
+        )
+    });
+}
+
 fn names(walked: &Walked) -> Vec<String> {
     walked
         .files
@@ -231,22 +241,71 @@ fn paths_are_relative_to_root_and_sorted() {
 }
 
 #[test]
-fn hard_links_are_walked_once() {
-    // SPEC, Prinsip keamanan nomor 6: dedup by (dev, ino).
+fn both_names_of_a_hard_link_are_listed() {
+    // SPEC, Prinsip keamanan nomor 6: every hard link name is checked as its
+    // own file.
     let tmp = Tmp::new();
     tmp.write_str("a.txt", "same file\n");
-    std::fs::hard_link(tmp.path("a.txt"), tmp.path("b.txt")).expect("hard link");
+    hard_link(&tmp.path("a.txt"), &tmp.path("b.txt"));
     tmp.write_str("c.txt", "other file\n");
 
     let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
 
-    let names = names(&walked);
     assert_eq!(
-        names,
-        vec!["a.txt".to_string(), "c.txt".to_string()],
-        "{names:#?}"
+        names(&walked),
+        vec![
+            "a.txt".to_string(),
+            "b.txt".to_string(),
+            "c.txt".to_string()
+        ],
+        "{walked:#?}"
     );
-    assert_eq!(walked.skipped.duplicate, 1);
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
+}
+
+#[test]
+fn a_file_lists_at_most_hundred_names_in_sorted_order() {
+    let tmp = Tmp::new();
+    tmp.write_str("link-000.txt", "same file\n");
+    for i in 1..103 {
+        let name = format!("link-{i:03}.txt");
+        hard_link(&tmp.path("link-000.txt"), &tmp.path(&name));
+    }
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let want: Vec<String> = (0..100).map(|i| format!("link-{i:03}.txt")).collect();
+    assert_eq!(names(&walked), want, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 3, "{walked:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_a_listed_file_is_skipped_as_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Tmp::new();
+    tmp.write_str("real.txt", "same file\n");
+    symlink("real.txt", tmp.path("a-link.txt")).expect("symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["real.txt".to_string()], "{walked:#?}");
+    assert_eq!(walked.skipped.symlink, 1, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
+}
+
+#[test]
+fn different_files_with_the_same_content_do_not_count_towards_the_limit() {
+    let tmp = Tmp::new();
+    for i in 0..101 {
+        tmp.write_str(&format!("f{i:03}.txt"), "same content\n");
+    }
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(walked.files.len(), 101, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
 }
 
 #[test]

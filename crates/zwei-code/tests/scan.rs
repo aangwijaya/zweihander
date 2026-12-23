@@ -13,11 +13,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zwei_code::rules::load_rules;
+use zwei_code::rules::{Lang, load_rules};
 use zwei_code::{
     ScanError, ScanOpts, check_root, euid_from_status, git_commit, scan_codebase, scan_files,
 };
-use zwei_core::{REPORT_VERSION, Report, ScanEvent, Severity, Target};
+use zwei_core::{Finding, REPORT_VERSION, Report, ScanEvent, Severity, Target};
 
 const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
 const SHA1_PACKED: &str = "fedcba9876543210fedcba9876543210fedcba98";
@@ -574,6 +574,205 @@ fn scan_files_with_never_repeats_a_selected_and_left_out_open_command() {
         .filter(|f| f.rule_id == "ai_leak.repo_open_command")
         .collect();
     assert_eq!(found.len(), 1, "{:#?}", report.findings);
+}
+
+fn hard_link(from: &Path, to: &Path) {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).expect("create parent for hard link");
+    }
+    std::fs::hard_link(from, to).unwrap_or_else(|e| {
+        panic!(
+            "cannot create hard link {} -> {}: {e}",
+            from.display(),
+            to.display()
+        )
+    });
+}
+
+fn safe_gitignore(dir: &Path) {
+    write(
+        &dir.join(".gitignore"),
+        ".env*\n!.env.example\n.aider*\n.specstory/\n",
+    );
+}
+
+fn fake_github_token() -> String {
+    let mut body = String::from("FAKE");
+    while body.len() < 36 {
+        body.push_str("aB3dE5fG7hI9jK1mN2pQ4rS6tU8vW0xY2zA");
+    }
+    body.truncate(36);
+    format!("ghp_{body}")
+}
+
+fn finding_key(f: &Finding) -> (String, Severity, String, u32, String) {
+    let loc = f.location.as_ref().expect("location");
+    (
+        f.rule_id.clone(),
+        f.severity,
+        loc.file.clone(),
+        loc.line,
+        f.fingerprint.clone(),
+    )
+}
+
+#[test]
+fn adding_a_hard_link_name_preserves_every_finding() {
+    let mcp_token = ["FAKE", "value", "abcdef1"].join("_");
+    let mcp = format!("{{\"env\":{{\"API_TOKEN\":\"{mcp_token}\"}}}}\n");
+    let github = format!("{}\n", fake_github_token());
+    let rows = vec![
+        (
+            "mcp",
+            "public/.mcp.json",
+            mcp,
+            "",
+            "a.txt",
+            "z.txt",
+            vec![
+                ("ai_leak.agent_token_in_web_root", Severity::Critical),
+                ("ai_leak.agent_config_in_web_root", Severity::High),
+                ("ai_leak.mcp_plaintext_token", Severity::High),
+            ],
+        ),
+        (
+            "rls",
+            "supabase/migrations/1_a.sql",
+            "create table public.t (id int);\n".to_string(),
+            "",
+            "a.sql",
+            "z.sql",
+            vec![("client_exposure.supabase_table_without_rls", Severity::High)],
+        ),
+        (
+            "dockerfile",
+            "Dockerfile",
+            "FROM alpine:3.20\n".to_string(),
+            "",
+            "A.txt",
+            "z.txt",
+            vec![("config.dockerfile_no_user", Severity::Medium)],
+        ),
+        (
+            "github",
+            "src/k.js",
+            github,
+            "a/\n",
+            "a/k.js",
+            "z/k.js",
+            vec![("secrets.github_pat", Severity::Critical)],
+        ),
+    ];
+
+    for (name, file, content, zweiignore, before_name, after_name, expected) in rows {
+        for (order, extra) in [("before", before_name), ("after", after_name)] {
+            let dir = temp_dir(&format!("hardlink-{name}-{order}"));
+            safe_gitignore(&dir);
+            write(&dir.join(file), &content);
+            if !zweiignore.is_empty() {
+                write(&dir.join(".zweiignore"), zweiignore);
+            }
+            let opts = ScanOpts {
+                lang: Lang::En,
+                ..ScanOpts::default()
+            };
+            let before = scan_codebase(&dir, &opts, &mut |_| {}).expect("scan before link");
+            assert_eq!(
+                before.findings.len(),
+                expected.len(),
+                "row {name} ({order}) before link: {:#?}",
+                before.findings
+            );
+            let mut expected_left = expected.clone();
+            for f in &before.findings {
+                let loc = f.location.as_ref().expect("location");
+                assert_eq!(loc.file, file, "row {name} ({order}): {f:#?}");
+                let pos = expected_left
+                    .iter()
+                    .position(|&(rule, severity)| rule == f.rule_id && severity == f.severity)
+                    .unwrap_or_else(|| panic!("row {name} ({order}): unexpected Finding {f:#?}"));
+                expected_left.swap_remove(pos);
+            }
+            assert!(
+                expected_left.is_empty(),
+                "row {name} ({order}): missing {expected_left:#?}: before={:#?}",
+                before.findings
+            );
+            let before_keys: Vec<_> = before.findings.iter().map(finding_key).collect();
+
+            hard_link(&dir.join(file), &dir.join(extra));
+
+            let after = scan_codebase(&dir, &opts, &mut |_| {}).expect("scan after link");
+            let after_keys: Vec<_> = after.findings.iter().map(finding_key).collect();
+            for key in &before_keys {
+                assert!(
+                    after_keys.contains(key),
+                    "row {name} ({order}): after linking `{extra}`, Finding {key:?} is missing: {:#?}",
+                    after.findings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_neutral_hard_link_names_each_get_their_own_finding() {
+    let dir = temp_dir("hardlink-neutral");
+    safe_gitignore(&dir);
+    let content = format!("{}\n", fake_github_token());
+    write(&dir.join("a.js"), &content);
+    hard_link(&dir.join("a.js"), &dir.join("b.js"));
+    let opts = ScanOpts {
+        lang: Lang::En,
+        ..ScanOpts::default()
+    };
+    let report = scan_codebase(&dir, &opts, &mut |_| {}).expect("scan_codebase");
+
+    assert_eq!(report.findings.len(), 2, "{:#?}", report.findings);
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "secrets.github_pat")
+        .collect();
+    assert_eq!(found.len(), 2, "{:#?}", report.findings);
+    let mut files: Vec<&str> = found
+        .iter()
+        .map(|f| f.location.as_ref().expect("location").file.as_str())
+        .collect();
+    files.sort();
+    assert_eq!(files, vec!["a.js", "b.js"]);
+    assert_ne!(found[0].fingerprint, found[1].fingerprint);
+}
+
+#[test]
+fn zweiignore_for_one_hard_link_name_suppresses_only_that_name() {
+    let dir = temp_dir("hardlink-zweiignore");
+    safe_gitignore(&dir);
+    let content = format!("{}\n", fake_github_token());
+    write(&dir.join("a.js"), &content);
+    hard_link(&dir.join("a.js"), &dir.join("b.js"));
+    write(&dir.join(".zweiignore"), "a.js\n");
+    let opts = ScanOpts {
+        lang: Lang::En,
+        ..ScanOpts::default()
+    };
+    let report = scan_codebase(&dir, &opts, &mut |_| {}).expect("scan_codebase");
+
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "secrets.github_pat")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert_eq!(found[0].location.as_ref().expect("location").file, "b.js");
+    let suppressed: Vec<_> = report
+        .suppressed
+        .iter()
+        .filter(|s| s.rule_id == "secrets.github_pat")
+        .collect();
+    assert_eq!(suppressed.len(), 1, "{:#?}", report.suppressed);
+    assert_eq!(suppressed[0].source, ".zweiignore: a.js");
+    assert_ne!(suppressed[0].fingerprint, found[0].fingerprint);
 }
 
 #[test]
