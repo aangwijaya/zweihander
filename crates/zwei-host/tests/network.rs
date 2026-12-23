@@ -1267,3 +1267,18 @@ fn app_root_skips_next_to_a_redis_fail_on_a_damaged_table() {
     assert!(app.iter().all(|f| f.status != Status::Pass), "{app:#?}");
     assert!(has_skip_naming(&app, "/proc/net/tcp"), "{app:#?}");
 }
+
+/// A table with no broken row has to say what is wrong with it.
+#[test]
+fn skipped_text_tells_a_missing_table_from_an_empty_one() {
+    let root = temp_dir("network-skip-text");
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(root.join("proc/net/udp"), "").unwrap();
+    let found = evidence(&run("network.exposed_services", &root, nonroot_uid()));
+    assert!(found.contains("/proc/net/tcp: table not found"), "{found}");
+    assert!(
+        found.contains("/proc/net/udp: table is empty, without a header"),
+        "{found}"
+    );
+    assert!(!found.contains("0 row(s)"), "{found}");
+}

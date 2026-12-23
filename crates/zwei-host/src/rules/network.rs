@@ -269,10 +269,9 @@ fn skipped_for_sources(def: &RuleDef, ctx: &Ctx<'_>, scan: &NetScan) -> Vec<Find
         .collect();
     for problem in &scan.table_problems {
         let text = if problem.missing {
-            format!(
-                "{}: table not available (0 row(s) could not be read)",
-                problem.path
-            )
+            format!("{}: table not found", problem.path)
+        } else if problem.broken_rows == 0 {
+            format!("{}: table is empty, without a header", problem.path)
         } else {
             format!(
                 "{}: {} row(s) could not be read",
