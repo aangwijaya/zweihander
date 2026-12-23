@@ -322,12 +322,20 @@ impl Scanner {
                 Err(zip::ExtractError::TooLarge) => {
                     self.context = Some(Err(ContextError::TooLarge));
                 }
-                Err(_) => {
+                Err(zip::ExtractError::Bomb) => {
                     self.context = Some(Err(ContextError::Read(
-                        std::io::ErrorKind::InvalidData.to_string(),
+                        "compression ratio over 100:1".to_string(),
                     )));
                 }
+                Err(zip::ExtractError::Crc) => {
+                    self.context = Some(Err(ContextError::Read("CRC mismatch".to_string())));
+                }
+                Err(zip::ExtractError::Corrupt) => {
+                    self.context = Some(Err(ContextError::Read("corrupt entry".to_string())));
+                }
             }
+        } else if let Some(skip) = archive.context_skipped {
+            self.context = Some(Err(ContextError::Read(skip.reason().to_string())));
         }
 
         let opts = WalkOpts::default();

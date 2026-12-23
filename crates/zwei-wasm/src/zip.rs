@@ -205,6 +205,40 @@ pub struct Archive {
     pub entries: Vec<Entry>,
     /// Entries left out while reading the central directory.
     pub skipped: Skipped,
+    /// Why a root `zwei.toml` entry was left out by [`read`]. A context file
+    /// the reader dropped is refused, not treated as absent.
+    pub context_skipped: Option<ContextSkip>,
+}
+
+/// Why [`read`] left out a root `zwei.toml` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextSkip {
+    /// General-purpose bit 0 was set.
+    Encrypted,
+    /// A zip64 sentinel or extra field was present.
+    Zip64,
+    /// A compression method other than stored or deflate.
+    Unsupported,
+    /// A deflate entry with a ratio over [`MAX_RATIO`] to 1.
+    Bomb,
+    /// A Unix symlink entry; the CLI refuses a symlinked `zwei.toml`.
+    Symlink,
+    /// A malformed local header, stored size mismatch, overlap, or I/O error.
+    Corrupt,
+}
+
+impl ContextSkip {
+    /// The refusal reason, as shown to the user.
+    pub fn reason(self) -> &'static str {
+        match self {
+            ContextSkip::Encrypted => "entry is encrypted",
+            ContextSkip::Zip64 => "zip64 entry",
+            ContextSkip::Unsupported => "unsupported compression method",
+            ContextSkip::Bomb => "compression ratio over 100:1",
+            ContextSkip::Symlink => "path is a symlink",
+            ContextSkip::Corrupt => "corrupt entry",
+        }
+    }
 }
 
 /// Reads the central directory of a zip archive.
@@ -235,6 +269,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         return Ok(Archive {
             entries: Vec::new(),
             skipped,
+            context_skipped: None,
         });
     }
     if disk != 0 || cd_disk != 0 || entries_disk != total {
@@ -242,6 +277,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         return Ok(Archive {
             entries: Vec::new(),
             skipped,
+            context_skipped: None,
         });
     }
 
@@ -257,6 +293,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
     }
 
     let mut entries = Vec::new();
+    let mut dropped_context: Vec<(String, ContextSkip)> = Vec::new();
     let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pos = cd_start;
     for _ in 0..total {
@@ -296,6 +333,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 
         if flags & 1 != 0 {
             skipped.encrypted += 1;
+            note_dropped_name(&mut dropped_context, name, ContextSkip::Encrypted);
             continue;
         }
         if comp_size == u32::MAX as u64
@@ -305,6 +343,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             || has_zip64_extra(extra)
         {
             skipped.zip64 += 1;
+            note_dropped_name(&mut dropped_context, name, ContextSkip::Zip64);
             continue;
         }
         let method = match method {
@@ -312,6 +351,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             8 => Method::Deflate,
             _ => {
                 skipped.unsupported += 1;
+                note_dropped_name(&mut dropped_context, name, ContextSkip::Unsupported);
                 continue;
             }
         };
@@ -325,6 +365,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         }
         if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
             skipped.symlink += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Symlink);
             continue;
         }
         if method == Method::Deflate {
@@ -335,6 +376,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             };
             if over_ratio {
                 skipped.bomb += 1;
+                note_dropped_context(&mut dropped_context, &path, ContextSkip::Bomb);
                 continue;
             }
         }
@@ -342,6 +384,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             Ok(offset) => offset,
             Err(_) => {
                 skipped.corrupt += 1;
+                note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
                 continue;
             }
         };
@@ -350,10 +393,12 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             .and_then(|end| bytes.get(offset..end))
         else {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         };
         if u32::from_le_bytes([local[0], local[1], local[2], local[3]]) != LOCAL_SIG {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         }
         let local_name_len = u16::from_le_bytes([local[26], local[27]]) as usize;
@@ -365,6 +410,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let compressed = usize::try_from(comp_size).ok();
         let (Some(data_start), Some(compressed)) = (data_start, compressed) else {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         };
         let Some(end) = data_start
@@ -372,14 +418,17 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             .filter(|&end| end <= bytes.len())
         else {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         };
         if method == Method::Stored && comp_size != uncomp_size {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         }
         if overlaps(&ranges, offset, end) {
             skipped.corrupt += 1;
+            note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             continue;
         }
         ranges.insert(offset, end);
@@ -392,8 +441,42 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             crc,
         });
     }
-    strip_common_top_directory(&mut entries);
-    Ok(Archive { entries, skipped })
+    let stripped_top = strip_common_top_directory(&mut entries);
+    let context_skipped = dropped_context.into_iter().find_map(|(path, reason)| {
+        let is_root = match &stripped_top {
+            Some(top) => path == "zwei.toml" || path == format!("{top}/zwei.toml"),
+            None => path == "zwei.toml",
+        };
+        is_root.then_some(reason)
+    });
+    Ok(Archive {
+        entries,
+        skipped,
+        context_skipped,
+    })
+}
+
+/// Records a skipped entry only when its path could be the root `zwei.toml`
+/// or `<top>/zwei.toml` for the common top folder.
+fn note_dropped_context(dropped: &mut Vec<(String, ContextSkip)>, path: &str, reason: ContextSkip) {
+    let contextual = path == "zwei.toml"
+        || path
+            .strip_suffix("/zwei.toml")
+            .is_some_and(|top| !top.is_empty() && !top.contains('/'));
+    if contextual {
+        dropped.push((path.to_string(), reason));
+    }
+}
+
+/// Like [`note_dropped_context`] for an entry whose path was not normalised
+/// yet; directory names never count as the context file.
+fn note_dropped_name(dropped: &mut Vec<(String, ContextSkip)>, name: &[u8], reason: ContextSkip) {
+    if matches!(name.last(), Some(b'/') | Some(b'\\')) {
+        return;
+    }
+    if let Some(path) = normalize_path(name) {
+        note_dropped_context(dropped, &path, reason);
+    }
 }
 
 fn find_eocd(bytes: &[u8]) -> Option<usize> {
@@ -475,26 +558,25 @@ fn normalize_path(name: &[u8]) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn strip_common_top_directory(entries: &mut [Entry]) {
-    let Some(first) = entries.first() else {
-        return;
-    };
-    let Some((top, _)) = first.path.split_once('/') else {
-        return;
-    };
+/// Strips one common top-level directory and returns its name.
+fn strip_common_top_directory(entries: &mut [Entry]) -> Option<String> {
+    let first = entries.first()?;
+    let (top, _) = first.path.split_once('/')?;
     if top.is_empty() || is_pruned_dir(OsStr::new(top)) {
-        return;
+        return None;
     }
+    let top = top.to_string();
     let common = entries.iter().all(|entry| {
-        matches!(entry.path.split_once('/'), Some((dir, rest)) if dir == top && !rest.is_empty())
+        matches!(entry.path.split_once('/'), Some((dir, rest)) if dir == top.as_str() && !rest.is_empty())
     });
     if !common {
-        return;
+        return None;
     }
     let prefix = top.len() + 1;
     for entry in entries.iter_mut() {
         entry.path = entry.path[prefix..].to_string();
     }
+    Some(top)
 }
 
 fn u16le(bytes: &[u8], offset: usize) -> u16 {

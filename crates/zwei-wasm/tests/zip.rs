@@ -508,6 +508,97 @@ fn build_zip(entries: &[(String, String)]) -> Vec<u8> {
     out
 }
 
+#[derive(Clone)]
+struct ZipEntrySpec {
+    name: String,
+    data: Vec<u8>,
+    raw: Vec<u8>,
+    method: u16,
+    crc: u32,
+    flags: u16,
+    made_by: u16,
+    external: u32,
+    comp_size: Option<u32>,
+    uncomp_size: Option<u32>,
+    local_sig: u32,
+}
+
+impl ZipEntrySpec {
+    fn stored(name: &str, data: impl AsRef<[u8]>) -> ZipEntrySpec {
+        let data = data.as_ref().to_vec();
+        let crc = zip::crc32(&data);
+        ZipEntrySpec {
+            name: name.to_string(),
+            raw: data.clone(),
+            data,
+            method: 0,
+            crc,
+            flags: 0x0800,
+            made_by: 20,
+            external: 0,
+            comp_size: None,
+            uncomp_size: None,
+            local_sig: 0x0403_4b50,
+        }
+    }
+}
+
+fn build_zip_specs(entries: &[ZipEntrySpec]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for entry in entries {
+        let name = entry.name.as_bytes();
+        let comp_size = entry.comp_size.unwrap_or(entry.raw.len() as u32);
+        let uncomp_size = entry.uncomp_size.unwrap_or(entry.data.len() as u32);
+        let offset = out.len() as u32;
+
+        out.extend_from_slice(&entry.local_sig.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&entry.flags.to_le_bytes());
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&entry.crc.to_le_bytes());
+        out.extend_from_slice(&comp_size.to_le_bytes());
+        out.extend_from_slice(&uncomp_size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(&entry.raw);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&entry.made_by.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&entry.flags.to_le_bytes());
+        central.extend_from_slice(&entry.method.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&entry.crc.to_le_bytes());
+        central.extend_from_slice(&comp_size.to_le_bytes());
+        central.extend_from_slice(&uncomp_size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&entry.external.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
 type SeenFinding = (String, Severity, Confidence, Exposure, Vec<String>);
 type Seen = (Vec<SeenFinding>, Vec<String>);
 
@@ -675,4 +766,136 @@ fn sub_zwei_toml_in_zip_is_not_context() {
             .any(|a| a == REPO_IS_PUBLIC)
     );
     assert!(report.applied_context.is_empty());
+}
+
+#[test]
+fn root_zwei_toml_dropped_by_read_is_refused() {
+    let token = fake_token();
+    let token_file = format!("const token = \"{token}\";\n");
+    let symlink = || ZipEntrySpec {
+        made_by: (3 << 8) | 30,
+        external: (0o120777u32 << 16),
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    let cases: Vec<(&str, Vec<ZipEntrySpec>)> = vec![
+        (
+            "symlink",
+            vec![
+                symlink(),
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "symlink under top folder",
+            vec![
+                ZipEntrySpec {
+                    name: "demo-main/zwei.toml".to_string(),
+                    ..symlink()
+                },
+                ZipEntrySpec::stored("demo-main/src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "encrypted",
+            vec![
+                ZipEntrySpec {
+                    flags: 0x0801,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "unsupported method",
+            vec![
+                ZipEntrySpec {
+                    method: 12,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "over 100:1 ratio",
+            vec![
+                ZipEntrySpec {
+                    method: 8,
+                    raw: vec![0; 8],
+                    comp_size: Some(8),
+                    uncomp_size: Some(801),
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "corrupt local header",
+            vec![
+                ZipEntrySpec {
+                    local_sig: 0,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+    ];
+    for (name, entries) in cases {
+        let bytes = build_zip_specs(&entries);
+        let archive = zip::read(&bytes).expect("read zip");
+        assert!(
+            archive.context_skipped.is_some(),
+            "{name}: dropped root zwei.toml must be recorded"
+        );
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{name}: {err:?}");
+        assert_eq!(err.code(), "bad_input", "{name}");
+        assert!(
+            err.to_string().contains("zwei.toml"),
+            "{name}: {err} does not name zwei.toml"
+        );
+        if name == "symlink" {
+            assert!(
+                err.to_string().contains("path is a symlink"),
+                "{name}: {err} does not carry the CLI message"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_zwei_toml_extraction_errors_refuse_the_context() {
+    let bad_crc = ZipEntrySpec {
+        crc: zip::crc32(CONTEXT_PRIVATE.as_bytes()) ^ 0xffff_ffff,
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    let corrupt_deflate = ZipEntrySpec {
+        method: 8,
+        raw: vec![0xff; 8],
+        comp_size: Some(8),
+        uncomp_size: Some(32),
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    for (name, entry) in [("bad crc", bad_crc), ("corrupt deflate", corrupt_deflate)] {
+        let bytes = build_zip_specs(&[entry, ZipEntrySpec::stored("src.ts", b"const x = 1;\n")]);
+        let archive = zip::read(&bytes).expect("read zip");
+        assert_eq!(archive.context_skipped, None, "{name}");
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|entry| entry.path == "zwei.toml"),
+            "{name}: entry must be listed before extraction"
+        );
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{name}: {err:?}");
+        assert_eq!(err.code(), "bad_input", "{name}");
+        assert!(
+            err.to_string().contains("zwei.toml"),
+            "{name}: {err} does not name zwei.toml"
+        );
+    }
 }

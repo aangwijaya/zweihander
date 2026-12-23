@@ -2255,6 +2255,14 @@ fn page_sends_the_context_file_and_shows_applied_context_and_suppressed() {
         "main.ts must check whether select left out zwei.toml"
     );
     assert!(
+        main.contains("picked.find((item) => item.path === \"zwei.toml\")"),
+        "main.ts must look up the root zwei.toml in the picked folder"
+    );
+    assert!(
+        !main.contains("\"sub/zwei.toml\""),
+        "main.ts must not take sub/zwei.toml as the context file"
+    );
+    assert!(
         main.contains("type: \"scan-context\""),
         "main.ts must send the context file to the worker"
     );
