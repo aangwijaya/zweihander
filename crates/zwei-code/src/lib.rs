@@ -322,9 +322,14 @@ fn scan_files_with(
 
     let rls_found = rls::check_rls(&files, opts.lang);
     if !rls_found.is_empty() {
+        let inline_texts: std::collections::HashMap<&str, &str> = files
+            .iter()
+            .filter(|(_, text)| text.contains("zwei-ignore:"))
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
         let (kept, dropped) = suppress::apply(
             rls_found,
-            |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+            |p: &str| inline_texts.get(p).map(|text| (*text).to_owned()),
             zweiignore,
         );
         for finding in &kept {

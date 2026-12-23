@@ -1,30 +1,32 @@
 //! Acceptance tests for #186: Supabase RLS is judged per table, by final
 //! state and by migration order, through the public scan API.
 
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use zwei_code::rls::{RLS_ENABLED_LATER_ID, TABLE_WITHOUT_RLS_ID, check_rls};
+use zwei_code::rls::{RLS_ENABLED_LATER_ID, TABLE_WITHOUT_RLS_ID};
 use zwei_code::{ScanOpts, scan_files};
-use zwei_core::{
-    Category, Confidence, Exposure, Finding, Lang, Report, ScanEvent, Severity, Target,
-};
+use zwei_core::{Category, Confidence, Exposure, Finding, Report, ScanEvent, Severity, Target};
 
 const WITHOUT: &str = TABLE_WITHOUT_RLS_ID;
 const LATER: &str = RLS_ENABLED_LATER_ID;
+
+fn target() -> Target {
+    Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    }
+}
 
 fn scan_files_with(
     files: &[(&str, &str)],
     zweiignore: Option<&str>,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Report {
-    let target = Target::Codebase {
-        path: ".".into(),
-        git_commit: None,
-        files_scanned: 0,
-    };
     scan_files(
         files.iter().map(|(p, t)| (p.to_string(), t.to_string())),
-        target,
+        target(),
         zweiignore,
         &ScanOpts::default(),
         emit,
@@ -442,6 +444,107 @@ fn high_cases_judge_each_table_and_its_final_state() {
         1,
         "public.t",
     );
+
+    // A UTF-8 BOM before the first statement is skipped.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "\u{feff}create table public.t (id int);\n",
+    )]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Medium,
+        "supabase/migrations/01_x.sql",
+        1,
+        "public.t",
+    );
+
+    // `set search_path` with a quoted string moves unqualified names.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "set search_path to 'app';\ncreate table t (id int);\n",
+    )]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Low,
+        "supabase/migrations/01_x.sql",
+        2,
+        "app.t",
+    );
+    assert!(has_assumption(f, "schema is exposed by the Data API"));
+
+    // A quoted search_path change makes a later unqualified enable miss
+    // public.t, leaving a real High.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "create table public.t (id int);\nset search_path to 'app';\nalter table t enable row level security;\n",
+    )]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Medium,
+        "supabase/migrations/01_x.sql",
+        1,
+        "public.t",
+    );
+
+    // An empty search_path leaves unqualified names unresolved.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "create table public.t (id int);\nset search_path = '';\nalter table t enable row level security;\n",
+    )]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Medium,
+        "supabase/migrations/01_x.sql",
+        1,
+        "public.t",
+    );
+
+    // Backslash-escaped quotes in E'...' strings do not hide later SQL.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "create table public.t (id int);\nselect E'it\\'s';\ncreate table public.u (id int);\n",
+    )]);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let mut lines: Vec<(u32, String)> = found
+        .iter()
+        .map(|f| {
+            let loc = f.location.as_ref().expect("location");
+            (loc.line, f.evidence.join(" "))
+        })
+        .collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        vec![(1, "public.t".to_string()), (3, "public.u".to_string())]
+    );
+
+    // Dropping several tables removes every name, not only the first.
+    let found = scan_case(&[(
+        "supabase/migrations/01_x.sql",
+        "create table public.a (id int);\ncreate table public.b (id int);\nalter table public.b enable row level security;\ndrop table public.a, public.b;\ncreate table public.b (id int);\n",
+    )]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Medium,
+        "supabase/migrations/01_x.sql",
+        5,
+        "public.b",
+    );
 }
 
 #[test]
@@ -644,6 +747,27 @@ fn none_cases_produce_no_rls_findings() {
             )],
         ),
         (
+            "quoted set search_path then enable app.t",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "set search_path to 'app';\ncreate table t (id int);\nalter table app.t enable row level security;\n",
+            )],
+        ),
+        (
+            "default quoted $user then public search_path",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "set search_path to \"$user\", public;\ncreate table t (id int);\nalter table public.t enable row level security;\n",
+            )],
+        ),
+        (
+            "E-string with disable phrase is not SQL",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table public.t (id int);\nalter table public.t enable row level security;\nselect E'alter table public.t disable row level security';\n",
+            )],
+        ),
+        (
             "drop schema x cascade removes state",
             vec![(
                 "supabase/migrations/01_x.sql",
@@ -787,6 +911,30 @@ fn nested_project_folder_is_scanned_as_its_own_project() {
 }
 
 #[test]
+fn separate_migration_folders_are_separate_projects() {
+    let found = scan_case(&[
+        (
+            "supabase/migrations/01_x.sql",
+            "create table public.t (id int);\n",
+        ),
+        (
+            "apps/web/supabase/migrations/02_y.sql",
+            "alter table public.t enable row level security;\n",
+        ),
+    ]);
+    let f = only_one(&found);
+    assert_row(
+        f,
+        WITHOUT,
+        Severity::High,
+        Confidence::Medium,
+        "supabase/migrations/01_x.sql",
+        1,
+        "public.t",
+    );
+}
+
+#[test]
 fn two_tables_in_one_file_have_different_fingerprints() {
     let found = scan_case(&[(
         "supabase/migrations/01_x.sql",
@@ -905,18 +1053,24 @@ fn rls_fixtures_through_public_scan_api() {
     );
 }
 
-fn time_check(text: &str) -> (Duration, Vec<Finding>) {
-    let files = [("supabase/migrations/01_x.sql".to_string(), text.to_string())];
+fn time_scan(text: &str) -> (Duration, Vec<Finding>) {
+    let files = vec![("supabase/migrations/01_x.sql".to_string(), text.to_string())];
     let start = Instant::now();
-    let found = check_rls(&files, Lang::En);
-    (start.elapsed(), found)
+    let report =
+        scan_files(files, target(), None, &ScanOpts::default(), &mut |_| {}).expect("scan_files");
+    let elapsed = start.elapsed();
+    (elapsed, rls_owned(&report))
+}
+
+fn plain_text(len: usize) -> String {
+    let line = "pppppppppppppppppppp\n";
+    line.repeat(len / line.len())
 }
 
 fn assert_linear(name: &str, pathological: &str) {
-    let plain_line = format!("{}\n", "p".repeat(20));
-    let plain = plain_line.repeat(pathological.len() / plain_line.len());
-    let (pathological_time, _) = time_check(pathological);
-    let (plain_time, _) = time_check(&plain);
+    let plain = plain_text(pathological.len());
+    let (pathological_time, _) = time_scan(pathological);
+    let (plain_time, _) = time_scan(&plain);
     let limit = plain_time
         .saturating_mul(25)
         .saturating_add(Duration::from_secs(2));
@@ -928,10 +1082,24 @@ fn assert_linear(name: &str, pathological: &str) {
 
 #[test]
 fn one_megabyte_of_create_table_statements_finishes() {
-    let line = "create table t (id int);\n";
-    let text = line.repeat(1_000_000 / line.len());
-    assert!(text.len() >= 999_000);
-    assert_linear("repeated create table", &text);
+    let mut text = String::with_capacity(1_100_000);
+    let mut tables = 0usize;
+    while text.len() < 1_000_000 {
+        writeln!(text, "create table public.t{tables} (id int);").expect("write");
+        tables += 1;
+    }
+    assert!(tables > 10_000);
+    let plain = plain_text(text.len());
+    let (pathological_time, found) = time_scan(&text);
+    assert_eq!(found.len(), tables);
+    let (plain_time, _) = time_scan(&plain);
+    let limit = plain_time
+        .saturating_mul(25)
+        .saturating_add(Duration::from_secs(2));
+    assert!(
+        pathological_time <= limit,
+        "case `distinct create table`: took {pathological_time:?}, plain file took {plain_time:?}, limit {limit:?}"
+    );
 }
 
 #[test]

@@ -591,7 +591,7 @@ fn token_event(token: &Token, file: &str) -> Event {
 fn statement_is_unjudgeable(stmt: &[Token]) -> bool {
     let has_phrase = stmt
         .iter()
-        .any(|token| matches!(&token.kind, Kind::Str(true)));
+        .any(|token| matches!(&token.kind, Kind::Str(text) if contains_rls_enable(text)));
     if !has_phrase {
         return false;
     }
@@ -677,8 +677,34 @@ fn parse_set_search_path(stmt: &[Token]) -> Option<String> {
     } else {
         return None;
     }
-    let name = name_part(stmt.get(i)?)?;
-    Some(name.to_string())
+    let mut first: Option<String> = None;
+    let mut saw_entry = false;
+    while i < stmt.len() {
+        match &stmt[i].kind {
+            Kind::Comma => i += 1,
+            Kind::Word(word) if word == "default" => {
+                saw_entry = true;
+                if first.is_none() {
+                    first = Some("public".to_string());
+                }
+                i += 1;
+            }
+            Kind::Word(value) | Kind::Ident(value) | Kind::Str(value) => {
+                saw_entry = true;
+                if !value.is_empty() && value != "$user" && first.is_none() {
+                    first = Some(value.clone());
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if !saw_entry {
+        return None;
+    }
+    // An empty string (or only `"$user"`) leaves no schema for unqualified
+    // names; `Some("")` distinguishes that from the default `public`.
+    Some(first.unwrap_or_default())
 }
 
 fn parse_qualified_name(
@@ -697,10 +723,12 @@ fn parse_qualified_name(
         i += 2;
     }
     let (schema, table) = if parts.len() == 1 {
-        (
-            search_path.unwrap_or("public").to_string(),
-            parts.pop().unwrap_or_default(),
-        )
+        let schema = match search_path {
+            None => "public",
+            Some("") => return None,
+            Some(schema) => schema,
+        };
+        (schema.to_string(), parts.pop().unwrap_or_default())
     } else {
         let table = parts.pop().unwrap_or_default();
         let schema = parts.pop().unwrap_or_default();
@@ -731,7 +759,7 @@ struct Token {
 enum Kind {
     Word(String),
     Ident(String),
-    Str(bool),
+    Str(String),
     Semi,
     Comma,
     Dot,
@@ -746,7 +774,11 @@ fn lex(text: &str) -> Vec<Token> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut out = Vec::new();
-    let mut i = 0usize;
+    let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
     let mut line = 1u32;
     let mut col = 1u32;
 
@@ -799,7 +831,7 @@ fn lex(text: &str) -> Vec<Token> {
                 let (content_start, end, next_i, next_line, next_col) =
                     scan_quoted(bytes, i, line, col, false);
                 out.push(Token {
-                    kind: Kind::Str(contains_rls_enable(&text[content_start..end])),
+                    kind: Kind::Str(text[content_start..end].to_string()),
                     line: tok_line,
                     column: tok_col,
                 });
@@ -855,10 +887,9 @@ fn lex(text: &str) -> Vec<Token> {
                         }
                         None => (len, len),
                     };
-                    let has_phrase = contains_rls_enable(&text[content_start..content_end]);
                     advance_position(&text.as_bytes()[i..next_i], &mut line, &mut col);
                     out.push(Token {
-                        kind: Kind::Str(has_phrase),
+                        kind: Kind::Str(text[content_start..content_end].to_string()),
                         line: tok_line,
                         column: tok_col,
                     });
@@ -880,7 +911,7 @@ fn lex(text: &str) -> Vec<Token> {
                 let (content_start, end, next_i, next_line, next_col) =
                     scan_quoted(bytes, quote, line, col + 1, true);
                 out.push(Token {
-                    kind: Kind::Str(contains_rls_enable(&text[content_start..end])),
+                    kind: Kind::Str(text[content_start..end].to_string()),
                     line: tok_line,
                     column: tok_col,
                 });
