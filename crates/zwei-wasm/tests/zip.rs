@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use zwei_code::{ScanOpts, scan_files};
-use zwei_core::{Lang, Report, Target};
+use zwei_code::ScanOpts;
+use zwei_code::context::{self, APPLIED_PRIVATE, Context, REPO_IS_PUBLIC};
+use zwei_code::scan_files;
+use zwei_core::{Confidence, Exposure, Lang, Report, Severity, Target};
 use zwei_wasm::api::{ApiError, Scanner};
 use zwei_wasm::zip;
 
@@ -21,6 +23,10 @@ fn fixtures() -> PathBuf {
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(fixtures().join(name)).expect("read zip fixture")
+}
+
+fn parse_report(json: &str) -> Report {
+    serde_json::from_str(json).expect("report JSON")
 }
 
 fn skipped_of(scanner: &Scanner) -> Value {
@@ -423,4 +429,473 @@ fn inflate_stops_at_the_declared_size() {
         .find(|e| e.path == "empty.txt")
         .expect("empty.txt listed");
     assert_eq!(empty.data(&bytes), Ok(Vec::new()));
+}
+
+const NGINX_WITHOUT_HYBRID: &str =
+    "server {\n    listen 443 ssl;\n    ssl_ecdh_curve prime256v1;\n}\n";
+const CONTEXT_PRIVATE: &str = "[context]\nrepo_visibility = \"private\"\n";
+const CONTEXT_LONG: &str = "[context]\ncrypto_lifetime = \"long\"\n";
+const CONTEXT_INVALID: &str = "[context]\nrepo_visibility = \"secret\"\n";
+const CONTEXT_BROKEN: &str = "[context\nrepo_visibility = \"private\"\n";
+
+fn fake_token() -> String {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/paste/secrets_vulnerable.txt"),
+    )
+    .expect("read paste fixture");
+    text.lines()
+        .find_map(|line| line.strip_prefix("GITHUB_TOKEN="))
+        .expect("token line in fixture")
+        .trim()
+        .to_string()
+}
+
+/// Builds a stored zip archive from `(name, text)` entries.
+fn build_zip(entries: &[(String, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, text) in entries {
+        let name = name.as_bytes();
+        let data = text.as_bytes();
+        let crc = zip::crc32(data);
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[derive(Clone)]
+struct ZipEntrySpec {
+    name: String,
+    data: Vec<u8>,
+    raw: Vec<u8>,
+    method: u16,
+    crc: u32,
+    flags: u16,
+    made_by: u16,
+    external: u32,
+    comp_size: Option<u32>,
+    uncomp_size: Option<u32>,
+    local_sig: u32,
+}
+
+impl ZipEntrySpec {
+    fn stored(name: &str, data: impl AsRef<[u8]>) -> ZipEntrySpec {
+        let data = data.as_ref().to_vec();
+        let crc = zip::crc32(&data);
+        ZipEntrySpec {
+            name: name.to_string(),
+            raw: data.clone(),
+            data,
+            method: 0,
+            crc,
+            flags: 0x0800,
+            made_by: 20,
+            external: 0,
+            comp_size: None,
+            uncomp_size: None,
+            local_sig: 0x0403_4b50,
+        }
+    }
+}
+
+fn build_zip_specs(entries: &[ZipEntrySpec]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for entry in entries {
+        let name = entry.name.as_bytes();
+        let comp_size = entry.comp_size.unwrap_or(entry.raw.len() as u32);
+        let uncomp_size = entry.uncomp_size.unwrap_or(entry.data.len() as u32);
+        let offset = out.len() as u32;
+
+        out.extend_from_slice(&entry.local_sig.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&entry.flags.to_le_bytes());
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&entry.crc.to_le_bytes());
+        out.extend_from_slice(&comp_size.to_le_bytes());
+        out.extend_from_slice(&uncomp_size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(&entry.raw);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&entry.made_by.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&entry.flags.to_le_bytes());
+        central.extend_from_slice(&entry.method.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&entry.crc.to_le_bytes());
+        central.extend_from_slice(&comp_size.to_le_bytes());
+        central.extend_from_slice(&uncomp_size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&entry.external.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+type SeenFinding = (String, Severity, Confidence, Exposure, Vec<String>);
+type Seen = (Vec<SeenFinding>, Vec<String>);
+
+fn seen(report: &Report) -> Seen {
+    let mut findings: Vec<SeenFinding> = report
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.rule_id.clone(),
+                f.severity,
+                f.confidence,
+                f.exposure,
+                f.assumptions.clone(),
+            )
+        })
+        .collect();
+    findings.sort();
+    (findings, report.applied_context.clone())
+}
+
+fn expected_zip_report(files: &[(String, String)], config: Option<&[u8]>) -> Result<Seen, String> {
+    let ctx = match config {
+        None => Context::default(),
+        Some(bytes) => context::parse(bytes).map_err(|e| e.to_string())?,
+    };
+    let opts = ScanOpts {
+        lang: Lang::En,
+        clock: Some(fixed_clock),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let mut report = scan_files(files.iter().cloned(), target, None, &opts, &mut |_| {})
+        .map_err(|e| e.to_string())?;
+    context::apply(&mut report, ctx);
+    Ok(seen(&report))
+}
+
+#[test]
+fn context_rows_match_scan_files_through_add_zip() {
+    let token = fake_token();
+    let token_file = format!("const token = \"{token}\";\n");
+    let rows = [
+        ("none", None),
+        ("private", Some(CONTEXT_PRIVATE)),
+        ("crypto_long", Some(CONTEXT_LONG)),
+        ("invalid_visibility", Some(CONTEXT_INVALID)),
+        ("broken_toml", Some(CONTEXT_BROKEN)),
+    ];
+    for (name, config) in rows {
+        let mut files = vec![
+            ("src.ts".to_string(), token_file.clone()),
+            ("nginx.conf".to_string(), NGINX_WITHOUT_HYBRID.to_string()),
+        ];
+        let mut entries: Vec<(String, String)> = files
+            .iter()
+            .map(|(path, text)| (format!("demo-main/{path}"), text.clone()))
+            .collect();
+        if let Some(text) = config {
+            files.push(("zwei.toml".to_string(), text.to_string()));
+            entries.push(("demo-main/zwei.toml".to_string(), text.to_string()));
+        }
+        let bytes = build_zip(&entries);
+        let expected = expected_zip_report(&files, config.map(str::as_bytes));
+
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let got = scanner.finish();
+        match expected {
+            Ok(expected) => assert_eq!(
+                seen(&parse_report(&got.expect("finish"))),
+                expected,
+                "{name}: add_zip"
+            ),
+            Err(_) => {
+                let expected = context::parse(config.expect("refused row").as_bytes())
+                    .unwrap_err()
+                    .to_string();
+                let err = got.expect_err("refused context");
+                assert!(matches!(err, ApiError::BadInput(_)), "{name}: {err:?}");
+                assert_eq!(err.code(), "bad_input", "{name}");
+                assert!(
+                    err.to_string().contains(&expected),
+                    "{name}: {err} does not carry `{expected}`"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zip_gitignore_excluding_zwei_toml_still_applies_context() {
+    let token = fake_token();
+    let bytes = build_zip(&[
+        (
+            "demo-main/.gitignore".to_string(),
+            "zwei.toml\n".to_string(),
+        ),
+        (
+            "demo-main/zwei.toml".to_string(),
+            CONTEXT_PRIVATE.to_string(),
+        ),
+        (
+            "demo-main/src.ts".to_string(),
+            format!("const token = \"{token}\";\n"),
+        ),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Repo);
+    assert_eq!(token_finding.confidence, Confidence::High);
+    assert!(
+        !token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert_eq!(report.applied_context, [APPLIED_PRIVATE.to_string()]);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => {
+            assert_eq!(
+                *files_scanned, 2,
+                ".gitignore and src.ts; zwei.toml is ignored"
+            )
+        }
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+#[test]
+fn sub_zwei_toml_in_zip_is_not_context() {
+    let token = fake_token();
+    let bytes = build_zip(&[
+        ("README.md".to_string(), "# demo\n".to_string()),
+        (
+            "src.ts".to_string(),
+            format!("const token = \"{token}\";\n"),
+        ),
+        ("sub/zwei.toml".to_string(), CONTEXT_PRIVATE.to_string()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Internet);
+    assert_eq!(token_finding.confidence, Confidence::Medium);
+    assert!(
+        token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert!(report.applied_context.is_empty());
+}
+
+#[test]
+fn root_zwei_toml_dropped_by_read_is_refused() {
+    let token = fake_token();
+    let token_file = format!("const token = \"{token}\";\n");
+    let symlink = || ZipEntrySpec {
+        made_by: (3 << 8) | 30,
+        external: (0o120777u32 << 16),
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    let cases: Vec<(&str, Vec<ZipEntrySpec>)> = vec![
+        (
+            "symlink",
+            vec![
+                symlink(),
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "symlink under top folder",
+            vec![
+                ZipEntrySpec {
+                    name: "demo-main/zwei.toml".to_string(),
+                    ..symlink()
+                },
+                ZipEntrySpec::stored("demo-main/src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "encrypted",
+            vec![
+                ZipEntrySpec {
+                    flags: 0x0801,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "unsupported method",
+            vec![
+                ZipEntrySpec {
+                    method: 12,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "over 100:1 ratio",
+            vec![
+                ZipEntrySpec {
+                    method: 8,
+                    raw: vec![0; 8],
+                    comp_size: Some(8),
+                    uncomp_size: Some(801),
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+        (
+            "corrupt local header",
+            vec![
+                ZipEntrySpec {
+                    local_sig: 0,
+                    ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+                },
+                ZipEntrySpec::stored("src.ts", token_file.as_bytes()),
+            ],
+        ),
+    ];
+    for (name, entries) in cases {
+        let bytes = build_zip_specs(&entries);
+        let archive = zip::read(&bytes).expect("read zip");
+        assert!(
+            archive.context_skipped.is_some(),
+            "{name}: dropped root zwei.toml must be recorded"
+        );
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{name}: {err:?}");
+        assert_eq!(err.code(), "bad_input", "{name}");
+        assert!(
+            err.to_string().contains("zwei.toml"),
+            "{name}: {err} does not name zwei.toml"
+        );
+        if name == "symlink" {
+            assert!(
+                err.to_string().contains("path is a symlink"),
+                "{name}: {err} does not carry the CLI message"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_zwei_toml_extraction_errors_refuse_the_context() {
+    let bad_crc = ZipEntrySpec {
+        crc: zip::crc32(CONTEXT_PRIVATE.as_bytes()) ^ 0xffff_ffff,
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    let corrupt_deflate = ZipEntrySpec {
+        method: 8,
+        raw: vec![0xff; 8],
+        comp_size: Some(8),
+        uncomp_size: Some(32),
+        ..ZipEntrySpec::stored("zwei.toml", CONTEXT_PRIVATE)
+    };
+    for (name, entry) in [("bad crc", bad_crc), ("corrupt deflate", corrupt_deflate)] {
+        let bytes = build_zip_specs(&[entry, ZipEntrySpec::stored("src.ts", b"const x = 1;\n")]);
+        let archive = zip::read(&bytes).expect("read zip");
+        assert_eq!(archive.context_skipped, None, "{name}");
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|entry| entry.path == "zwei.toml"),
+            "{name}: entry must be listed before extraction"
+        );
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{name}: {err:?}");
+        assert_eq!(err.code(), "bad_input", "{name}");
+        assert!(
+            err.to_string().contains("zwei.toml"),
+            "{name}: {err} does not name zwei.toml"
+        );
+    }
 }

@@ -17,6 +17,7 @@ export function select(listing_json: string, ignores_json: string): string;
 export class Scanner {
   constructor(lang: string);
   add_file(path: string, bytes: Uint8Array): void;
+  add_context(bytes: Uint8Array): void;
   add_zip(bytes: Uint8Array): void;
   skipped(): string;
   finish(): string;

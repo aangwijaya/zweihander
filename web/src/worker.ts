@@ -96,6 +96,13 @@ function handleAdd(files: ScanFile[]): void {
   post({ type: "added", done: scanDone });
 }
 
+function handleContext(bytes: ArrayBuffer): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.add_context(new Uint8Array(bytes));
+}
+
 function emitReport(scan: Scanner, lang: Lang): void {
   progress("finishing", 0, 1);
   const skippedJson = scan.skipped();
@@ -171,6 +178,9 @@ async function handle(message: MainToWorker): Promise<void> {
         break;
       case "scan-add":
         handleAdd(message.files);
+        break;
+      case "scan-context":
+        handleContext(message.bytes);
         break;
       case "scan-finish":
         handleFinish();

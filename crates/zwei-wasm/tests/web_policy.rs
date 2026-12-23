@@ -2230,3 +2230,102 @@ fn a_scan_ends_in_a_done_or_error_drop_state() {
         "done follows the task, error is in the catch:\n{run}"
     );
 }
+
+#[test]
+fn page_sends_the_context_file_and_shows_applied_context_and_suppressed() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let types = read(&root.join("src/zwei_wasm.d.ts"));
+    let index = read(&root.join("index.html"));
+    let entries = parse_text_entries(&read(&root.join("src/i18n.ts")));
+    let entry = |key: &str| {
+        entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .unwrap_or_else(|| panic!("missing i18n key {key}"))
+    };
+
+    // A folder scan sends root zwei.toml through add_context when select left
+    // it out, for example because .gitignore excluded it.
+    assert!(main.contains("zwei.toml"), "main.ts must name zwei.toml");
+    assert!(
+        main.contains("!selected.files.includes(\"zwei.toml\")"),
+        "main.ts must check whether select left out zwei.toml"
+    );
+    assert!(
+        main.contains("picked.find((item) => item.path === \"zwei.toml\")"),
+        "main.ts must look up the root zwei.toml in the picked folder"
+    );
+    assert!(
+        !main.contains("\"sub/zwei.toml\""),
+        "main.ts must not take sub/zwei.toml as the context file"
+    );
+    assert!(
+        main.contains("type: \"scan-context\""),
+        "main.ts must send the context file to the worker"
+    );
+    assert!(
+        worker.contains("add_context(new Uint8Array") && worker.contains("case \"scan-context\":"),
+        "worker.ts must call Scanner.add_context for scan-context"
+    );
+    assert!(
+        protocol.contains("type: \"scan-context\"; bytes: ArrayBuffer"),
+        "protocol.ts must carry the context bytes to the worker"
+    );
+    assert!(
+        types.contains("add_context(bytes: Uint8Array): void;"),
+        "zwei_wasm.d.ts must declare Scanner.add_context"
+    );
+
+    // The report shows applied_context and the suppressed count as text.
+    let display = without_comments(function_body(&main, "displayReport"));
+    assert!(
+        display.contains("renderReportContext(report);"),
+        "displayReport must render the context block:\n{display}"
+    );
+    let render = without_comments(function_body(&main, "renderReportContext"));
+    assert!(
+        render.contains("report.applied_context"),
+        "renderReportContext must read applied_context:\n{render}"
+    );
+    assert!(
+        render.contains("report.suppressed.length"),
+        "renderReportContext must read the suppressed count:\n{render}"
+    );
+    assert!(
+        render.contains("makeElement(\"li\", undefined,"),
+        "applied_context values must be inserted as text nodes:\n{render}"
+    );
+    assert!(
+        render.contains("textContent = t(\"report.suppressedCount\""),
+        "the suppressed count must use an i18n string:\n{render}"
+    );
+    assert!(
+        !main.contains("innerHTML"),
+        "main.ts must never insert report values as HTML"
+    );
+    for id in [
+        "report-context",
+        "report-applied-wrap",
+        "report-applied-context",
+        "report-suppressed-count",
+    ] {
+        assert!(
+            index.contains(&format!("id=\"{id}\"")),
+            "index.html needs element #{id}"
+        );
+    }
+    assert!(
+        index.contains("data-i18n=\"report.appliedContext\""),
+        "index.html must label applied_context via i18n"
+    );
+
+    for key in ["report.appliedContext", "report.suppressedCount"] {
+        let (_, en, id) = entry(key);
+        assert!(!en.trim().is_empty(), "{key}: empty en");
+        assert!(!id.trim().is_empty(), "{key}: empty id");
+        assert_ne!(en, id, "{key}: en and id must be translated");
+    }
+}

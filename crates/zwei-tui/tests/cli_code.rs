@@ -433,3 +433,36 @@ fn context_fifo_zwei_toml_does_not_hang() {
     };
     assert_eq!(status.code(), Some(3));
 }
+
+#[test]
+fn context_both_keys_apply_to_cli_report() {
+    use zwei_code::context::{self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, REPO_IS_PUBLIC};
+    use zwei_core::Severity;
+
+    let dir = temp_dir("both");
+    copy_code_repo(&dir);
+    std::fs::write(
+        dir.join("nginx.conf"),
+        "server {\n    listen 443 ssl;\n    ssl_ecdh_curve prime256v1;\n}\n",
+    )
+    .expect("write nginx.conf");
+    let toml_text = "[context]\nrepo_visibility = \"private\"\ncrypto_lifetime = \"long\"\n";
+    std::fs::write(dir.join("zwei.toml"), toml_text).expect("write zwei.toml");
+
+    let parsed = context::parse(toml_text.as_bytes()).expect("shared parser reads both keys");
+    assert!(!parsed.is_none());
+
+    let report = scan_json(&["code", to_str(&dir), "--format", "json"]);
+    let aws = finding(&report, "secrets.aws_access_token");
+    assert_eq!(aws.exposure, Exposure::Repo);
+    assert!(!aws.assumptions.iter().any(|a| a == REPO_IS_PUBLIC));
+    assert_eq!(aws.confidence, Confidence::High);
+
+    let pq = finding(&report, "crypto.pq_tls_groups_without_hybrid");
+    assert_eq!(pq.severity, Severity::Medium);
+
+    assert_eq!(
+        report.applied_context,
+        [APPLIED_PRIVATE.to_string(), APPLIED_CRYPTO_LONG.to_string()]
+    );
+}

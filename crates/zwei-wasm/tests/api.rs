@@ -4,11 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use zwei_code::context::{
+    self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, MAX_BYTES as CONTEXT_MAX_BYTES,
+    REPO_IS_PUBLIC,
+};
 use zwei_code::rules::embedded_rules;
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{matrix, scores, top_outside};
-use zwei_core::{Category, Finding, Lang, Report, Severity, Target, counts};
+use zwei_core::{Category, Confidence, Exposure, Finding, Lang, Report, Severity, Target, counts};
 use zwei_wasm::api::{
     self, ApiError, MAX_FILES, MAX_TOTAL_BYTES, PasteKind, Scanner, markdown, paste, relabel,
     summary,
@@ -639,5 +643,292 @@ fn paste_keeps_only_suppressions_of_its_own_category() {
             .all(|s| s.rule_id.starts_with("client_exposure.")),
         "{:?}",
         report.suppressed
+    );
+}
+
+const NGINX_WITHOUT_HYBRID: &str =
+    "server {\n    listen 443 ssl;\n    ssl_ecdh_curve prime256v1;\n}\n";
+const CONTEXT_PRIVATE: &str = "[context]\nrepo_visibility = \"private\"\n";
+const CONTEXT_LONG: &str = "[context]\ncrypto_lifetime = \"long\"\n";
+const CONTEXT_BOTH: &str = "[context]\nrepo_visibility = \"private\"\ncrypto_lifetime = \"long\"\n";
+const CONTEXT_INVALID: &str = "[context]\nrepo_visibility = \"secret\"\n";
+const CONTEXT_BROKEN: &str = "[context\nrepo_visibility = \"private\"\n";
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SeenFinding {
+    rule_id: String,
+    severity: Severity,
+    confidence: Confidence,
+    exposure: Exposure,
+    assumptions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    findings: Vec<SeenFinding>,
+    applied_context: Vec<String>,
+}
+
+fn seen(report: &Report) -> Seen {
+    let mut findings: Vec<SeenFinding> = report
+        .findings
+        .iter()
+        .map(|f| SeenFinding {
+            rule_id: f.rule_id.clone(),
+            severity: f.severity,
+            confidence: f.confidence,
+            exposure: f.exposure,
+            assumptions: f.assumptions.clone(),
+        })
+        .collect();
+    findings.sort();
+    Seen {
+        findings,
+        applied_context: report.applied_context.clone(),
+    }
+}
+
+fn context_files(token: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "src.ts".to_string(),
+            format!("const token = \"{token}\";\n"),
+        ),
+        ("nginx.conf".to_string(), NGINX_WITHOUT_HYBRID.to_string()),
+    ]
+}
+
+fn expected_context(config: Option<&[u8]>) -> Result<Context, String> {
+    match config {
+        None => Ok(Context::default()),
+        Some(bytes) => context::parse(bytes).map_err(|e| e.to_string()),
+    }
+}
+
+fn expected_files_report(
+    files: &[(String, String)],
+    config: Option<&[u8]>,
+) -> Result<Seen, String> {
+    let ctx = expected_context(config)?;
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let mut report = scan_files(
+        files.iter().cloned(),
+        target,
+        None,
+        &opts(Lang::En),
+        &mut |_| {},
+    )
+    .map_err(|e| e.to_string())?;
+    context::apply(&mut report, ctx);
+    Ok(seen(&report))
+}
+
+fn assert_refused(result: Result<String, ApiError>, config: Option<&[u8]>, label: &str) {
+    let expected = expected_context(config).expect_err("refused row has context bytes");
+    let err = result.expect_err(label);
+    assert!(matches!(err, ApiError::BadInput(_)), "{label}: {err:?}");
+    assert_eq!(err.code(), "bad_input", "{label}");
+    assert!(
+        err.to_string().contains(&expected),
+        "{label}: {err} does not carry CLI message `{expected}`"
+    );
+}
+
+#[test]
+fn context_rows_match_scan_files_through_add_file_and_add_context() {
+    let token = fake_token();
+    let rows = [
+        ("none", None),
+        ("private", Some(CONTEXT_PRIVATE)),
+        ("crypto_long", Some(CONTEXT_LONG)),
+        ("invalid_visibility", Some(CONTEXT_INVALID)),
+        ("broken_toml", Some(CONTEXT_BROKEN)),
+    ];
+    for (name, config) in rows {
+        let base = context_files(&token);
+        let mut with_file = base.clone();
+        if let Some(text) = config {
+            with_file.push(("zwei.toml".to_string(), text.to_string()));
+        }
+
+        let expected_file = expected_files_report(&with_file, config.map(str::as_bytes));
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        for (path, text) in &with_file {
+            scanner.add_file(path, text.as_bytes()).expect("add_file");
+        }
+        let got_file = scanner.finish();
+        match expected_file {
+            Ok(expected) => assert_eq!(
+                seen(&parse_report(&got_file.expect("finish"))),
+                expected,
+                "{name}: add_file"
+            ),
+            Err(_) => assert_refused(got_file, config.map(str::as_bytes), name),
+        }
+
+        let expected_context_scan = expected_files_report(&base, config.map(str::as_bytes));
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        for (path, text) in &base {
+            scanner.add_file(path, text.as_bytes()).expect("add_file");
+        }
+        if let Some(text) = config {
+            scanner.add_context(text.as_bytes()).expect("add_context");
+        }
+        let got_context = scanner.finish();
+        match expected_context_scan {
+            Ok(expected) => assert_eq!(
+                seen(&parse_report(&got_context.expect("finish"))),
+                expected,
+                "{name}: add_context"
+            ),
+            Err(_) => assert_refused(
+                got_context,
+                config.map(str::as_bytes),
+                &format!("{name}: add_context"),
+            ),
+        }
+    }
+}
+
+#[test]
+fn only_root_zwei_toml_sets_context() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("sub/zwei.toml", CONTEXT_PRIVATE.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Internet);
+    assert_eq!(token_finding.confidence, Confidence::Medium);
+    assert!(
+        token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert!(report.applied_context.is_empty());
+}
+
+#[test]
+fn context_given_twice_is_applied_once() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("nginx.conf", NGINX_WITHOUT_HYBRID.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("zwei.toml", CONTEXT_LONG.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_context(CONTEXT_LONG.as_bytes())
+        .expect("add_context");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let pq = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "crypto.pq_tls_groups_without_hybrid")
+        .expect("crypto.pq finding");
+    assert_eq!(
+        pq.severity,
+        Severity::Medium,
+        "long raises Low to Medium exactly once"
+    );
+    assert_eq!(report.applied_context, [APPLIED_CRYPTO_LONG.to_string()]);
+}
+
+#[test]
+fn add_context_does_not_count_as_a_scanned_file() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_context(CONTEXT_PRIVATE.as_bytes())
+        .expect("add_context");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 1),
+        other => panic!("unexpected target {other:?}"),
+    }
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Repo);
+    assert_eq!(report.applied_context, [APPLIED_PRIVATE.to_string()]);
+}
+
+#[test]
+fn add_context_refuses_oversized_and_non_utf8_bytes() {
+    assert_eq!(CONTEXT_MAX_BYTES, 64 * 1024);
+    let mut over = CONTEXT_PRIVATE.as_bytes().to_vec();
+    over.resize(CONTEXT_MAX_BYTES as usize + 1, b'x');
+    for bytes in [over, b"[context]\n# \xff\n".to_vec()] {
+        let expected = context::parse(&bytes).unwrap_err().to_string();
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_context(&bytes).expect("add_context");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{err:?}");
+        assert_eq!(err.code(), "bad_input");
+        assert!(
+            err.to_string().contains(&expected),
+            "{err} does not carry `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn both_context_keys_match_cli_expected_values() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("nginx.conf", NGINX_WITHOUT_HYBRID.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("zwei.toml", CONTEXT_BOTH.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Repo);
+    assert!(
+        !token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert_eq!(token_finding.confidence, Confidence::High);
+    let pq = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "crypto.pq_tls_groups_without_hybrid")
+        .expect("crypto.pq finding");
+    assert_eq!(pq.severity, Severity::Medium);
+    assert_eq!(
+        report.applied_context,
+        [APPLIED_PRIVATE.to_string(), APPLIED_CRYPTO_LONG.to_string()]
     );
 }

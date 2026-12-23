@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zwei_code::context::{self, Context, ContextError};
 use zwei_code::select::{
     self as walk_rules, Entry, Kind, Skipped, WalkOpts, classify, is_pruned_dir,
 };
@@ -213,6 +214,7 @@ pub struct Scanner {
     zip_skipped: zip::Skipped,
     added: usize,
     bytes: u64,
+    context: Option<Result<Context, ContextError>>,
 }
 
 impl Scanner {
@@ -226,6 +228,7 @@ impl Scanner {
             zip_skipped: zip::Skipped::default(),
             added: 0,
             bytes: 0,
+            context: None,
         })
     }
 
@@ -236,10 +239,30 @@ impl Scanner {
         Ok(scanner)
     }
 
+    /// Sets the `[context]` section from the raw bytes of the root
+    /// `zwei.toml`. It does not count as a scanned file. A refused file makes
+    /// [`Scanner::finish`] return [`ApiError::BadInput`].
+    pub fn add_context(&mut self, bytes: &[u8]) -> Result<(), ApiError> {
+        self.set_context(bytes);
+        Ok(())
+    }
+
+    /// Keeps at most [`context::MAX_BYTES`] + 1 bytes, so an oversized file is
+    /// refused by the shared parser without holding it all in memory.
+    fn set_context(&mut self, bytes: &[u8]) {
+        let keep = usize::try_from(context::MAX_BYTES.saturating_add(1)).unwrap_or(usize::MAX);
+        let bounded = bytes.get(..keep).unwrap_or(bytes);
+        self.context = Some(context::parse(bounded));
+    }
+
     /// Adds one file (`path` relative to the root, with `/`). Every call
     /// counts towards the cap ([`ApiError::UseCli`] once over it). Files
     /// over 1 MiB, binary, minified, or not UTF-8, and a path given twice,
     /// are skipped and counted in [`Scanner::skipped`], as in the CLI walk.
+    ///
+    /// A root `zwei.toml` also sets the `[context]` section from its raw
+    /// bytes, before the file is classified. Only this exact path;
+    /// `sub/zwei.toml` is an ordinary file.
     pub fn add_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), ApiError> {
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let added = self.added + 1;
@@ -248,6 +271,9 @@ impl Scanner {
         self.added = added;
         self.bytes = total;
 
+        if path == "zwei.toml" {
+            self.set_context(bytes);
+        }
         if self.files.contains_key(path) {
             self.skipped.duplicate += 1;
             return Ok(());
@@ -281,6 +307,36 @@ impl Scanner {
     pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), ApiError> {
         let archive = zip::read(bytes).map_err(|e| ApiError::BadInput(format!("zip: {e}")))?;
         self.zip_skipped += archive.skipped;
+
+        // The root `zwei.toml`, after `zip::read` stripped a common top
+        // folder. It applies even when `.gitignore` later leaves it out of
+        // the selection, as the CLI reads it from disk in that case too.
+        if let Some(entry) = archive
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.path == "zwei.toml")
+        {
+            match entry.data(bytes) {
+                Ok(data) => self.set_context(&data),
+                Err(zip::ExtractError::TooLarge) => {
+                    self.context = Some(Err(ContextError::TooLarge));
+                }
+                Err(zip::ExtractError::Bomb) => {
+                    self.context = Some(Err(ContextError::Read(
+                        "compression ratio over 100:1".to_string(),
+                    )));
+                }
+                Err(zip::ExtractError::Crc) => {
+                    self.context = Some(Err(ContextError::Read("CRC mismatch".to_string())));
+                }
+                Err(zip::ExtractError::Corrupt) => {
+                    self.context = Some(Err(ContextError::Read("corrupt entry".to_string())));
+                }
+            }
+        } else if let Some(skip) = archive.context_skipped {
+            self.context = Some(Err(ContextError::Read(skip.reason().to_string())));
+        }
 
         let opts = WalkOpts::default();
         let mut ignores: Vec<(String, String)> = Vec::new();
@@ -384,22 +440,39 @@ impl Scanner {
     }
 
     /// Scans every added text file (sorted by path; the root `.zweiignore`
-    /// also applies as suppression) and returns the Report as JSON.
+    /// also applies as suppression), applies the `[context]` once after the
+    /// scan, and returns the Report as JSON.
+    ///
+    /// A refused `zwei.toml` makes this return [`ApiError::BadInput`] with
+    /// the CLI's message; the scan does not continue as if it were absent.
     pub fn finish(self) -> Result<String, ApiError> {
-        let zweiignore = self.files.get(ZWEIIGNORE).cloned();
+        let Scanner {
+            lang,
+            clock,
+            files,
+            context: context_input,
+            ..
+        } = self;
+        let ctx = match context_input {
+            Some(Ok(ctx)) => ctx,
+            Some(Err(err)) => return Err(ApiError::BadInput(err.to_string())),
+            None => Context::default(),
+        };
+        let zweiignore = files.get(ZWEIIGNORE).cloned();
         let opts = ScanOpts {
-            lang: self.lang,
-            clock: self.clock,
+            lang,
+            clock,
             ..ScanOpts::default()
         };
-        let report = scan_files(
-            self.files,
+        let mut report = scan_files(
+            files,
             codebase(ROOT),
             zweiignore.as_deref(),
             &opts,
             &mut |_| {},
         )
         .map_err(|e| ApiError::Scan(e.to_string()))?;
+        context::apply(&mut report, ctx);
         Ok(to_json(&report))
     }
 }

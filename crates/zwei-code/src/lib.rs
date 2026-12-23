@@ -25,6 +25,7 @@ use zwei_core::{
 
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
+pub mod context;
 pub mod dockerfile;
 pub mod open_commands;
 pub mod repo_checks;
