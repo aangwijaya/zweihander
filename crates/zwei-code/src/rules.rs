@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::Regex;
@@ -205,13 +206,21 @@ pub fn load_rules(text: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
 }
 
 /// Loads the built-in Rule files and checks that ids are unique across them.
+///
+/// The built-in files are parsed and compiled once per process; each call
+/// returns its own copy. [`load_rules`] still compiles every time.
 pub fn embedded_rules() -> Result<Vec<Rule>, RuleError> {
-    let mut rules = Vec::new();
-    for (origin, text) in EMBEDDED {
-        rules.extend(load_rules(text, origin)?);
-    }
-    ensure_unique_ids(&rules)?;
-    Ok(rules)
+    static RULES: OnceLock<Result<Vec<Rule>, RuleError>> = OnceLock::new();
+    RULES
+        .get_or_init(|| {
+            let mut rules = Vec::new();
+            for (origin, text) in EMBEDDED {
+                rules.extend(load_rules(text, origin)?);
+            }
+            ensure_unique_ids(&rules)?;
+            Ok(rules)
+        })
+        .clone()
 }
 
 /// Fails on the first Rule id seen twice, naming both origins.

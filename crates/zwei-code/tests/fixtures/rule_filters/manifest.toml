@@ -56,10 +56,22 @@ file = "pq_tls_groups_allow_mlkem.ts"
 path = "tls.ts"
 
 [[case]]
-rule = "client_exposure.supabase_table_without_rls"
-filter = "not_pattern"
-file = "supabase_table_without_rls_not_pattern.sql"
-path = "supabase/migrations/001_init.sql"
+rule = "client_exposure.public_env_secret"
+filter = "allow"
+file = "client_public_env_secret_allow.env"
+path = ".env"
+
+[[case]]
+rule = "client_exposure.public_env_secret"
+filter = "allow"
+file = "client_public_env_secret_allow_comparison.env"
+path = ".env"
+
+[[case]]
+rule = "client_exposure.supabase_service_role_client"
+filter = "allow"
+file = "client_supabase_service_role_client_allow.tsx"
+path = "src/App.tsx"
 
 [[case]]
 rule = "config.dockerfile_no_user"
@@ -146,6 +158,12 @@ file = "claude_query_without_max_turns_keywords.ts"
 path = "src/run.ts"
 
 [[case]]
+rule = "ai_leak.agent_credentials_file_in_web_root"
+filter = "allow"
+file = "agent_credentials_file_in_web_root_allow.json"
+path = "public/.claude/.credentials.json"
+
+[[case]]
 rule = "secrets.database_url_password"
 filter = "allow"
 file = "database_url_password_allow_loopback.env"
@@ -198,3 +216,21 @@ rule = "secrets.npmrc_auth_token"
 filter = "allow"
 file = "npmrc_auth_token_allow_publishable.npmrc"
 path = ".npmrc"
+
+[[case]]
+rule = "secrets.private_key"
+filter = "allow"
+file = "private_key_allow.pem"
+path = "deploy.key.sample"
+
+[[case]]
+rule = "client_exposure.firebase_rules_if_true"
+filter = "allow"
+file = "firebase_rules_if_true_allow.rules"
+path = "firestore.rules"
+
+[[case]]
+rule = "client_exposure.firebase_rtdb_public"
+filter = "allow"
+file = "firebase_rtdb_public_allow.json"
+path = "database.rules.json"

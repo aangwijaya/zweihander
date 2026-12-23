@@ -215,6 +215,94 @@ fn generic_not_files_field_excludes_matching_paths() {
     assert!(!rule.applies_to("sub/go.sum"));
 }
 
+fn full_scan(files: &[(&str, &str)]) -> Vec<Finding> {
+    use zwei_code::{ScanOpts, scan_files};
+    use zwei_core::Target;
+    let target = Target::Codebase {
+        path: "x".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let pairs = files
+        .iter()
+        .map(|(path, text)| ((*path).to_string(), (*text).to_string()));
+    scan_files(pairs, target, None, &ScanOpts::default(), &mut |_| {})
+        .expect("scan")
+        .findings
+}
+
+/// Placeholder values in ordinary files must not be reported as secrets, also
+/// through the full `scan_files` path.
+#[test]
+fn placeholder_values_are_not_reported_by_four_secret_rules() {
+    let cases = [
+        (
+            "secrets.cloudflare_api_key",
+            "scripts/check.sh",
+            fixture(&["secret_false_positives", "check.sh"]),
+        ),
+        (
+            "secrets.private_key",
+            "deploy.key.sample",
+            fixture(&["secret_false_positives", "deploy.key.sample"]),
+        ),
+        (
+            "secrets.env_example_value",
+            ".env.example",
+            fixture(&["secret_false_positives", "env_example.txt"]),
+        ),
+        (
+            "secrets.curl_auth_header",
+            "docs/api.md",
+            fixture(&["secret_false_positives", "api.md"]),
+        ),
+    ];
+    for (rule_id, rel, text) in cases {
+        let findings = full_scan(&[(rel, &text)]);
+        let hits = of_rule(&findings, rule_id);
+        assert!(
+            hits.is_empty(),
+            "{rule_id} at {rel}: placeholder must not be a Finding: {hits:#?}"
+        );
+    }
+}
+
+/// The four Rules must still report their vulnerable fixture exactly once.
+#[test]
+fn vulnerable_fixtures_report_once_after_placeholder_allow() {
+    let cases = [
+        (
+            "secrets.cloudflare_api_key",
+            "src/config.ts",
+            fixture(&["secrets", "cloudflare-api-key", "vulnerable.txt"]),
+        ),
+        (
+            "secrets.private_key",
+            "src/key.pem",
+            fixture(&["secrets", "private-key", "vulnerable.txt"]),
+        ),
+        (
+            "secrets.env_example_value",
+            ".env.example",
+            fixture(&["secrets", "env-example-value", "vulnerable.txt"]),
+        ),
+        (
+            "secrets.curl_auth_header",
+            "src/deploy.sh",
+            fixture(&["secrets", "curl-auth-header", "vulnerable.txt"]),
+        ),
+    ];
+    for (rule_id, rel, text) in cases {
+        let findings = full_scan(&[(rel, &text)]);
+        let hits = of_rule(&findings, rule_id);
+        assert_eq!(
+            hits.len(),
+            1,
+            "{rule_id} at {rel}: vulnerable fixture must report once: {findings:#?}"
+        );
+    }
+}
+
 /// Through the full `scan_files` path, where risky locations raise secrets to
 /// at least High: a loopback URL in `.env.sample` or a spec file stays Low
 /// (#163 decision), while a remote URL there is still Critical.

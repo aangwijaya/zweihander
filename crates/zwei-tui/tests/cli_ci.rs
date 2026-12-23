@@ -287,3 +287,347 @@ fn sarif_with_fail_on_writes_output_and_exits_1() {
     assert_eq!(v["version"], "2.1.0");
     assert!(!v["runs"][0]["results"].as_array().unwrap().is_empty());
 }
+
+fn temp_repo_with_credentials(content: &str) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let creds = dir.0.join("public/.claude");
+    std::fs::create_dir_all(&creds).unwrap();
+    std::fs::write(creds.join(".credentials.json"), content).unwrap();
+    dir
+}
+
+#[test]
+fn credentials_file_in_web_root_fails_only_with_a_token() {
+    let no_token = temp_repo_with_credentials("{}\n");
+    let out = run(&[
+        "code",
+        s(&no_token.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "critical",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    let high: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.agent_credentials_file_in_web_root")
+        .collect();
+    assert_eq!(high.len(), 1, "{report:#?}");
+    assert_eq!(high[0].severity, Severity::High);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "ai_leak.agent_credentials_in_web_root"),
+        "{report:#?}"
+    );
+
+    let token_prefix = ["sk", "ant", "oat01", "FAKE"].join("-");
+    let token = format!(
+        "{{\"claudeAiOauth\":{{\"accessToken\":\"{token_prefix}{}\"}}}}",
+        "t".repeat(16)
+    );
+    let with_token = temp_repo_with_credentials(&token);
+    let out = run(&[
+        "code",
+        s(&with_token.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "critical",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    let critical: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.agent_credentials_in_web_root")
+        .collect();
+    assert_eq!(critical.len(), 1, "{report:#?}");
+    assert_eq!(critical[0].severity, Severity::Critical);
+}
+
+fn temp_repo_with_web_mcp(content: &str) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let public = dir.0.join("public");
+    std::fs::create_dir_all(&public).unwrap();
+    std::fs::write(public.join(".mcp.json"), content).unwrap();
+    dir
+}
+
+fn temp_repo_with_file(path: &str, content: &str) -> TempDir {
+    temp_repo_with_files(&[(path, content)])
+}
+
+fn temp_repo_with_files(files: &[(&str, &str)]) -> TempDir {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(
+        dir.0.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    for (path, content) in files {
+        let file = dir.0.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(file, content).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn client_rules_need_a_value_for_critical_in_cli() {
+    let v = format!("FAKE{}", "AbCd1234EfGh5678");
+    let j = [
+        "eyJ",
+        "FAKEheader",
+        ".",
+        "eyJ",
+        "FAKEpayload",
+        ".",
+        "FAKEsignature",
+    ]
+    .concat();
+    let client_rules = [
+        "client_exposure.public_env_secret",
+        "client_exposure.public_env_secret_reference",
+        "client_exposure.supabase_service_role_client",
+        "client_exposure.supabase_service_role_reference",
+    ];
+
+    let passes = [
+        (
+            "README mention",
+            "README.md",
+            "Never set NEXT_PUBLIC_SECRET in a browser.".to_string(),
+        ),
+        (
+            "config private mode name",
+            "config.env",
+            "VITE_PRIVATE_MODE=false".to_string(),
+        ),
+        (
+            "client comment mention",
+            "components/panel.tsx",
+            "// never use service_role here".to_string(),
+        ),
+        (
+            "low env reference",
+            "src/config.ts",
+            "const key = process.env.NEXT_PUBLIC_SECRET_KEY;".to_string(),
+        ),
+    ];
+    for (name, path, content) in passes {
+        let repo = temp_repo_with_file(path, &content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(0), "case `{name}`: exit code");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let client: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| client_rules.contains(&f.rule_id.as_str()))
+            .collect();
+        if name == "low env reference" {
+            assert_eq!(client.len(), 1, "case `{name}`: one Low Finding");
+            assert_eq!(client[0].severity, Severity::Low, "case `{name}`: severity");
+        } else {
+            assert!(
+                client.is_empty(),
+                "case `{name}`: no Finding from the client Rules"
+            );
+        }
+    }
+
+    let failing = [
+        (
+            "public env secret value",
+            ".env",
+            format!("NEXT_PUBLIC_SECRET_KEY={v}"),
+            "client_exposure.public_env_secret",
+        ),
+        (
+            "client service role value",
+            "src/App.tsx",
+            format!("const options = {{ service_role: \"{j}\" }};"),
+            "client_exposure.supabase_service_role_client",
+        ),
+    ];
+    for (name, path, content, want_rule) in failing {
+        let repo = temp_repo_with_file(path, &content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "case `{name}`: exit code");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let critical: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == want_rule)
+            .collect();
+        assert_eq!(critical.len(), 1, "case `{name}`: one Critical Finding");
+        assert_eq!(
+            critical[0].severity,
+            Severity::Critical,
+            "case `{name}`: severity"
+        );
+    }
+}
+
+#[test]
+fn rls_findings_drive_exit_codes_with_fail_on_high() {
+    let spaced = format!(
+        "create table public.c (id int);\n{}alter table public.c enable row level security;\n",
+        "\n".repeat(21)
+    );
+    let cases = vec![
+        (
+            "only b of a and b enabled",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table public.a (id int);\ncreate table public.b (id int);\nalter table public.b enable row level security;\n",
+            )],
+            1,
+        ),
+        (
+            "21 empty lines between create and enable",
+            vec![("supabase/migrations/01_x.sql", spaced.as_str())],
+            0,
+        ),
+        (
+            "created in one file, enabled later",
+            vec![
+                (
+                    "supabase/migrations/01_x.sql",
+                    "create table public.e (id int);\n",
+                ),
+                (
+                    "supabase/migrations/02_y.sql",
+                    "alter table public.e enable row level security;\n",
+                ),
+            ],
+            0,
+        ),
+        (
+            "enabled then disabled later",
+            vec![
+                (
+                    "supabase/migrations/01_x.sql",
+                    "create table public.f (id int);\nalter table public.f enable row level security;\n",
+                ),
+                (
+                    "supabase/migrations/02_y.sql",
+                    "alter table public.f disable row level security;\n",
+                ),
+            ],
+            1,
+        ),
+        (
+            "enable only in a comment",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table public.i (id int);\n-- enable row level security later\n",
+            )],
+            1,
+        ),
+        (
+            "nested apps/web migrations",
+            vec![(
+                "apps/web/supabase/migrations/01_x.sql",
+                "create table public.j (id int);\n",
+            )],
+            1,
+        ),
+    ];
+    for (name, files, want) in cases {
+        let repo = temp_repo_with_files(&files);
+        let out = run(&["code", s(&repo.0), "--format", "json", "--fail-on", "high"]);
+        assert_eq!(out.status.code(), Some(want), "case `{name}`: {out:?}");
+        let _report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    }
+}
+
+#[test]
+fn mcp_metadata_is_not_a_token_and_leading_punctuation_is() {
+    let v = ["FAKE", "value", "abcdef1"].join("_");
+    let rows = [
+        (
+            "TOKEN_TYPE metadata",
+            r#"{"env":{"TOKEN_TYPE":"application"}}"#.to_string(),
+            0,
+        ),
+        (
+            "API_TOKEN with leading underscore",
+            format!("{{\"env\":{{\"API_TOKEN\":\"_{v}\"}}}}"),
+            1,
+        ),
+        (
+            "API_TOKEN plain",
+            format!("{{\"env\":{{\"API_TOKEN\":\"{v}\"}}}}"),
+            1,
+        ),
+    ];
+    for (name, content, want) in rows {
+        let repo = temp_repo_with_web_mcp(&content);
+        let out = run(&[
+            "code",
+            s(&repo.0),
+            "--format",
+            "json",
+            "--fail-on",
+            "critical",
+        ]);
+        assert_eq!(out.status.code(), Some(want), "exit for {name}");
+        let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+        let config: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.agent_config_in_web_root")
+            .collect();
+        assert_eq!(config.len(), 1, "config Finding for {name}");
+        let token: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.agent_token_in_web_root")
+            .collect();
+        let mcp: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.mcp_plaintext_token")
+            .collect();
+        if want == 0 {
+            assert!(token.is_empty(), "no Critical token Finding for {name}");
+            assert!(mcp.is_empty(), "no MCP token Finding for {name}");
+        } else {
+            assert_eq!(token.len(), 1, "Critical token Finding for {name}");
+            assert_eq!(mcp.len(), 1, "MCP token Finding for {name}");
+        }
+    }
+}

@@ -1,0 +1,7 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      API_TOKEN: ${API_TOKEN}
+    ports:
+      - "0.0.0.0:5432:5432"

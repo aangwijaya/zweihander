@@ -1,0 +1,9 @@
+services:
+  db:
+    image: postgres:16
+    secrets:
+      - db
+    environment:
+      GITHUB_TOKEN: __FAKE_GITHUB_TOKEN__
+    ports:
+      - "0.0.0.0:5432:5432"

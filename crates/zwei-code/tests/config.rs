@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use zwei_code::rules::{Lang, embedded_rules};
 use zwei_code::secrets::scan_text;
-use zwei_core::{Confidence, Finding, Severity};
+use zwei_code::{ScanOpts, scan_files};
+use zwei_core::{Confidence, Finding, Severity, Target};
 
 fn fixture(rule: &str, name: &str) -> String {
     let path: PathBuf = [
@@ -33,6 +34,25 @@ fn scan_fixture(rule: &str, name: &str, rel_path: &str) -> Vec<Finding> {
 
 fn of_rule<'a>(findings: &'a [Finding], rule_id: &str) -> Vec<&'a Finding> {
     findings.iter().filter(|f| f.rule_id == rule_id).collect()
+}
+
+/// Scans one in-memory Dockerfile through `scan_files`, so the Dockerfile
+/// `USER` filtering step runs.
+fn scan_dockerfile(path: &str, text: &str) -> Vec<Finding> {
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    scan_files(
+        vec![(path.to_string(), text.to_string())],
+        target,
+        None,
+        &ScanOpts::default(),
+        &mut |_| {},
+    )
+    .expect("scan_files")
+    .findings
 }
 
 #[test]
@@ -118,6 +138,116 @@ fn dockerfile_user_root_flags_root_and_ignores_non_root() {
     );
 
     let safe = scan_fixture("dockerfile_user_root", "safe.Dockerfile", "Dockerfile");
+    assert!(
+        of_rule(&safe, "config.dockerfile_user_root").is_empty(),
+        "{safe:#?}"
+    );
+}
+
+#[test]
+fn dockerfile_user_root_ignores_a_later_non_root_user() {
+    let dockerfile = "FROM alpine:3.20\n\
+USER root\n\
+RUN apk add --no-cache curl\n\
+USER 26\n\
+CMD [\"sh\"]\n";
+    let findings = scan_dockerfile("Dockerfile", dockerfile);
+    assert!(
+        of_rule(&findings, "config.dockerfile_user_root").is_empty(),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn dockerfile_user_root_points_at_the_last_stage_last_user() {
+    let root_last = "FROM a AS build\nUSER app\nFROM b\nUSER root\n";
+    let findings = scan_dockerfile("Dockerfile", root_last);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(4));
+
+    let app_last = "FROM a AS build\nUSER root\nFROM b\nUSER app\n";
+    let findings = scan_dockerfile("Dockerfile", app_last);
+    assert!(
+        of_rule(&findings, "config.dockerfile_user_root").is_empty(),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn dockerfile_user_root_flags_only_a_later_root_user_in_the_same_stage() {
+    let findings = scan_dockerfile("Dockerfile", "FROM alpine:3.20\nUSER app\nUSER root\n");
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(3));
+}
+
+#[test]
+fn dockerfile_user_root_handles_a_continued_user_line() {
+    let findings = scan_dockerfile("Dockerfile", "FROM alpine:3.20\nUSER \\\n  root\n");
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+}
+
+#[test]
+fn dockerfile_user_root_keeps_only_the_last_stage_last_root_user() {
+    let same_value = "FROM a\nUSER root\nFROM b\nUSER root\n";
+    let findings = scan_dockerfile("Dockerfile", same_value);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(4));
+}
+
+#[test]
+fn dockerfile_user_root_handles_comments_and_blank_lines_in_a_continuation() {
+    let commented = "FROM alpine:3.20\nUSER \\\n# note\n  root\n";
+    let findings = scan_dockerfile("Dockerfile", commented);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+
+    let blank = "FROM alpine:3.20\nUSER app\nUSER \\\n\nroot\n";
+    let findings = scan_dockerfile("Dockerfile", blank);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(3));
+
+    let double = "FROM alpine:3.20\nUSER \\\n  \\\n  root\n";
+    let findings = scan_dockerfile("Dockerfile", double);
+    let hits = of_rule(&findings, "config.dockerfile_user_root");
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].location.as_ref().map(|l| l.line), Some(2));
+}
+
+#[test]
+fn dockerfile_user_root_ignores_values_that_only_start_with_root_or_zero() {
+    for value in ["root-svc", "0-svc", "rootx"] {
+        let dockerfile = format!("FROM alpine:3.20\nUSER {value}\n");
+        let findings = scan_dockerfile("Dockerfile", &dockerfile);
+        assert!(
+            of_rule(&findings, "config.dockerfile_user_root").is_empty(),
+            "{value}: {findings:#?}"
+        );
+    }
+}
+
+#[test]
+fn dockerfile_user_root_existing_fixtures_keep_their_results_through_scan_files() {
+    let vuln = scan_dockerfile(
+        "Dockerfile",
+        &fixture("dockerfile_user_root", "vulnerable.Dockerfile"),
+    );
+    assert_eq!(
+        of_rule(&vuln, "config.dockerfile_user_root").len(),
+        1,
+        "{vuln:#?}"
+    );
+
+    let safe = scan_dockerfile(
+        "Dockerfile",
+        &fixture("dockerfile_user_root", "safe.Dockerfile"),
+    );
     assert!(
         of_rule(&safe, "config.dockerfile_user_root").is_empty(),
         "{safe:#?}"

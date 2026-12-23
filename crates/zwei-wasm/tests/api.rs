@@ -8,7 +8,7 @@ use zwei_code::rules::embedded_rules;
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{matrix, scores, top_outside};
-use zwei_core::{Category, Lang, Report, Target, counts};
+use zwei_core::{Category, Finding, Lang, Report, Severity, Target, counts};
 use zwei_wasm::api::{
     self, ApiError, MAX_FILES, MAX_TOTAL_BYTES, PasteKind, Scanner, markdown, paste, relabel,
     summary,
@@ -329,6 +329,123 @@ fn relabel_covers_built_in_checks() {
     assert_eq!(
         parse_report(&relabel(&id, "en").unwrap()),
         parse_report(&en)
+    );
+}
+
+fn scan_rls_repo(lang: &str) -> Report {
+    let files = repo_files(&fixtures().join("rls_repo"));
+    let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");
+    for (path, bytes) in &files {
+        scanner.add_file(path, bytes).expect("add_file");
+    }
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+fn rls_findings(report: &Report) -> Vec<Finding> {
+    let mut found: Vec<Finding> = report
+        .findings
+        .iter()
+        .filter(|f| zwei_code::rls::RLS_RULE_IDS.contains(&f.rule_id.as_str()))
+        .cloned()
+        .collect();
+    found.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    found
+}
+
+#[test]
+fn rls_findings_match_between_folder_and_scan_files() {
+    let files = repo_files(&fixtures().join("rls_repo"));
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for (path, bytes) in &files {
+        scanner.add_file(path, bytes).expect("add_file");
+    }
+    let folder = parse_report(&scanner.finish().expect("finish"));
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|(p, b)| (p.clone(), String::from_utf8(b.clone()).expect("utf8")))
+        .collect();
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let direct = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
+    assert_eq!(folder, direct);
+    let found = rls_findings(&folder);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found.iter().any(|f| {
+        f.rule_id == zwei_code::rls::TABLE_WITHOUT_RLS_ID && f.severity == Severity::High
+    }));
+    assert!(found.iter().any(|f| {
+        f.rule_id == zwei_code::rls::RLS_ENABLED_LATER_ID && f.severity == Severity::Info
+    }));
+}
+
+#[test]
+fn paste_supabase_reports_high_and_keeps_suppressed_rls() {
+    let sql = read("paste/supabase_vulnerable.sql");
+    let report = parse_report(&paste("supabase_sql", &sql, "en").expect("paste"));
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == zwei_code::rls::TABLE_WITHOUT_RLS_ID)
+        .unwrap_or_else(|| panic!("RLS Finding missing: {:#?}", report.findings));
+    assert_eq!(finding.severity, Severity::High);
+    assert_eq!(
+        finding.location.as_ref().unwrap().file,
+        "supabase/migrations/pasted.sql"
+    );
+    assert!(
+        finding
+            .assumptions
+            .iter()
+            .any(|a| a.contains("CLI does not apply")),
+        "{:?}",
+        finding.assumptions
+    );
+
+    let suppressed_sql =
+        format!("-- zwei-ignore: client_exposure.supabase_table_without_rls false positive\n{sql}");
+    let suppressed = parse_report(&paste("supabase_sql", &suppressed_sql, "en").expect("paste"));
+    assert!(
+        suppressed
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::rls::TABLE_WITHOUT_RLS_ID),
+        "{:#?}",
+        suppressed.findings
+    );
+    let sup = suppressed
+        .suppressed
+        .iter()
+        .find(|s| s.rule_id == zwei_code::rls::TABLE_WITHOUT_RLS_ID)
+        .unwrap_or_else(|| panic!("suppressed RLS missing: {:#?}", suppressed.suppressed));
+    assert_eq!(sup.fingerprint, finding.fingerprint);
+}
+
+#[test]
+fn relabel_translates_both_rls_rule_ids() {
+    let en = scan_rls_repo("en");
+    let id = scan_rls_repo("id");
+    for rule_id in zwei_code::rls::RLS_RULE_IDS {
+        assert!(
+            en.findings.iter().any(|f| f.rule_id == rule_id),
+            "{rule_id} missing in en: {:#?}",
+            en.findings
+        );
+        assert!(
+            id.findings.iter().any(|f| f.rule_id == rule_id),
+            "{rule_id} missing in id: {:#?}",
+            id.findings
+        );
+    }
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&en).unwrap(), "id").unwrap()),
+        id
+    );
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&id).unwrap(), "en").unwrap()),
+        en
     );
 }
 

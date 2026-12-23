@@ -350,3 +350,23 @@ write(
     { name: "empty.txt", method: 8, data: Buffer.alloc(0) },
   ]),
 );
+
+// Supabase RLS findings must be the same from a folder, a ZIP and scan_files.
+write(
+  "rls.zip",
+  buildZip([
+    { name: "README.md", data: text("RLS fixture\n") },
+    {
+      name: "supabase/migrations/01_x.sql",
+      method: 8,
+      data: text(
+        "create table public.a (id int);\ncreate table public.b (id int);\n",
+      ),
+    },
+    {
+      name: "supabase/migrations/02_y.sql",
+      method: 8,
+      data: text("alter table public.b enable row level security;\n"),
+    },
+  ]),
+);

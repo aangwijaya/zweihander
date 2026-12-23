@@ -1,0 +1,6 @@
+services:
+  db:
+    image: postgres:16
+    command: ["sh", "-c", "run --password _FAKE_mcp_value_one"]
+    ports:
+      - "0.0.0.0:5432:5432"

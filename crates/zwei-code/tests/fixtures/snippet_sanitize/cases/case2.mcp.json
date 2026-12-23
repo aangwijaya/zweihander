@@ -1,0 +1,4 @@
+{"mcpServers": {"docs": {
+  "args": ["--api-key",
+    "_FAKE_mcp_value_one"]
+}}}

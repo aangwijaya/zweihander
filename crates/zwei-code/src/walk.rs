@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ignore::WalkBuilder;
@@ -28,6 +29,11 @@ pub struct Walked {
     pub files: Vec<PathBuf>,
     /// Files skipped, grouped by reason.
     pub skipped: Skipped,
+    /// Nested git repositories below the root that were left out, relative to
+    /// `root` and sorted. A directory below the root with an entry named
+    /// `.git` (directory, file, or symlink, never followed) is a nested
+    /// repository.
+    pub nested_repos: Vec<PathBuf>,
     /// True when the walk stopped early because [`WalkOpts::max_entries`] was
     /// reached.
     pub limit_reached: bool,
@@ -57,12 +63,26 @@ impl std::error::Error for WalkError {}
 /// The returned paths are relative to `root` and sorted. Hidden files such as
 /// `.env` and `.npmrc` are included; `.gitignore` is respected even when
 /// `root` is not inside a git repository. The `.git` directory and
-/// `node_modules`, `vendor`, `dist`, and `build` are skipped at any depth.
+/// `node_modules`, `vendor`, `dist`, and `build` are skipped at any depth. A
+/// directory below the root that contains a `.git` entry is a nested git
+/// repository: it is not descended and its relative path is listed in
+/// [`Walked::nested_repos`] (the root's own `.git` is handled as before).
 /// Symlinks are never followed, hard links are listed once, and the walk stops
 /// descending below [`WalkOpts::max_depth`]. Binary, oversized, minified,
 /// duplicate, and unreadable files are skipped and counted in [`Skipped`].
 /// Everything is read-only.
 pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
+    walk_with_tracked(root, opts, &[])
+}
+
+/// [`walk`] while walking nested repositories whose relative path is in
+/// `tracked` as usual (submodules listed in the root `.gitmodules`). Those
+/// paths are not reported in [`Walked::nested_repos`].
+pub(crate) fn walk_with_tracked(
+    root: &Path,
+    opts: &WalkOpts,
+    tracked: &[PathBuf],
+) -> Result<Walked, WalkError> {
     let meta = std::fs::metadata(root).map_err(|e| WalkError {
         path: root.to_path_buf(),
         reason: e.to_string(),
@@ -77,6 +97,10 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
     let max_depth = opts.max_depth;
     let too_deep = Arc::new(AtomicBool::new(false));
     let too_deep_flag = Arc::clone(&too_deep);
+    let tracked: HashSet<PathBuf> = tracked.iter().filter_map(|p| normalize_rel(p)).collect();
+    let nested_repos = Arc::new(Mutex::new(Vec::new()));
+    let nested_flag = Arc::clone(&nested_repos);
+    let root_for_filter = root.to_path_buf();
 
     let mut builder = WalkBuilder::new(root);
     builder
@@ -96,14 +120,43 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
                 too_deep_flag.store(true, Ordering::Relaxed);
                 return false;
             }
-            // Prune directories we never scan. The root (depth 0) is never
-            // filtered, so a root named e.g. `node_modules` is still walked.
-            entry.file_type().is_none_or(|ft| !ft.is_dir()) || !is_pruned_dir(entry.file_name())
+            // The root (depth 0) is never filtered, so a root named e.g.
+            // `node_modules` is still walked and its own `.git` is handled as
+            // before.
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_none_or(|ft| !ft.is_dir()) {
+                return true;
+            }
+            // Prune directories we never scan.
+            if is_pruned_dir(entry.file_name()) {
+                return false;
+            }
+            // A directory below the root containing a `.git` entry (any
+            // type, checked without following symlinks) is a nested
+            // repository: skip it unless the root `.gitmodules` tracks it.
+            if std::fs::symlink_metadata(entry.path().join(".git")).is_ok() {
+                let rel = entry
+                    .path()
+                    .strip_prefix(&root_for_filter)
+                    .unwrap_or_else(|_| entry.path());
+                if tracked.contains(rel) {
+                    return true;
+                }
+                nested_flag
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(rel.to_path_buf());
+                return false;
+            }
+            true
         });
 
     let mut walked = Walked {
         files: Vec::new(),
         skipped: Skipped::default(),
+        nested_repos: Vec::new(),
         limit_reached: false,
         depth_limit_reached: false,
     };
@@ -199,8 +252,25 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
     }
 
     walked.files.sort();
+    let mut nested = nested_repos.lock().unwrap_or_else(|e| e.into_inner());
+    walked.nested_repos = std::mem::take(&mut *nested);
+    walked.nested_repos.sort();
     walked.depth_limit_reached = too_deep.load(Ordering::Relaxed);
     Ok(walked)
+}
+
+/// Normalizes a relative path to its normal components; `None` for an
+/// absolute path or one with `..`.
+fn normalize_rel(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 pub(crate) enum ReadError {

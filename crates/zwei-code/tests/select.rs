@@ -328,7 +328,7 @@ fn scan_files_uses_the_injected_clock() {
 }
 
 #[test]
-fn select_applies_the_exclude_file_of_a_nested_checkout_like_walk() {
+fn select_applies_the_exclude_file_of_a_nested_checkout() {
     let tmp = Tmp::new();
     let root = tmp.root("nested-checkout");
     write_str(&root, ".gitignore", "*.log\n");
@@ -354,9 +354,31 @@ fn select_applies_the_exclude_file_of_a_nested_checkout_like_walk() {
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(selected, names(&walked), "select must match walk");
+    // The CLI walk skips the nested repository `lib` entirely (#174). The
+    // flat-listing select has no `.gitmodules` content or skipped notice, so
+    // it still selects files inside `lib` and applies its exclude file.
+    let walked_names = names(&walked);
+    assert_eq!(
+        walked_names,
+        vec![
+            ".gitignore".to_string(),
+            "docs/b.md".to_string(),
+            "docs/exclude/.gitignore".to_string(),
+            "local.txt".to_string(),
+        ]
+    );
+    let selected_outside_nested: Vec<String> = selected
+        .iter()
+        .filter(|p| !p.starts_with("lib/"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        selected_outside_nested, walked_names,
+        "select must match walk outside nested repositories"
+    );
     assert!(selected.contains(&"local.txt".to_string()));
     assert!(selected.contains(&"docs/b.md".to_string()));
+    assert!(selected.contains(&"lib/kept.txt".to_string()));
     assert!(!selected.contains(&"lib/local.txt".to_string()));
     assert!(!selected.contains(&"docs/exclude/a.md".to_string()));
 }

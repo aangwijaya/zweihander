@@ -21,6 +21,7 @@ use zwei_core::{Area, Category, Finding, Location};
 
 pub use crate::rules::Lang;
 use crate::rules::Rule;
+use crate::sanitize;
 
 /// Lines before and after a match searched for `not_pattern`.
 const NOT_PATTERN_WINDOW: usize = 20;
@@ -111,9 +112,14 @@ pub fn scan_text(rules: &[Rule], rel_path: &str, text: &str, lang: Lang) -> Vec<
     let mut secrets: Vec<&str> = hits.iter().filter_map(|h| h.secret).collect();
     secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
     secrets.dedup();
+    let values = if hits.is_empty() {
+        Vec::new()
+    } else {
+        sanitize::separated_values(text)
+    };
 
     hits.iter()
-        .map(|h| build(h, rel_path, text, &lines, &secrets, lang))
+        .map(|h| build(h, rel_path, text, &lines, &secrets, &values, lang))
         .collect()
 }
 
@@ -133,6 +139,7 @@ fn build(
     text: &str,
     lines: &LineIndex,
     secrets: &[&str],
+    values: &[sanitize::Span],
     lang: Lang,
 ) -> Finding {
     let Hit {
@@ -142,7 +149,7 @@ fn build(
         secret,
     } = *hit;
     let column = text[lines.start(line)..whole.start()].chars().count() + 1;
-    let snippet = masked_snippet(text, lines, line, secrets);
+    let snippet = masked_snippet(text, lines, line, secrets, values);
     let line_no = to_u32(line + 1);
 
     let mut b = Finding::new(
@@ -177,11 +184,9 @@ fn build(
         b.matched(Matched::Secret(secret))
             .evidence(&escape_invisible(&mask(secret)))
     } else {
+        let masked = sanitize::masked_range(text, whole.start(), whole.end(), secrets, values);
         b.matched(Matched::Plain(whole.as_str()))
-            .evidence(&truncate(
-                &escape_invisible(&mask_all(whole.as_str(), secrets)),
-                EVIDENCE_MAX,
-            ))
+            .evidence(&truncate(&escape_invisible(&masked), EVIDENCE_MAX))
     };
     if let Some(a) = &rule.assumption {
         b = b.assume(a);
@@ -191,9 +196,16 @@ fn build(
 
 /// ±2 lines around `line`, widened to whole lines of any occurrence of a
 /// secret that overlaps them (a multi-line key), with every occurrence of
-/// every secret in `secrets` replaced by its mask before lines are cut to
-/// length.
-fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) -> Vec<String> {
+/// every secret in `secrets` and every sensitive value replaced by its mask
+/// before lines are cut to length. `values` holds the ranges of `text` that
+/// only the whole file shows to be sensitive.
+fn masked_snippet(
+    text: &str,
+    lines: &LineIndex,
+    line: usize,
+    secrets: &[&str],
+    values: &[sanitize::Span],
+) -> Vec<String> {
     let (lo, hi) = lines.context(line);
     let mut start = lines.start(lo);
     let mut end = lines.end(hi);
@@ -213,27 +225,13 @@ fn masked_snippet(text: &str, lines: &LineIndex, line: usize, secrets: &[&str]) 
         }
         (start, end) = (s, e);
     }
-    mask_all(&text[start..end], secrets)
+    sanitize::masked_range(text, start, end, secrets, values)
         .split('\n')
         .map(|l| {
-            truncate(
-                &escape_invisible(l.strip_suffix('\r').unwrap_or(l)),
-                SNIPPET_LINE_MAX,
-            )
+            let line = l.strip_suffix('\r').unwrap_or(l);
+            truncate(&escape_invisible(line), SNIPPET_LINE_MAX)
         })
         .collect()
-}
-
-/// `s` with every occurrence of every secret replaced by its mask. `secrets`
-/// is ordered longest first.
-fn mask_all(s: &str, secrets: &[&str]) -> String {
-    let mut out = s.to_string();
-    for secret in secrets {
-        if out.contains(secret) {
-            out = out.replace(secret, &mask(secret));
-        }
-    }
-    out
 }
 
 pub use zwei_core::text::escape_invisible;
