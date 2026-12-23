@@ -17,6 +17,7 @@ use zwei_host::parse::sshd::{
 };
 use zwei_host::rules::ssh::{
     NO_CLOUD_FIREWALL_ASSUMPTION, SKIPPED_INCLUDE_ASSUMPTION,
+    SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION, SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION,
     empty_passwords_reachable_from_internet, sshd_listens_non_loopback,
 };
 use zwei_host::rules::{self, ssh as ssh_rules};
@@ -724,6 +725,158 @@ fn parser_limits_include_depth_to_eight() {
         config.get("PermitRootLogin").is_none(),
         "depth 9 must not be read: {config:#?}"
     );
+    assert!(
+        config
+            .skipped_includes
+            .iter()
+            .any(|s| s.path == "/etc/ssh/deep/9.conf"),
+        "the Include past the depth limit must be recorded: {:#?}",
+        config.skipped_includes
+    );
+}
+
+#[test]
+fn parser_matches_bracket_globs_in_includes() {
+    let root = temp_dir("include-bracket");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/1[0-2]-?.conf sshd_config.d/2[!1]-?.conf sshd_config.d/6[0-1].conf\n",
+    )
+    .unwrap();
+    for (name, text) in [
+        ("10-a.conf", "PermitRootLogin no\n"),
+        ("11-b.conf", "MaxAuthTries 3\n"),
+        ("13-c.conf", "PermitEmptyPasswords yes\n"),
+        ("20-d.conf", "PermitUserEnvironment yes\n"),
+        ("21-e.conf", "X11Forwarding yes\n"),
+        ("60.conf", "PasswordAuthentication no\n"),
+        ("62.conf", "PermitEmptyPasswords yes\n"),
+    ] {
+        fs::write(root.join("etc/ssh/sshd_config.d").join(name), text).unwrap();
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("parse bracket include");
+    assert_eq!(config.value("PermitRootLogin"), Some("no"), "{config:#?}");
+    assert_eq!(config.value("MaxAuthTries"), Some("3"), "{config:#?}");
+    assert_eq!(
+        config.value("PermitUserEnvironment"),
+        Some("yes"),
+        "{config:#?}"
+    );
+    assert_eq!(
+        config.value("PasswordAuthentication"),
+        Some("no"),
+        "{config:#?}"
+    );
+    assert!(
+        config.value("PermitEmptyPasswords").is_none(),
+        "13-c.conf and 62.conf are outside the bracket patterns: {config:#?}"
+    );
+    assert!(
+        config.value("X11Forwarding").is_none(),
+        "21-e.conf is excluded by [!1]: {config:#?}"
+    );
+}
+
+#[test]
+fn parser_records_an_unreadable_glob_directory() {
+    let root = temp_dir("include-unreadable-dir");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\n",
+    )
+    .unwrap();
+    let dir = root.join("etc/ssh/sshd_config.d");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_err() {
+        let runner = CannedRunner::new();
+        let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+        let config = parse_sshd_config(&ctx).expect("unreadable include dir must not abort");
+        assert_eq!(config.value("PermitEmptyPasswords"), Some("no"));
+        assert!(
+            config
+                .skipped_includes
+                .iter()
+                .any(|s| s.path == "/etc/ssh/sshd_config.d"),
+            "{:#?}",
+            config.skipped_includes
+        );
+    } else {
+        eprintln!("skipping unreadable directory check: process can read mode 000 directories");
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A missing directory, or a file in its place, is not a skipped Include.
+    for name in ["missing", "file"] {
+        let root = temp_dir(&format!("include-{name}-dir"));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "Include sshd_config.d/*.conf\n",
+        )
+        .unwrap();
+        if name == "file" {
+            fs::write(root.join("etc/ssh/sshd_config.d"), "x\n").unwrap();
+        }
+        let runner = CannedRunner::new();
+        let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+        let config = parse_sshd_config(&ctx).expect("parse");
+        assert!(config.skipped_includes.is_empty(), "{name}: {config:#?}");
+    }
+}
+
+#[test]
+fn a_symlinked_include_directory_is_still_read() {
+    let root = temp_dir("include-symlink-dir");
+    fs::create_dir_all(root.join("etc/ssh/real.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitRootLogin no\nPermitEmptyPasswords no\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("etc/ssh/real.d/10-extra.conf"),
+        "PermitRootLogin yes\nPermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    symlink("real.d", root.join("etc/ssh/sshd_config.d")).unwrap();
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root.clone(), nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("parse");
+    assert!(config.skipped_includes.is_empty(), "{config:#?}");
+    let findings = run_with_runner("ssh.config", &root, &CannedRunner::new());
+    for key in ["PermitRootLogin", "PermitEmptyPasswords"] {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.status == Status::Fail && evidence(f).contains(key)),
+            "{key} must fail: {findings:#?}"
+        );
+    }
+}
+
+#[test]
+fn include_glob_with_many_stars_stays_fast() {
+    let root = temp_dir("include-many-stars");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*a*a*a*a*a*b\nInclude sshd_config.d/*a*a*c\n",
+    )
+    .unwrap();
+    for (tail, text) in [("", "MaxAuthTries 9\n"), ("c", "MaxAuthTries 3\n")] {
+        let name = format!("{}{tail}", "a".repeat(150));
+        fs::write(root.join("etc/ssh/sshd_config.d").join(name), text).unwrap();
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let start = std::time::Instant::now();
+    let config = parse_sshd_config(&ctx).expect("parse");
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    assert_eq!(config.value("MaxAuthTries"), Some("3"));
 }
 
 #[test]
@@ -919,4 +1072,208 @@ fn host_key_remediation_is_hybrid_in_both_languages() {
             "{text}"
         );
     }
+}
+
+const PROC_TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+fn tcp_listener(port: u16) -> String {
+    format!(
+        "{PROC_TCP_HEADER}   0: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+fn tcp6_listener(port: u16) -> String {
+    format!(
+        "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 00000000000000000000000000000000:{port:04X} 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProcTable {
+    Tcp,
+    Tcp6,
+}
+
+fn listens_on(tag: &str, config: &str, table: ProcTable, port: u16) -> bool {
+    let root = ssh_tree(tag, config, Some("1:10.0p1-1"));
+    fs::create_dir_all(root.join("proc/net")).expect("mkdir proc/net");
+    match table {
+        ProcTable::Tcp => {
+            fs::write(root.join("proc/net/tcp"), tcp_listener(port)).expect("write tcp");
+        }
+        ProcTable::Tcp6 => {
+            fs::write(root.join("proc/net/tcp"), PROC_TCP_HEADER).expect("write tcp");
+            fs::write(root.join("proc/net/tcp6"), tcp6_listener(port)).expect("write tcp6");
+        }
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    sshd_listens_non_loopback(&ctx)
+}
+
+#[test]
+fn sshd_ports_follow_listen_address_forms_and_port_defaults() {
+    assert!(listens_on(
+        "port-v4",
+        "ListenAddress 192.0.2.10\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-v4-explicit",
+        "ListenAddress 192.0.2.10:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(!listens_on(
+        "port-v4-explicit-no-default",
+        "ListenAddress 192.0.2.10:2222\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-v6",
+        "ListenAddress 2001:db8::10\n",
+        ProcTable::Tcp6,
+        22
+    ));
+    assert!(!listens_on(
+        "port-v6-no-last-colon",
+        "ListenAddress 2001:db8::10\n",
+        ProcTable::Tcp6,
+        10
+    ));
+    assert!(listens_on(
+        "port-v6-bracket",
+        "ListenAddress [2001:db8::10]\n",
+        ProcTable::Tcp6,
+        22
+    ));
+    assert!(listens_on(
+        "port-v6-bracket-port",
+        "ListenAddress [2001:db8::10]:2222\n",
+        ProcTable::Tcp6,
+        2222
+    ));
+    assert!(listens_on(
+        "port-host",
+        "ListenAddress ssh.example.test:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-rdomain",
+        "ListenAddress 192.0.2.10:2222 rdomain 5\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(!listens_on(
+        "port-rdomain-no-default",
+        "ListenAddress 192.0.2.10:2222 rdomain 5\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-rdomain-default",
+        "ListenAddress 192.0.2.10 rdomain 5\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-one",
+        "ListenAddress 192.0.2.10\nPort 2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-two-first",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-two-second",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+    assert!(!listens_on(
+        "port-two-no-default",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(!listens_on(
+        "port-ignored-when-explicit",
+        "ListenAddress 192.0.2.10:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+    assert!(listens_on(
+        "port-explicit",
+        "ListenAddress 192.0.2.10:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-mixed-default",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-mixed-explicit",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-mixed-with-port",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+}
+
+#[test]
+fn sshd_listens_non_loopback_is_true_only_for_a_certain_yes() {
+    let root = ssh_tree(
+        "listener-incomplete",
+        "PermitEmptyPasswords yes\nPort 22\n",
+        Some("1:10.0p1-1"),
+    );
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(root.join("proc/net/tcp"), "").unwrap();
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    assert!(!sshd_listens_non_loopback(&ctx));
+    assert!(empty_passwords_reachable_from_internet(&ctx));
+
+    let root = ssh_tree(
+        "listener-good-and-broken",
+        "PermitEmptyPasswords yes\nPort 22\n",
+        Some("1:10.0p1-1"),
+    );
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        format!("{}   0: 0000000Z:0016 00000000:0000 0A\n", tcp_listener(22)),
+    )
+    .unwrap();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    assert!(sshd_listens_non_loopback(&ctx));
+    assert!(empty_passwords_reachable_from_internet(&ctx));
+}
+
+#[test]
+fn new_assumption_texts_are_public_constants() {
+    assert_eq!(NO_CLOUD_FIREWALL_ASSUMPTION, "no cloud firewall");
+    assert_eq!(
+        SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION,
+        "sshd listens on a non-loopback address"
+    );
+    assert_eq!(
+        SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION,
+        "sshd allows empty passwords"
+    );
 }

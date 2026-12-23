@@ -3,8 +3,9 @@
 mod common;
 
 use std::fs;
+use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{copy_fixture, fixture, my_uid};
 use zwei_core::{Area, Category, Confidence, Exposure, Finding, Lang, Severity, Status};
@@ -833,4 +834,636 @@ fn sudo_nopasswd_does_not_pass_when_a_file_could_not_be_read() {
             .iter()
             .any(|f| f.status == Status::Skipped && f.needs_root)
     );
+}
+
+const A_NO_CLOUD_FIREWALL: &str = "no cloud firewall";
+const B_NON_LOOPBACK: &str = "sshd listens on a non-loopback address";
+const C_EMPTY_PASSWORDS: &str = "sshd allows empty passwords";
+
+const TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+fn endpoint(addr: &str, port: u16) -> String {
+    let ip: IpAddr = addr.parse().expect("test address");
+    let hex = match ip {
+        IpAddr::V4(v4) => format!("{:08X}", u32::from_ne_bytes(v4.octets())),
+        IpAddr::V6(v6) => v6
+            .octets()
+            .chunks(4)
+            .map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+            .collect::<String>(),
+    };
+    format!("{hex}:{port:04X}")
+}
+
+fn tcp_row(local: &str) -> String {
+    format!(
+        "   0: {local} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+fn tcp6_row(local: &str) -> String {
+    format!(
+        "   0: {local} 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+fn tcp_with(rows: &[String]) -> String {
+    let mut out = String::from(TCP_HEADER);
+    for row in rows {
+        out.push_str(row);
+    }
+    out
+}
+
+fn broken_row(token: &str) -> String {
+    format!(
+        "   0: {token}:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+fn shadow_with_empties(names: &[&str]) -> String {
+    let mut out = String::from(
+        "root:$6$FAKEsalt$FAKErootHASH:19000:0:99999:7:::\ndavid:!$6$FAKEsalt$FAKEdavidHASH:19000:0:99999:7:::\n",
+    );
+    for name in names {
+        out.push_str(&format!("{name}::19000:0:99999:7:::\n"));
+    }
+    out
+}
+
+fn finding_for_alice_in(root: &Path) -> Finding {
+    let findings = run("accounts.empty_password", root, nonroot_uid());
+    let mut fails: Vec<Finding> = findings
+        .into_iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 1, "{fails:#?}");
+    fails.pop().expect("one fail")
+}
+
+fn assert_account(f: &Finding, exposure: Exposure, confidence: Confidence, assumptions: &[&str]) {
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert_eq!(f.exposure, exposure, "{f:#?}");
+    assert_eq!(f.confidence, confidence, "{f:#?}");
+    assert!(f.evidence.iter().any(|e| e.contains("alice")), "{f:#?}");
+    let mut got = f.assumptions.clone();
+    got.sort();
+    let mut want: Vec<String> = assumptions.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(got, want, "{f:#?}");
+}
+
+fn check_files(
+    files: &[(&str, &str)],
+    exposure: Exposure,
+    confidence: Confidence,
+    assumptions: &[&str],
+    fingerprints: &mut Vec<String>,
+) {
+    let root = tree_with("empty_password_vulnerable", files);
+    let f = finding_for_alice_in(&root);
+    assert_account(&f, exposure, confidence, assumptions);
+    fingerprints.push(f.fingerprint);
+}
+
+fn symlinked_config_root(files: &[(&str, &str)], target: &str) -> PathBuf {
+    let root = tree_with("empty_password_vulnerable", files);
+    fs::create_dir_all(root.join("etc/ssh")).unwrap();
+    fs::write(root.join("etc/ssh/real_config"), target).unwrap();
+    std::os::unix::fs::symlink("real_config", root.join("etc/ssh/sshd_config")).unwrap();
+    root
+}
+
+fn refused_include_root(files: &[(&str, &str)], target: &str) -> PathBuf {
+    let root = tree_with("empty_password_vulnerable", files);
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(root.join("etc/ssh/real_include.conf"), target).unwrap();
+    std::os::unix::fs::symlink(
+        "../real_include.conf",
+        root.join("etc/ssh/sshd_config.d/10.conf"),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn empty_password_exposure_rows_match_expected() {
+    let mut fingerprints = Vec::new();
+    let yes = "PermitEmptyPasswords yes\nPort 22\n";
+
+    // ListenAddress IPv6 without a port uses the default port 22.
+    let tcp6 = tcp_with(&[tcp6_row(&endpoint("2001:db8::10", 22))]);
+    check_files(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "PermitEmptyPasswords yes\nListenAddress 2001:db8::10\n",
+            ),
+            ("proc/net/tcp6", tcp6.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // A ListenAddress without a port keeps the default even when another
+    // ListenAddress carries a port.
+    let tcp = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]);
+    check_files(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "PermitEmptyPasswords yes\nListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\n",
+            ),
+            ("proc/net/tcp", tcp.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // tcp without a header: sshd in the first row.
+    let no_header = tcp_row(&endpoint("0.0.0.0", 22));
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", yes),
+            ("proc/net/tcp", no_header.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // tcp loopback only, tcp6 without a header, sshd on [::]:22.
+    let tcp_loopback_only = tcp_with(&[tcp_row(&endpoint("127.0.0.1", 22))]);
+    let tcp6_no_header = tcp6_row(&endpoint("::", 22));
+    check_files(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "PermitEmptyPasswords yes\nListenAddress [::]\n",
+            ),
+            ("proc/net/tcp", tcp_loopback_only.as_str()),
+            ("proc/net/tcp6", tcp6_no_header.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // tcp empty (0 bytes).
+    check_files(
+        &[("etc/ssh/sshd_config", yes), ("proc/net/tcp", "")],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+        &mut fingerprints,
+    );
+
+    // tcp missing.
+    check_files(
+        &[("etc/ssh/sshd_config", yes)],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+        &mut fingerprints,
+    );
+
+    // sshd row cut after the port.
+    let cut = format!("{TCP_HEADER}   0: 00000000:0016 00000000:0000\n");
+    check_files(
+        &[("etc/ssh/sshd_config", yes), ("proc/net/tcp", cut.as_str())],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+        &mut fingerprints,
+    );
+
+    // sshd row with a damaged address.
+    let damaged = tcp_with(&[broken_row("0000000Z")]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", yes),
+            ("proc/net/tcp", damaged.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+        &mut fingerprints,
+    );
+
+    // tcp loopback only, tcp6 with a broken row.
+    let tcp6_broken = tcp_with(&[broken_row("0000000Z")]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", yes),
+            ("proc/net/tcp", tcp_loopback_only.as_str()),
+            ("proc/net/tcp6", tcp6_broken.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+        &mut fingerprints,
+    );
+
+    // sshd_config refused as a symlink; PermitEmptyPasswords yes is inside
+    // the refused file.
+    let root = symlinked_config_root(
+        &[("proc/net/tcp", tcp.as_str())],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+    fingerprints.push(f.fingerprint);
+
+    // An Include file that is refused, carrying PermitEmptyPasswords yes.
+    let main_with_include = "Include sshd_config.d/*.conf\nPort 22\n";
+    let root = refused_include_root(
+        &[
+            ("etc/ssh/sshd_config", main_with_include),
+            ("proc/net/tcp", tcp.as_str()),
+        ],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+    fingerprints.push(f.fingerprint);
+
+    // The refused Include can also carry the port: another non-loopback
+    // listener on port 2222 leaves the port unknown too.
+    let other_port = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 2222))]);
+    let root = refused_include_root(
+        &[
+            ("etc/ssh/sshd_config", main_with_include),
+            ("proc/net/tcp", other_port.as_str()),
+        ],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK, C_EMPTY_PASSWORDS],
+    );
+    fingerprints.push(f.fingerprint);
+
+    assert!(!fingerprints.is_empty());
+    for fp in &fingerprints {
+        assert_eq!(fp, &fingerprints[0], "fingerprint changed across rows");
+    }
+}
+
+#[test]
+fn empty_password_exposure_keeps_correct_cases() {
+    let mut fingerprints = Vec::new();
+
+    // sshd on 0.0.0.0:22.
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            (
+                "proc/net/tcp",
+                tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]).as_str(),
+            ),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // ListenAddress [::]:2222 and sshd there.
+    let tcp6 = tcp_with(&[tcp6_row(&endpoint("::", 2222))]);
+    check_files(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "PermitEmptyPasswords yes\nListenAddress [::]:2222\n",
+            ),
+            ("proc/net/tcp6", tcp6.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+
+    // All tables complete, sshd on loopback only.
+    let tcp_loop = tcp_with(&[tcp_row(&endpoint("127.0.0.1", 22))]);
+    let tcp6_loop = tcp_with(&[tcp6_row(&endpoint("::1", 22))]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", tcp_loop.as_str()),
+            ("proc/net/tcp6", tcp6_loop.as_str()),
+        ],
+        Exposure::Local,
+        Confidence::High,
+        &[],
+        &mut fingerprints,
+    );
+
+    // All tables complete, no sshd socket.
+    let headers = TCP_HEADER.to_string();
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", headers.as_str()),
+            ("proc/net/tcp6", headers.as_str()),
+        ],
+        Exposure::Local,
+        Confidence::High,
+        &[],
+        &mut fingerprints,
+    );
+
+    // PermitEmptyPasswords no, config fully read, tables damaged.
+    let damaged = tcp_with(&[broken_row("0000000Z")]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords no\nPort 22\n"),
+            ("proc/net/tcp", damaged.as_str()),
+            ("proc/net/tcp6", damaged.as_str()),
+        ],
+        Exposure::Local,
+        Confidence::High,
+        &[],
+        &mut fingerprints,
+    );
+
+    // No sshd_config, even with a non-loopback listener on port 22.
+    let tcp = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]);
+    check_files(
+        &[("proc/net/tcp", tcp.as_str())],
+        Exposure::Local,
+        Confidence::High,
+        &[],
+        &mut fingerprints,
+    );
+
+    for fp in &fingerprints {
+        assert_eq!(fp, &fingerprints[0], "fingerprint changed across cases");
+    }
+}
+
+#[test]
+fn empty_password_exposure_handles_unknown_port_and_mixed_rows() {
+    // sshd_config refused and every listener on loopback: local.
+    let tcp_loop = tcp_with(&[tcp_row(&endpoint("127.0.0.1", 22))]);
+    let root = symlinked_config_root(
+        &[("proc/net/tcp", tcp_loop.as_str())],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(&f, Exposure::Local, Confidence::High, &[]);
+
+    // PermitEmptyPasswords yes, config fully read, only non-loopback listener
+    // is on another port: local.
+    let mut fingerprints = Vec::new();
+    let other_port = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 2222))]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", other_port.as_str()),
+        ],
+        Exposure::Local,
+        Confidence::High,
+        &[],
+        &mut fingerprints,
+    );
+
+    // A good sshd row next to a broken row is still a yes.
+    let mixed = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22)), broken_row("0000000Z")]);
+    check_files(
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", mixed.as_str()),
+        ],
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+        &mut fingerprints,
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_for_refused_config_on_other_port() {
+    let other_port = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 2222))]);
+    let root = symlinked_config_root(
+        &[("proc/net/tcp", other_port.as_str())],
+        "PermitEmptyPasswords yes\nPort 22\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_is_skipped_with_explicit_no() {
+    let tcp = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]);
+    let root = refused_include_root(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\nPort 22\n",
+            ),
+            ("proc/net/tcp", tcp.as_str()),
+        ],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_tcp6_is_refused() {
+    let tcp_loopback = tcp_with(&[tcp_row(&endpoint("127.0.0.1", 22))]);
+    let root = tree_with(
+        "empty_password_vulnerable",
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", tcp_loopback.as_str()),
+        ],
+    );
+    fs::write(root.join("proc/net/real_tcp6"), TCP_HEADER).unwrap();
+    std::os::unix::fs::symlink("real_tcp6", root.join("proc/net/tcp6")).unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_depth_is_cut_off() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/deep")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include deep/1.conf\nPermitEmptyPasswords no\nPort 22\n",
+    )
+    .unwrap();
+    for i in 1..=8 {
+        fs::write(
+            root.join(format!("etc/ssh/deep/{i}.conf")),
+            format!("Include deep/{}.conf\n", i + 1),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("etc/ssh/deep/9.conf"),
+        "PermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_dir_is_unreadable() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\nPort 22\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let dir = root.join("etc/ssh/sshd_config.d");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        eprintln!("skipping: process can read mode 000 directories");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let f = finding_for_alice_in(&root);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_follows_bracket_glob_include() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/1[0].conf\nPort 22\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config.d/10.conf"),
+        "PermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+    );
+}
+
+#[test]
+fn empty_password_exposure_is_the_same_for_every_empty_account() {
+    let shadow = shadow_with_empties(&["alice", "bob"]);
+    let root = tree_with(
+        "empty_password_vulnerable",
+        &[
+            ("etc/shadow", shadow.as_str()),
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", ""),
+        ],
+    );
+    let findings = run("accounts.empty_password", &root, nonroot_uid());
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    for f in &fails {
+        assert_eq!(f.exposure, Exposure::Internet, "{f:#?}");
+        assert_eq!(f.confidence, Confidence::Medium, "{f:#?}");
+        let mut got = f.assumptions.clone();
+        got.sort();
+        let mut want = vec![A_NO_CLOUD_FIREWALL.to_string(), B_NON_LOOPBACK.to_string()];
+        want.sort();
+        assert_eq!(got, want, "{f:#?}");
+    }
+    assert_eq!(fails[0].exposure, fails[1].exposure);
+}
+
+#[test]
+fn empty_password_finding_never_contains_damaged_row_text() {
+    let damaged = tcp_with(&[broken_row("FAKE_row_content")]);
+    let root = tree_with(
+        "empty_password_vulnerable",
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", damaged.as_str()),
+        ],
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+    );
+    let json = serde_json::to_string(&f).expect("json");
+    assert!(!json.contains("FAKE_row_content"), "{json}");
+    assert!(!format!("{f:?}").contains("FAKE_row_content"), "{f:?}");
 }
