@@ -3,6 +3,7 @@
 //! is filled by the node that adds the Rules using it.
 
 pub mod accounts;
+pub mod docker;
 pub mod nft;
 pub mod proc_net;
 pub mod sshd;

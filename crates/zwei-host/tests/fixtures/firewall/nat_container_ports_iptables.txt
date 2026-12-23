@@ -1,0 +1,6 @@
+-N DOCKER
+-A DOCKER ! -i br-FAKE0 -p tcp -m tcp --dport 2375 -j DNAT --to-destination 172.17.0.2:80
+-A DOCKER ! -i br-FAKE0 -p tcp -m tcp --dport 23 -j DNAT --to-destination 172.17.0.3:8080
+-A DOCKER ! -i br-FAKE0 -p tcp -m tcp --dport 8080 -j DNAT --to-destination 172.17.0.4:6379
+-A DOCKER ! -i br-FAKE0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.17.0.5:5432
+-A DOCKER -d 127.0.0.1/32 ! -i br-FAKE0 -p tcp -m tcp --dport 8081 -j DNAT --to-destination 172.17.0.6:6379

@@ -11,10 +11,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use zwei_core::text::escape_invisible;
-use zwei_core::{Category, Exposure, Finding, Severity};
+use zwei_core::{Category, Confidence, Exposure, Finding, Lang, Severity};
 
 use crate::ctx::{Ctx, ReadError};
 use crate::engine::{Rule, RuleDef};
+use crate::parse::docker::{
+    DEFAULT_CONFIG_FILE, DaemonConfig, DockerTls, assess_dockerd, config_file_from_cmdline,
+};
 use crate::parse::proc_net::{
     ProcNetEntry, ProcessInfo, Protocol, parse_proc_net_table, parse_socket_link, parse_status,
 };
@@ -82,8 +85,8 @@ static EXPOSED_SERVICES: RuleDef = RuleDef {
         "Layanan sensitif listen di alamat non-loopback",
     ),
     description: (
-        "Checks whether sensitive service ports listen on a non-loopback address: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, and admin panels such as Coolify 8000, Portainer 9000/9443, pgAdmin 5050 and Adminer/phpMyAdmin 8080. Exposure assumes no cloud firewall in front of the host.",
-        "Memeriksa apakah port layanan sensitif listen di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin seperti Coolify 8000, Portainer 9000/9443, pgAdmin 5050, serta Adminer/phpMyAdmin 8080. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
+        "Checks whether sensitive services listen on a non-loopback address on their default ports: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, and admin panels such as Coolify 8000, Portainer 9000/9443, pgAdmin 5050 and Adminer/phpMyAdmin 8080. The socket owner process is compared with the service's programs; a port alone is only a hint. Exposure assumes no cloud firewall in front of the host.",
+        "Memeriksa apakah layanan sensitif listen di alamat non-loopback pada port default-nya: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin seperti Coolify 8000, Portainer 9000/9443, pgAdmin 5050, serta Adminer/phpMyAdmin 8080. Proses pemilik socket dibandingkan dengan program layanan; nomor port hanya petunjuk. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
     ),
     remediation: (
         "Bind sensitive services to 127.0.0.1 or a private network, require authentication, and block their ports at the firewall; use SSH tunnels or a reverse proxy for remote access.",
@@ -115,91 +118,172 @@ static APP_ROOT: RuleDef = RuleDef {
 struct ServiceSpec {
     port: u16,
     name: &'static str,
-    severity: Severity,
+    programs: &'static [&'static str],
+    /// True only for Memcached 11211, the one service that also counts on UDP.
+    udp: bool,
 }
 
 const SENSITIVE_SERVICES: &[ServiceSpec] = &[
     ServiceSpec {
         port: 2375,
         name: "Docker API",
-        severity: Severity::Critical,
+        programs: &["dockerd"],
+        udp: false,
     },
     ServiceSpec {
         port: 2379,
         name: "etcd",
-        severity: Severity::Critical,
+        programs: &["etcd"],
+        udp: false,
     },
     ServiceSpec {
         port: 23,
         name: "Telnet",
-        severity: Severity::Critical,
+        programs: &["telnetd", "in.telnetd", "inetd", "xinetd"],
+        udp: false,
     },
     ServiceSpec {
         port: 3306,
         name: "MySQL",
-        severity: Severity::High,
+        programs: &["mysqld", "mariadbd"],
+        udp: false,
     },
     ServiceSpec {
         port: 5432,
         name: "PostgreSQL",
-        severity: Severity::High,
+        programs: &["postgres", "postmaster", "pgbouncer", "pgpool"],
+        udp: false,
     },
     ServiceSpec {
         port: 6379,
         name: "Redis",
-        severity: Severity::Critical,
+        programs: &["redis-server", "valkey-server", "keydb-server", "dragonfly"],
+        udp: false,
     },
     ServiceSpec {
         port: 27017,
         name: "MongoDB",
-        severity: Severity::Critical,
+        programs: &["mongod", "mongos"],
+        udp: false,
     },
     ServiceSpec {
         port: 9200,
         name: "Elasticsearch",
-        severity: Severity::High,
+        programs: &["elasticsearch", "opensearch"],
+        udp: false,
     },
     ServiceSpec {
         port: 11211,
         name: "Memcached",
-        severity: Severity::Critical,
+        programs: &["memcached"],
+        udp: true,
     },
     ServiceSpec {
         port: 5900,
         name: "VNC",
-        severity: Severity::High,
+        programs: &[
+            "Xvnc",
+            "Xtigervnc",
+            "Xtightvnc",
+            "x0vncserver",
+            "x11vnc",
+            "vino-server",
+            "wayvnc",
+            "krfb",
+            "gnome-remote-desktop-daemon",
+            "qemu-system-x86_64",
+            "qemu-system-aarch64",
+            "qemu-kvm",
+        ],
+        udp: false,
     },
     ServiceSpec {
         port: 8000,
         name: "Coolify",
-        severity: Severity::High,
+        programs: &[],
+        udp: false,
     },
     ServiceSpec {
         port: 9000,
         name: "Portainer",
-        severity: Severity::High,
+        programs: &["portainer"],
+        udp: false,
     },
     ServiceSpec {
         port: 9443,
         name: "Portainer",
-        severity: Severity::High,
+        programs: &["portainer"],
+        udp: false,
     },
     ServiceSpec {
         port: 5050,
         name: "pgAdmin",
-        severity: Severity::High,
+        programs: &["pgadmin4"],
+        udp: false,
     },
 ];
 
-/// Admin panels named only by their default port. These ports are also common
-/// for unrelated apps (Django and gunicorn on 8000, php-fpm and MinIO on 9000),
-/// so the name is an Assumption and confidence drops. 8080 is not listed: it
-/// is the default of too many servers (Tomcat, Jenkins, proxies) to name one.
-const PORT_ONLY_PANELS: [u16; 4] = [8000, 9000, 9443, 5050];
+/// Admin panels that are excluded from the Docker NAT default-port hint.
+pub(crate) const PANEL_PORTS: [u16; 4] = [8000, 9000, 9443, 5050];
 pub const PORT_ONLY_ASSUMPTION: &str = "service identified by its default port only";
+
+const PORT_ONLY_TITLE: (&str, &str) = (
+    "Sensitive service port is open on a non-loopback address",
+    "Port layanan sensitif terbuka di alamat non-loopback",
+);
+
+const NO_SERVICE_PASS: (&str, &str) = (
+    "/proc/net: no sensitive service was found on its default port on a non-loopback address",
+    "/proc/net: tidak ada layanan sensitif yang ditemukan di port default-nya di alamat non-loopback",
+);
+
+const DOCKER_OPEN_EVIDENCE: (&str, &str) = (
+    "dockerd TLS proof: client TLS verification (tlsverify) is not enabled for the Docker API",
+    "bukti TLS dockerd: verifikasi TLS klien (tlsverify) tidak aktif untuk Docker API",
+);
+
+const FORWARDERS: &[&str] = &[
+    "docker-proxy",
+    "rootlessport",
+    "rootlesskit",
+    "slirp4netns",
+    "pasta",
+    "pasta.avx2",
+    "conmon",
+    "systemd",
+    "sshd",
+    "sshd-session",
+    "ssh",
+    "socat",
+    "haproxy",
+    "envoy",
+    "traefik",
+    "stunnel",
+    "stunnel4",
+    "kube-proxy",
+];
 
 fn sensitive_service(port: u16) -> Option<&'static ServiceSpec> {
     SENSITIVE_SERVICES.iter().find(|s| s.port == port)
+}
+
+/// Service name for a default port when the transport protocol can carry it.
+/// All listed services use TCP; only Memcached 11211 also counts on UDP. An
+/// empty protocol (a NAT rule matching any protocol) allows the TCP services.
+pub(crate) fn default_port_service_name(port: u16, protocol: &str) -> Option<&'static str> {
+    let spec = sensitive_service(port)?;
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "tcp" | "" | "any" => Some(spec.name),
+        "udp" if spec.udp => Some(spec.name),
+        _ => None,
+    }
+}
+
+fn pick<'a>(lang: Lang, text: (&'a str, &'a str)) -> &'a str {
+    match lang {
+        Lang::En => text.0,
+        Lang::Id => text.1,
+    }
 }
 
 struct TableProblem {
@@ -536,25 +620,218 @@ fn listeners(ctx: &Ctx<'_>) -> Vec<Finding> {
     out
 }
 
-fn exposed_evidence(entry: &ProcNetEntry, spec: &ServiceSpec, owners: &[ProcessInfo]) -> String {
-    let mut line = format!(
-        "{} {} ({}): sensitive service exposed on non-loopback address; inode={}",
-        entry.table_name(),
-        endpoint(entry.local_addr, entry.local_port),
-        spec.name,
-        entry.inode
-    );
-    if let Some(p) = owners.first() {
-        line.push_str(&format!(
-            " pid={} name={} uid={}",
-            p.pid,
-            escape_invisible(&p.name),
-            p.uid
-        ));
-    } else {
-        line.push_str(&format!(" pid=? name=unknown uid={}", entry.uid));
+const PROGRAM_NAME_MAX: usize = 15;
+
+fn program_matches(ident: &str, program: &str, from_name: bool) -> bool {
+    if ident == program {
+        return true;
     }
-    line
+    from_name
+        && program.len() > PROGRAM_NAME_MAX
+        && program
+            .get(..PROGRAM_NAME_MAX)
+            .is_some_and(|prefix| ident == prefix)
+}
+
+fn owner_identifiers<'a>(scan: &'a ProcessScan, process: &'a ProcessInfo) -> Vec<(&'a str, bool)> {
+    let mut out = Vec::with_capacity(2);
+    if let Some(exe) = scan.exe_by_pid.get(&process.pid) {
+        out.push((exe.as_str(), false));
+    }
+    out.push((process.name.as_str(), true));
+    out
+}
+
+fn owner_matches_program(scan: &ProcessScan, process: &ProcessInfo, program: &str) -> bool {
+    owner_identifiers(scan, process)
+        .into_iter()
+        .any(|(ident, from_name)| program_matches(ident, program, from_name))
+}
+
+fn owner_matches_service(scan: &ProcessScan, process: &ProcessInfo, spec: &ServiceSpec) -> bool {
+    spec.programs
+        .iter()
+        .any(|program| owner_matches_program(scan, process, program))
+}
+
+fn ident_is_forwarder(ident: &str) -> bool {
+    FORWARDERS.contains(&ident)
+}
+
+fn ident_is_service_runtime(port: u16, ident: &str) -> bool {
+    match port {
+        9200 => ident == "java",
+        23 => ident == "busybox",
+        5050 => ident.starts_with("python") || ident.starts_with("gunicorn"),
+        8000 => ident.starts_with("php"),
+        _ => false,
+    }
+}
+
+enum OwnerClass<'a> {
+    Service(Vec<&'a ProcessInfo>),
+    Unknown(Vec<&'a ProcessInfo>),
+    Other,
+}
+
+fn classify_owners<'a>(
+    scan: &ProcessScan,
+    spec: &ServiceSpec,
+    owners: &'a [ProcessInfo],
+) -> OwnerClass<'a> {
+    if owners.is_empty() {
+        return OwnerClass::Unknown(Vec::new());
+    }
+    let mut matched = Vec::new();
+    let mut unknown = Vec::new();
+    for process in owners {
+        if owner_matches_service(scan, process, spec) {
+            matched.push(process);
+            continue;
+        }
+        if owner_identifiers(scan, process)
+            .into_iter()
+            .any(|(ident, _)| {
+                ident_is_forwarder(ident) || ident_is_service_runtime(spec.port, ident)
+            })
+        {
+            unknown.push(process);
+        }
+    }
+    if !matched.is_empty() {
+        OwnerClass::Service(matched)
+    } else if !unknown.is_empty() {
+        OwnerClass::Unknown(unknown)
+    } else {
+        OwnerClass::Other
+    }
+}
+
+fn read_process_cmdline(ctx: &Ctx<'_>, pid: u32) -> Option<Vec<u8>> {
+    let host = format!("/proc/{pid}/cmdline");
+    let path = Path::new(&host);
+    let meta = ctx.lstat(path).ok()?;
+    ctx.read_owned_by(path, meta.uid()).ok()
+}
+
+fn dockerd_tls_state(ctx: &Ctx<'_>, process: &ProcessInfo) -> DockerTls {
+    if process.uid != 0 {
+        return DockerTls::Unknown;
+    }
+    let Some(cmdline) = read_process_cmdline(ctx, process.pid) else {
+        return DockerTls::Unknown;
+    };
+    let config_file = match config_file_from_cmdline(&cmdline) {
+        Ok(path) => path,
+        Err(_) => return DockerTls::Unknown,
+    };
+    let explicit = config_file.is_some();
+    let path = config_file.as_deref().unwrap_or(DEFAULT_CONFIG_FILE);
+    let text = match ctx.read_text(Path::new(path)) {
+        Ok(text) => Some(text),
+        Err(ReadError::NotFound) => {
+            if explicit {
+                return DockerTls::Unknown;
+            }
+            None
+        }
+        Err(_) => return DockerTls::Unknown,
+    };
+    let config = match &text {
+        Some(text) => DaemonConfig::Text(text),
+        None => DaemonConfig::Missing,
+    };
+    assess_dockerd(&cmdline, config)
+}
+
+fn dockerd_tls_state_for(ctx: &Ctx<'_>, matched: &[&ProcessInfo]) -> DockerTls {
+    let mut state = DockerTls::Verified;
+    for process in matched {
+        match dockerd_tls_state(ctx, process) {
+            DockerTls::Open => return DockerTls::Open,
+            DockerTls::Unknown => state = DockerTls::Unknown,
+            DockerTls::Verified => {}
+        }
+    }
+    state
+}
+
+fn owner_suffix(entry: &ProcNetEntry, owners: &[&ProcessInfo]) -> String {
+    if owners.is_empty() {
+        return format!(" pid=? name=unknown uid={}", entry.uid);
+    }
+    let parts: Vec<String> = owners
+        .iter()
+        .map(|p| {
+            format!(
+                "pid={} name={} uid={}",
+                p.pid,
+                escape_invisible(&p.name),
+                p.uid
+            )
+        })
+        .collect();
+    format!(" {}", parts.join("; "))
+}
+
+fn exposed_evidence(
+    entry: &ProcNetEntry,
+    spec: &ServiceSpec,
+    owners: &[&ProcessInfo],
+    lang: Lang,
+) -> String {
+    let base = match lang {
+        Lang::En => format!(
+            "{} {} ({}): sensitive service exposed on non-loopback address; inode={}",
+            entry.table_name(),
+            endpoint(entry.local_addr, entry.local_port),
+            spec.name,
+            entry.inode
+        ),
+        Lang::Id => format!(
+            "{} {} ({}): layanan sensitif terbuka di alamat non-loopback; inode={}",
+            entry.table_name(),
+            endpoint(entry.local_addr, entry.local_port),
+            spec.name,
+            entry.inode
+        ),
+    };
+    format!("{base}{}", owner_suffix(entry, owners))
+}
+
+fn port_only_evidence(
+    entry: &ProcNetEntry,
+    spec: &ServiceSpec,
+    owners: &[&ProcessInfo],
+    lang: Lang,
+) -> String {
+    let base = match lang {
+        Lang::En => format!(
+            "{} {} ({}): port is open on a non-loopback address; matches the default port of {} only; inode={}",
+            entry.table_name(),
+            endpoint(entry.local_addr, entry.local_port),
+            spec.name,
+            spec.name,
+            entry.inode
+        ),
+        Lang::Id => format!(
+            "{} {} ({}): port terbuka di alamat non-loopback; hanya cocok port default {}; inode={}",
+            entry.table_name(),
+            endpoint(entry.local_addr, entry.local_port),
+            spec.name,
+            spec.name,
+            entry.inode
+        ),
+    };
+    format!("{base}{}", owner_suffix(entry, owners))
+}
+
+struct EndpointGroup<'a> {
+    spec: &'static ServiceSpec,
+    service_entry: Option<&'a ProcNetEntry>,
+    service_owners: Vec<&'a ProcessInfo>,
+    unknown_entry: Option<&'a ProcNetEntry>,
+    unknown_owners: Vec<&'a ProcessInfo>,
 }
 
 fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
@@ -567,44 +844,96 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
         if !entry.is_listening() || !is_non_loopback(entry.local_addr) {
             continue;
         }
-        if let Some(spec) = sensitive_service(entry.local_port) {
-            exposed.push((entry, spec));
+        let Some(spec) = sensitive_service(entry.local_port) else {
+            continue;
+        };
+        if entry.protocol == Protocol::Udp && !spec.udp {
+            continue;
         }
+        exposed.push((entry, spec));
     }
     let proc_scan = if exposed.is_empty() {
         ProcessScan::empty()
     } else {
         scan_processes(ctx)
     };
-    let mut out = Vec::new();
-    let mut seen_keys = BTreeSet::new();
+    let mut groups: BTreeMap<String, EndpointGroup<'_>> = BTreeMap::new();
     for (entry, spec) in exposed {
         let key = format!(
             "{} {}",
             entry.table_name(),
             endpoint(entry.local_addr, entry.local_port)
         );
-        if !seen_keys.insert(key.clone()) {
-            continue;
+        let owners = owners_for(&proc_scan, entry.inode);
+        match classify_owners(&proc_scan, spec, owners) {
+            OwnerClass::Other => {}
+            OwnerClass::Unknown(unknown) => {
+                let group = groups.entry(key).or_insert_with(|| EndpointGroup {
+                    spec,
+                    service_entry: None,
+                    service_owners: Vec::new(),
+                    unknown_entry: None,
+                    unknown_owners: Vec::new(),
+                });
+                if group.unknown_entry.is_none() {
+                    group.unknown_entry = Some(entry);
+                }
+                group.unknown_owners.extend(unknown);
+            }
+            OwnerClass::Service(matched) => {
+                let group = groups.entry(key).or_insert_with(|| EndpointGroup {
+                    spec,
+                    service_entry: None,
+                    service_owners: Vec::new(),
+                    unknown_entry: None,
+                    unknown_owners: Vec::new(),
+                });
+                if group.service_entry.is_none() {
+                    group.service_entry = Some(entry);
+                }
+                group.service_owners.extend(matched);
+            }
         }
-        let mut b = EXPOSED_SERVICES
-            .finding(ctx, Some(spec.severity), None, &key)
-            .assume(NO_CLOUD_FIREWALL_ASSUMPTION);
-        if PORT_ONLY_PANELS.contains(&spec.port) {
-            // Two independent guesses (reachability and which service it is):
-            // `assume` lowers confidence once per Finding, so set Low here.
-            b = b
+    }
+    let mut out = Vec::new();
+    for (key, group) in groups {
+        if let Some(entry) = group.service_entry {
+            let matched = group.service_owners;
+            let (severity, extra) = if group.spec.port == 2375 {
+                match dockerd_tls_state_for(ctx, &matched) {
+                    DockerTls::Open => (
+                        Severity::Critical,
+                        Some(pick(ctx.lang, DOCKER_OPEN_EVIDENCE)),
+                    ),
+                    DockerTls::Verified | DockerTls::Unknown => (Severity::High, None),
+                }
+            } else {
+                (Severity::High, None)
+            };
+            let mut b = EXPOSED_SERVICES
+                .finding(ctx, Some(severity), None, &key)
+                .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
+                .evidence(&exposed_evidence(entry, group.spec, &matched, ctx.lang));
+            if let Some(line) = extra {
+                b = b.evidence(line);
+            }
+            out.push(b.fail());
+        } else if let Some(entry) = group.unknown_entry {
+            let mut finding = EXPOSED_SERVICES
+                .finding(ctx, Some(Severity::Medium), None, &key)
+                .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
                 .assume(PORT_ONLY_ASSUMPTION)
-                .confidence(zwei_core::Confidence::Low);
+                .confidence(Confidence::Low)
+                .evidence(&port_only_evidence(
+                    entry,
+                    group.spec,
+                    &group.unknown_owners,
+                    ctx.lang,
+                ))
+                .fail();
+            finding.title = pick(ctx.lang, PORT_ONLY_TITLE).to_string();
+            out.push(finding);
         }
-        out.push(
-            b.evidence(&exposed_evidence(
-                entry,
-                spec,
-                owners_for(&proc_scan, entry.inode),
-            ))
-            .fail(),
-        );
     }
     let skipped = skipped_for_sources(&EXPOSED_SERVICES, ctx, &net);
     if out.is_empty() {
@@ -615,7 +944,7 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
             EXPOSED_SERVICES
                 .finding(ctx, None, None, "/proc/net")
                 .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
-                .evidence("/proc/net: no sensitive service listens on a non-loopback address")
+                .evidence(pick(ctx.lang, NO_SERVICE_PASS))
                 .pass(),
         ];
     }
