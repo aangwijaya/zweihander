@@ -238,8 +238,8 @@ const NO_SERVICE_PASS: (&str, &str) = (
 );
 
 const DOCKER_OPEN_EVIDENCE: (&str, &str) = (
-    "dockerd TLS proof: neither tlsverify nor tls is enabled for the Docker API",
-    "bukti TLS dockerd: tlsverify maupun tls tidak aktif untuk Docker API",
+    "dockerd TLS proof: client TLS verification (tlsverify) is not enabled for the Docker API",
+    "bukti TLS dockerd: verifikasi TLS klien (tlsverify) tidak aktif untuk Docker API",
 );
 
 const FORWARDERS: &[&str] = &[
@@ -267,8 +267,16 @@ fn sensitive_service(port: u16) -> Option<&'static ServiceSpec> {
     SENSITIVE_SERVICES.iter().find(|s| s.port == port)
 }
 
-pub(crate) fn default_port_service_name(port: u16) -> Option<&'static str> {
-    sensitive_service(port).map(|s| s.name)
+/// Service name for a default port when the transport protocol can carry it.
+/// All listed services use TCP; only Memcached 11211 also counts on UDP. An
+/// empty protocol (a NAT rule matching any protocol) allows the TCP services.
+pub(crate) fn default_port_service_name(port: u16, protocol: &str) -> Option<&'static str> {
+    let spec = sensitive_service(port)?;
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "tcp" | "" | "any" => Some(spec.name),
+        "udp" if spec.udp => Some(spec.name),
+        _ => None,
+    }
 }
 
 fn pick<'a>(lang: Lang, text: (&'a str, &'a str)) -> &'a str {
@@ -662,7 +670,7 @@ fn ident_is_service_runtime(port: u16, ident: &str) -> bool {
 
 enum OwnerClass<'a> {
     Service(Vec<&'a ProcessInfo>),
-    Unknown,
+    Unknown(Vec<&'a ProcessInfo>),
     Other,
 }
 
@@ -672,10 +680,10 @@ fn classify_owners<'a>(
     owners: &'a [ProcessInfo],
 ) -> OwnerClass<'a> {
     if owners.is_empty() {
-        return OwnerClass::Unknown;
+        return OwnerClass::Unknown(Vec::new());
     }
     let mut matched = Vec::new();
-    let mut unknown = false;
+    let mut unknown = Vec::new();
     for process in owners {
         if owner_matches_service(scan, process, spec) {
             matched.push(process);
@@ -687,13 +695,13 @@ fn classify_owners<'a>(
                 ident_is_forwarder(ident) || ident_is_service_runtime(spec.port, ident)
             })
         {
-            unknown = true;
+            unknown.push(process);
         }
     }
     if !matched.is_empty() {
         OwnerClass::Service(matched)
-    } else if unknown {
-        OwnerClass::Unknown
+    } else if !unknown.is_empty() {
+        OwnerClass::Unknown(unknown)
     } else {
         OwnerClass::Other
     }
@@ -717,10 +725,16 @@ fn dockerd_tls_state(ctx: &Ctx<'_>, process: &ProcessInfo) -> DockerTls {
         Ok(path) => path,
         Err(_) => return DockerTls::Unknown,
     };
+    let explicit = config_file.is_some();
     let path = config_file.as_deref().unwrap_or(DEFAULT_CONFIG_FILE);
     let text = match ctx.read_text(Path::new(path)) {
         Ok(text) => Some(text),
-        Err(ReadError::NotFound) => None,
+        Err(ReadError::NotFound) => {
+            if explicit {
+                return DockerTls::Unknown;
+            }
+            None
+        }
         Err(_) => return DockerTls::Unknown,
     };
     let config = match &text {
@@ -742,23 +756,28 @@ fn dockerd_tls_state_for(ctx: &Ctx<'_>, matched: &[&ProcessInfo]) -> DockerTls {
     state
 }
 
-fn owner_suffix(entry: &ProcNetEntry, owners: &[ProcessInfo]) -> String {
-    if let Some(p) = owners.first() {
-        format!(
-            " pid={} name={} uid={}",
-            p.pid,
-            escape_invisible(&p.name),
-            p.uid
-        )
-    } else {
-        format!(" pid=? name=unknown uid={}", entry.uid)
+fn owner_suffix(entry: &ProcNetEntry, owners: &[&ProcessInfo]) -> String {
+    if owners.is_empty() {
+        return format!(" pid=? name=unknown uid={}", entry.uid);
     }
+    let parts: Vec<String> = owners
+        .iter()
+        .map(|p| {
+            format!(
+                "pid={} name={} uid={}",
+                p.pid,
+                escape_invisible(&p.name),
+                p.uid
+            )
+        })
+        .collect();
+    format!(" {}", parts.join("; "))
 }
 
 fn exposed_evidence(
     entry: &ProcNetEntry,
     spec: &ServiceSpec,
-    owners: &[ProcessInfo],
+    owners: &[&ProcessInfo],
     lang: Lang,
 ) -> String {
     let base = match lang {
@@ -783,7 +802,7 @@ fn exposed_evidence(
 fn port_only_evidence(
     entry: &ProcNetEntry,
     spec: &ServiceSpec,
-    owners: &[ProcessInfo],
+    owners: &[&ProcessInfo],
     lang: Lang,
 ) -> String {
     let base = match lang {
@@ -805,6 +824,14 @@ fn port_only_evidence(
         ),
     };
     format!("{base}{}", owner_suffix(entry, owners))
+}
+
+struct EndpointGroup<'a> {
+    spec: &'static ServiceSpec,
+    service_entry: Option<&'a ProcNetEntry>,
+    service_owners: Vec<&'a ProcessInfo>,
+    unknown_entry: Option<&'a ProcNetEntry>,
+    unknown_owners: Vec<&'a ProcessInfo>,
 }
 
 fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
@@ -830,56 +857,82 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
     } else {
         scan_processes(ctx)
     };
-    let mut out = Vec::new();
-    let mut seen_keys = BTreeSet::new();
+    let mut groups: BTreeMap<String, EndpointGroup<'_>> = BTreeMap::new();
     for (entry, spec) in exposed {
-        let owners = owners_for(&proc_scan, entry.inode);
-        let class = classify_owners(&proc_scan, spec, owners);
         let key = format!(
             "{} {}",
             entry.table_name(),
             endpoint(entry.local_addr, entry.local_port)
         );
-        match class {
-            OwnerClass::Other => continue,
-            OwnerClass::Unknown => {
-                if !seen_keys.insert(key.clone()) {
-                    continue;
+        let owners = owners_for(&proc_scan, entry.inode);
+        match classify_owners(&proc_scan, spec, owners) {
+            OwnerClass::Other => {}
+            OwnerClass::Unknown(unknown) => {
+                let group = groups.entry(key).or_insert_with(|| EndpointGroup {
+                    spec,
+                    service_entry: None,
+                    service_owners: Vec::new(),
+                    unknown_entry: None,
+                    unknown_owners: Vec::new(),
+                });
+                if group.unknown_entry.is_none() {
+                    group.unknown_entry = Some(entry);
                 }
-                let mut finding = EXPOSED_SERVICES
-                    .finding(ctx, Some(Severity::Medium), None, &key)
-                    .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
-                    .assume(PORT_ONLY_ASSUMPTION)
-                    .confidence(Confidence::Low)
-                    .evidence(&port_only_evidence(entry, spec, owners, ctx.lang))
-                    .fail();
-                finding.title = pick(ctx.lang, PORT_ONLY_TITLE).to_string();
-                out.push(finding);
+                group.unknown_owners.extend(unknown);
             }
             OwnerClass::Service(matched) => {
-                let (severity, extra) = if spec.port == 2375 {
-                    match dockerd_tls_state_for(ctx, &matched) {
-                        DockerTls::Open => (
-                            Severity::Critical,
-                            Some(pick(ctx.lang, DOCKER_OPEN_EVIDENCE)),
-                        ),
-                        DockerTls::Verified | DockerTls::Unknown => (Severity::High, None),
-                    }
-                } else {
-                    (Severity::High, None)
-                };
-                if !seen_keys.insert(key.clone()) {
-                    continue;
+                let group = groups.entry(key).or_insert_with(|| EndpointGroup {
+                    spec,
+                    service_entry: None,
+                    service_owners: Vec::new(),
+                    unknown_entry: None,
+                    unknown_owners: Vec::new(),
+                });
+                if group.service_entry.is_none() {
+                    group.service_entry = Some(entry);
                 }
-                let mut b = EXPOSED_SERVICES
-                    .finding(ctx, Some(severity), None, &key)
-                    .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
-                    .evidence(&exposed_evidence(entry, spec, owners, ctx.lang));
-                if let Some(line) = extra {
-                    b = b.evidence(line);
-                }
-                out.push(b.fail());
+                group.service_owners.extend(matched);
             }
+        }
+    }
+    let mut out = Vec::new();
+    for (key, group) in groups {
+        if let Some(entry) = group.service_entry {
+            let matched = group.service_owners;
+            let (severity, extra) = if group.spec.port == 2375 {
+                match dockerd_tls_state_for(ctx, &matched) {
+                    DockerTls::Open => (
+                        Severity::Critical,
+                        Some(pick(ctx.lang, DOCKER_OPEN_EVIDENCE)),
+                    ),
+                    DockerTls::Verified | DockerTls::Unknown => (Severity::High, None),
+                }
+            } else {
+                (Severity::High, None)
+            };
+            let mut b = EXPOSED_SERVICES
+                .finding(ctx, Some(severity), None, &key)
+                .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
+                .evidence(&exposed_evidence(entry, group.spec, &matched, ctx.lang));
+            if let Some(line) = extra {
+                b = b.evidence(line);
+            }
+            out.push(b.fail());
+        } else if let Some(entry) = group.unknown_entry {
+            let mut finding = EXPOSED_SERVICES
+                .finding(ctx, Some(Severity::Medium), None, &key)
+                .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
+                .assume(PORT_ONLY_ASSUMPTION)
+                .confidence(Confidence::Low)
+                .evidence(&port_only_evidence(
+                    entry,
+                    group.spec,
+                    &group.unknown_owners,
+                    ctx.lang,
+                ))
+                .fail();
+            finding.title = pick(ctx.lang, PORT_ONLY_TITLE).to_string();
+            out.push(finding);
         }
     }
     let skipped = skipped_for_sources(&EXPOSED_SERVICES, ctx, &net);

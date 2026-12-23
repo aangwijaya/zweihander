@@ -122,6 +122,9 @@ fn daemon_json_reads_boolean_fields_and_plugins() {
     );
     let verify = parse_daemon_json(&docker_fixture("tlsverify_false.json")).expect("json");
     assert_eq!(verify.tlsverify, Some(false));
+    let both = parse_daemon_json(&docker_fixture("tls_true_verify_false.json")).expect("both");
+    assert_eq!(both.tls, Some(true));
+    assert_eq!(both.tlsverify, Some(false));
     assert!(
         parse_daemon_json(&docker_fixture("plugin.json"))
             .expect("plugin json")
@@ -201,6 +204,12 @@ fn assess_dockerd_decides_open_verified_or_unknown() {
     assert_eq!(
         state(&base, DaemonConfig::Text(&verifyfalse)),
         DockerTls::Open
+    );
+    let both = docker_fixture("tls_true_verify_false.json");
+    assert_eq!(
+        state(&base, DaemonConfig::Text(&both)),
+        DockerTls::Open,
+        "tlsverify false decides even when tls is true"
     );
 
     assert_eq!(

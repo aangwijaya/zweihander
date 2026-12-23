@@ -1633,15 +1633,17 @@ fn exposed_services_uses_exe_and_accepts_any_matching_owner() {
         "0.0.0.0:6379",
     );
 
-    // Two owners, one of them the service: High.
+    // Two owners, one of them the service: High, and the evidence names the
+    // owner that matched, not the lower-PID program.
     let root = fixture_root("owner-two");
     tcp_listener(&root, 6379, 15_002);
     add_owner(&root, 16_002, "node", 1000, 15_002);
     add_owner(&root, 16_003, "redis-server", 0, 15_002);
-    assert_named_service(
-        &run("network.exposed_services", &root, nonroot_uid()),
-        "0.0.0.0:6379",
-    );
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_named_service(&findings, "0.0.0.0:6379");
+    let ev = evidence(&findings);
+    assert!(ev.contains("pid=16003 name=redis-server"), "{ev}");
+    assert!(!ev.contains("name=node"), "{ev}");
 
     // java on 9200 is unknown; java on 6379 is another program.
     let root = fixture_root("runtime-java-9200");
@@ -1984,6 +1986,105 @@ fn exposed_services_proves_dockerd_tls_from_flags_and_daemon_json() {
 }
 
 #[test]
+fn exposed_services_evidence_names_the_matched_owner_for_socket_activation() {
+    // socket-activated dockerd: systemd (pid 1) also holds the socket inode.
+    let root = fixture_root("dock-systemd-shared");
+    tcp_listener(&root, 2375, 6401);
+    add_process(&root, 1, "systemd", 0);
+    add_socket(&root, 1, 3, 6401);
+    add_process(&root, 600, "dockerd", 0);
+    add_socket(&root, 600, 3, 6401);
+    add_cmdline(&root, 600, &["/usr/bin/dockerd"]);
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_docker_finding(&findings, Severity::Critical, true);
+    let ev = evidence(&findings);
+    assert!(ev.contains("pid=600 name=dockerd"), "{ev}");
+    assert!(!ev.contains("name=systemd"), "{ev}");
+    assert!(!ev.contains("pid=1 name="), "{ev}");
+}
+
+#[test]
+fn exposed_services_treats_missing_explicit_config_file_as_unknown() {
+    for (i, args) in [
+        vec![
+            "/usr/bin/dockerd",
+            "--config-file",
+            "/etc/docker/missing.json",
+        ],
+        vec!["/usr/bin/dockerd", "--config-file=/etc/docker/missing.json"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dockerd_root(&format!("dock-missing-config-file-{i}"), 0, Some(&args));
+        set_docker_config(
+            &root,
+            "/etc/docker/daemon.json",
+            &daemon_fixture("tlsverify_false.json"),
+        );
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        assert_docker_finding(&findings, Severity::High, false);
+    }
+}
+
+#[test]
+fn dockerd_open_evidence_does_not_claim_tls_is_disabled_when_only_verification_is_off() {
+    for (i, args) in [
+        vec!["/usr/bin/dockerd", "--tls", "--tlsverify=false"],
+        vec!["/usr/bin/dockerd", "--tls=true", "--tlsverify=false"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dockerd_root(&format!("dock-evidence-{i}"), 0, Some(&args));
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        assert_docker_finding(&findings, Severity::Critical, true);
+        let ev = evidence(&findings);
+        assert!(
+            ev.contains("client TLS verification (tlsverify) is not enabled"),
+            "{ev}"
+        );
+        assert!(!ev.contains("neither tlsverify nor tls is enabled"), "{ev}");
+    }
+
+    let root = dockerd_root("dock-evidence-json", 0, Some(&["/usr/bin/dockerd"]));
+    set_docker_config(
+        &root,
+        "/etc/docker/daemon.json",
+        &daemon_fixture("tls_true_verify_false.json"),
+    );
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_docker_finding(&findings, Severity::Critical, true);
+    let ev = evidence(&findings);
+    assert!(
+        ev.contains("client TLS verification (tlsverify) is not enabled"),
+        "{ev}"
+    );
+    assert!(!ev.contains("neither tlsverify nor tls is enabled"), "{ev}");
+}
+
+#[test]
+fn exposed_services_merges_so_reuseport_listeners_by_endpoint() {
+    for (i, service_first) in [false, true].into_iter().enumerate() {
+        let root = fixture_root(&format!("reuseport-{i}"));
+        let unknown = tcp_line(0, "00000000", 6379, "0A", 0, 25_001);
+        let service = tcp_line(1, "00000000", 6379, "0A", 0, 25_002);
+        let rows = if service_first {
+            format!("{service}\n{unknown}\n")
+        } else {
+            format!("{unknown}\n{service}\n")
+        };
+        write_net(&root, "tcp", &format!("{TCP_HEADER}{rows}"));
+        add_owner(&root, 26_002, "redis-server", 0, 25_002);
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        assert_named_service(&findings, "0.0.0.0:6379");
+        let ev = evidence(&findings);
+        assert!(ev.contains("pid=26002 name=redis-server"), "{ev}");
+        assert!(ev.contains("inode=25002"), "{ev}");
+    }
+}
+
+#[test]
 fn changed_titles_and_evidence_exist_in_english_and_indonesian() {
     let root = fixture_root("lang-port-only");
     tcp_listener(&root, 6379, 21_001);
@@ -2022,6 +2123,23 @@ fn changed_titles_and_evidence_exist_in_english_and_indonesian() {
     );
     assert!(evidence(&en).contains("dockerd TLS proof"));
     assert!(evidence(&id).contains("bukti TLS dockerd"));
+    assert_ne!(evidence(&en), evidence(&id));
+
+    let root = dockerd_root(
+        "lang-dockerd-open-verify-false",
+        0,
+        Some(&["/usr/bin/dockerd", "--tls", "--tlsverify=false"]),
+    );
+    let en = engine::run_rule(
+        &rule("network.exposed_services"),
+        &Ctx::for_test(root.clone(), nonroot_uid(), &runner),
+    );
+    let id = engine::run_rule(
+        &rule("network.exposed_services"),
+        &Ctx::for_test(root, nonroot_uid(), &runner).with_lang(Lang::Id),
+    );
+    assert!(evidence(&en).contains("client TLS verification (tlsverify) is not enabled"));
+    assert!(evidence(&id).contains("verifikasi TLS klien (tlsverify) tidak aktif"));
     assert_ne!(evidence(&en), evidence(&id));
 
     let root = fixture_root("lang-pass");

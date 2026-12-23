@@ -797,6 +797,51 @@ fn docker_bypass_does_not_hint_panel_container_ports() {
 }
 
 #[test]
+fn docker_bypass_hints_udp_container_ports_only_for_memcached() {
+    let nft = nft_runner("nat_udp_ports_nft.json");
+    let iptables = iptables_nat_runner("nat_udp_ports_iptables.txt");
+    for (name, runner) in [("nft", &nft), ("iptables", &iptables)] {
+        let findings = run("firewall.docker_bypass", runner, 0);
+        let fails: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .collect();
+        assert_eq!(fails.len(), 3, "{name}: {findings:#?}");
+        for f in &fails {
+            assert_eq!(f.severity, Severity::High, "{name}: {f:#?}");
+            assert!(
+                evidence(std::slice::from_ref(*f)).contains("udp"),
+                "{name}: {f:#?}"
+            );
+        }
+
+        let redis = fail_by_host_port(&fails, "8080");
+        let ev = evidence(std::slice::from_ref(redis));
+        assert!(ev.contains("172.17.0.2:6379"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: 6379/udp is not Redis: {ev}"
+        );
+
+        let docker = fail_by_host_port(&fails, "8081");
+        let ev = evidence(std::slice::from_ref(docker));
+        assert!(ev.contains("172.17.0.3:2375"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: 2375/udp is not the Docker API: {ev}"
+        );
+
+        let memcached = fail_by_host_port(&fails, "8082");
+        let ev = evidence(std::slice::from_ref(memcached));
+        assert!(ev.contains("172.17.0.4:11211"), "{name}: {ev}");
+        assert!(
+            ev.contains("container port 11211 is the default port of Memcached"),
+            "{name}: {ev}"
+        );
+    }
+}
+
+#[test]
 fn docker_bypass_default_port_hint_is_bilingual() {
     let runner = nft_runner("nat_container_ports_nft.json");
     let en = run_with("firewall.docker_bypass", &runner, 0, Lang::En);

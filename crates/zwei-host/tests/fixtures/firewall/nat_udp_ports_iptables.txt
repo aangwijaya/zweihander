@@ -1,0 +1,4 @@
+-N DOCKER
+-A DOCKER ! -i br-FAKE0 -p udp -m udp --dport 8080 -j DNAT --to-destination 172.17.0.2:6379
+-A DOCKER ! -i br-FAKE0 -p udp -m udp --dport 8081 -j DNAT --to-destination 172.17.0.3:2375
+-A DOCKER ! -i br-FAKE0 -p udp -m udp --dport 8082 -j DNAT --to-destination 172.17.0.4:11211

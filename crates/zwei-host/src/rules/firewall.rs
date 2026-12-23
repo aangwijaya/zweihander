@@ -839,11 +839,11 @@ fn detect_docker(ctx: &Ctx<'_>) -> Result<DockerOutcome, Vec<CmdFailure>> {
     Err(failures)
 }
 
-fn default_port_hint(lang: Lang, container_port: u16) -> Option<String> {
+fn default_port_hint(lang: Lang, container_port: u16, protocol: &str) -> Option<String> {
     if PANEL_PORTS.contains(&container_port) {
         return None;
     }
-    let name = default_port_service_name(container_port)?;
+    let name = default_port_service_name(container_port, protocol)?;
     Some(match lang {
         Lang::En => format!("container port {container_port} is the default port of {name}"),
         Lang::Id => format!("port container {container_port} adalah port default {name}"),
@@ -876,7 +876,8 @@ fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
                     .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
                     .evidence(&exposure.evidence());
                 if let Some(container_port) = exposure.target_port
-                    && let Some(hint) = default_port_hint(ctx.lang, container_port)
+                    && let Some(hint) =
+                        default_port_hint(ctx.lang, container_port, &exposure.protocol)
                 {
                     b = b.evidence(&hint);
                 }
