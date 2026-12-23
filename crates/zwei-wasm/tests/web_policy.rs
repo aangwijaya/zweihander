@@ -2329,3 +2329,159 @@ fn page_sends_the_context_file_and_shows_applied_context_and_suppressed() {
         assert_ne!(en, id, "{key}: en and id must be translated");
     }
 }
+
+#[test]
+fn page_sends_gitmodules_left_out_and_nested_repositories() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+
+    assert!(
+        main.contains("async function readGitmodules"),
+        "main.ts must read the root .gitmodules"
+    );
+    assert!(
+        main.contains("entry.path === \".gitmodules\""),
+        "main.ts must find .gitmodules at the root"
+    );
+    let folder_start = main
+        .find("function startFolderScan")
+        .expect("startFolderScan in main.ts");
+    let folder_end = main[folder_start..]
+        .find("function startZipScan")
+        .map(|i| folder_start + i)
+        .expect("startZipScan follows startFolderScan");
+    let folder = &main[folder_start..folder_end];
+    for needle in [
+        "const gitmodules = await readGitmodules(picked);",
+        "type: \"select\"",
+        "gitmodules",
+        "selected.nested_repos",
+        "type: \"scan-nested\"",
+        "selected.left_out",
+        "if (item.size > MAX_FILE_BYTES)",
+        "buffer: null",
+        "type: \"scan-left-out\"",
+        "await file.arrayBuffer()",
+    ] {
+        assert!(
+            folder.contains(needle),
+            "folder scan must send {needle}:\n{folder}"
+        );
+    }
+    let over_branch = folder
+        .find("if (item.size > MAX_FILE_BYTES)")
+        .expect("over-limit branch");
+    let read_file = folder[over_branch..]
+        .find("await file.arrayBuffer()")
+        .map(|i| over_branch + i)
+        .expect("read branch");
+    assert!(
+        over_branch < read_file,
+        "left-out files over the limit must be skipped before reading"
+    );
+    assert!(
+        main.contains("entry.name === \".git\"")
+            && main.contains("path: `${path}/`")
+            && main.contains("new File([], \"\")"),
+        "drag and drop must list the .git directory as `<path>/.git/`"
+    );
+
+    for needle in [
+        "JSON.stringify(ignores)",
+        "gitmodules",
+        "parsed.nested_repos",
+        "parsed.left_out",
+        "scanner.add_nested_repo(path)",
+        "scanner.add_left_out_file(file.path, file.size, bytes)",
+        "message.gitmodules",
+        "case \"scan-nested\"",
+        "case \"scan-left-out\"",
+    ] {
+        assert!(
+            worker.contains(needle),
+            "worker.ts must handle {needle}:\n{worker}"
+        );
+    }
+    for needle in [
+        "gitmodules: string",
+        "nested_repos: string[]",
+        "left_out: ListingEntry[]",
+        "export interface LeftOutScanFile",
+        "type: \"scan-nested\"",
+        "type: \"scan-left-out\"",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "protocol.ts must declare {needle}"
+        );
+    }
+    assert!(
+        dts.contains("gitmodules: string")
+            && dts.contains("add_nested_repo(path: string)")
+            && dts.contains("add_left_out_file("),
+        "zwei_wasm.d.ts must declare the new wasm API:\n{dts}"
+    );
+    assert!(
+        main.contains("unreadable: true"),
+        "main.ts must mark a left-out file it could not read"
+    );
+    assert!(
+        worker.contains("scanner.add_unreadable_file(file.path)"),
+        "worker.ts must send unreadable left-out files with the fixed reason"
+    );
+    assert!(
+        protocol.contains("unreadable?: boolean"),
+        "protocol.ts must carry the unreadable flag"
+    );
+    assert!(
+        dts.contains("add_unreadable_file(path: string)"),
+        "zwei_wasm.d.ts must declare add_unreadable_file"
+    );
+}
+
+#[test]
+fn folder_with_only_nested_repositories_still_opens_a_report() {
+    let main = read(&web_root().join("src/main.ts"));
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    let selected = folder
+        .find("await session.wait(\"selected\")")
+        .expect("startFolderScan awaits selected");
+    let rest = &folder[selected..];
+    assert!(
+        !rest.contains("return"),
+        "a folder with no selected files still finishes the scan and shows the report:\n{rest}"
+    );
+    assert!(
+        folder.contains("if (selected.files.length === 0)"),
+        "startFolderScan must still handle an empty selection:\n{folder}"
+    );
+    let guard = folder
+        .find("if (selected.files.length === 0)")
+        .expect("empty selection guard");
+    let by_path = folder
+        .find("const byPath = new Map<string, File>();")
+        .expect("byPath built after the guard");
+    assert!(guard < by_path);
+    assert!(
+        !folder[guard..by_path].contains("return"),
+        "the empty-selection branch must not return early:\n{folder}"
+    );
+    for needle in [
+        "type: \"scan-begin\"",
+        "type: \"scan-nested\"",
+        "type: \"scan-left-out\"",
+        "type: \"scan-finish\"",
+        "displayReport(",
+    ] {
+        let pos = folder
+            .find(needle)
+            .unwrap_or_else(|| panic!("startFolderScan must still send {needle}:\n{folder}"));
+        assert!(
+            pos > by_path,
+            "startFolderScan must send {needle} even when no file is selected:\n{folder}"
+        );
+    }
+}

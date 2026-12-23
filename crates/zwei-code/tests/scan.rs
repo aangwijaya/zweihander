@@ -483,3 +483,158 @@ fn duplicate_rule_id_is_an_error() {
     let result = scan_files(in_memory(), target, None, &opts, &mut |_| {});
     assert!(matches!(result, Err(ScanError::Rules(_))));
 }
+
+include!("fixtures/web_parity_cases.rs");
+
+#[test]
+fn scan_codebase_matches_the_expected_list_for_all_eleven_repos() {
+    for scenario in parity::scenarios() {
+        let expected = parity::expected(&scenario);
+        if scenario.expect.is_empty() {
+            assert!(
+                expected.is_empty(),
+                "{}: expected no findings: {expected:#?}",
+                scenario.name
+            );
+        }
+        for (rule_id, status) in &scenario.expect {
+            assert!(
+                expected
+                    .iter()
+                    .any(|f| f.rule_id == *rule_id && f.status == *status),
+                "{}: expected {rule_id} {status:?}: {expected:#?}",
+                scenario.name
+            );
+        }
+
+        let dir = temp_dir(&format!("parity-{}", scenario.name));
+        for (rel, bytes) in &scenario.tree {
+            let path = dir.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dirs");
+            }
+            std::fs::write(&path, bytes).expect("write scenario file");
+        }
+        let opts = ScanOpts {
+            lang: zwei_code::rules::Lang::En,
+            ..ScanOpts::default()
+        };
+        let report = scan_codebase(&dir, &opts, &mut |_| {}).expect("scan_codebase");
+        assert_eq!(
+            parity::findings(&report),
+            expected,
+            "{}: scan_codebase findings",
+            scenario.name
+        );
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => assert_eq!(
+                *files_scanned,
+                scenario.selected.len(),
+                "{}: left-out files and nested repos do not count",
+                scenario.name
+            ),
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn scan_files_with_never_repeats_a_selected_and_left_out_open_command() {
+    let tasks = r#"{"tasks":[{"label":"setup","command":"echo FAKE","runOptions":{"runOn":"folderOpen"}}]}"#;
+    let files = vec![
+        (
+            ".gitignore".to_string(),
+            ".env*\n!.env.example\n.aider*\n.specstory/\n".to_string(),
+        ),
+        (".vscode/tasks.json".to_string(), tasks.to_string()),
+    ];
+    let left_out = vec![(".vscode/tasks.json".to_string(), Ok(tasks.to_string()))];
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let opts = ScanOpts {
+        lang: zwei_code::rules::Lang::En,
+        ..ScanOpts::default()
+    };
+    let report = zwei_code::scan_files_with(
+        files,
+        left_out,
+        Vec::<PathBuf>::new(),
+        target,
+        None,
+        &opts,
+        &mut |_| {},
+    )
+    .expect("scan_files_with");
+    let found: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+}
+
+#[test]
+fn scan_codebase_suppresses_left_out_and_nested_findings() {
+    let root = temp_dir("parity-suppress");
+    write(
+        &root.join(".gitignore"),
+        ".env*\n!.env.example\n.aider*\n.specstory/\n.vscode/\n",
+    );
+    write(
+        &root.join(".vscode/tasks.json"),
+        r#"{"tasks":[{"label":"setup","command":"echo FAKE","runOptions":{"runOn":"folderOpen"}}]}"#,
+    );
+    write(&root.join("lib/inner/.git/HEAD"), "ref: refs/heads/main\n");
+    write(&root.join("lib/inner/b.js"), "const x = 1;\n");
+    write(
+        &root.join(".zweiignore"),
+        "# reviewed\n.vscode/tasks.json\n# scanned separately\nlib/inner\n",
+    );
+    let opts = ScanOpts {
+        lang: zwei_code::rules::Lang::En,
+        ..ScanOpts::default()
+    };
+    let report = scan_codebase(&root, &opts, &mut |_| {}).expect("scan_codebase");
+    assert!(
+        report.findings.iter().all(|f| {
+            f.rule_id != "ai_leak.repo_open_command" && f.rule_id != "config.nested_git_repository"
+        }),
+        "{:#?}",
+        report.findings
+    );
+    for id in ["ai_leak.repo_open_command", "config.nested_git_repository"] {
+        assert!(
+            report.suppressed.iter().any(|s| s.rule_id == id),
+            "{id} missing: {:#?}",
+            report.suppressed
+        );
+    }
+
+    let inline_root = temp_dir("parity-suppress-inline");
+    write(
+        &inline_root.join(".gitignore"),
+        ".env*\n!.env.example\n.aider*\n.specstory/\n.vscode/\n",
+    );
+    write(
+        &inline_root.join(".vscode/tasks.json"),
+        "// zwei-ignore: ai_leak.repo_open_command echo only\n{\"tasks\":[{\"label\":\"setup\",\"command\":\"echo FAKE\",\"runOptions\":{\"runOn\":\"folderOpen\"}}]}",
+    );
+    let report = scan_codebase(&inline_root, &opts, &mut |_| {}).expect("scan_codebase");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != "ai_leak.repo_open_command"),
+        "{:#?}",
+        report.findings
+    );
+    let suppressed = report
+        .suppressed
+        .iter()
+        .find(|s| s.rule_id == "ai_leak.repo_open_command")
+        .unwrap_or_else(|| panic!("suppressed missing: {:#?}", report.suppressed));
+    assert_eq!(suppressed.source, "zwei-ignore .vscode/tasks.json:1");
+}

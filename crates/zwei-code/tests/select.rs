@@ -160,7 +160,7 @@ fn select_matches_walk_on_gitignore_prune_hidden_and_size_rules() {
             std::fs::read_to_string(root.join(".git/info/exclude")).expect("exclude"),
         ),
     ];
-    let selection = select(&listing(&root), &ignores, &opts);
+    let selection = select(&listing(&root), &ignores, None, &opts);
 
     let selected: Vec<String> = selection
         .files
@@ -224,7 +224,7 @@ fn select_matches_walk_at_the_depth_limit() {
         ..WalkOpts::default()
     };
     let walked = walk(&root, &opts).expect("walk");
-    let selection = select(&listing(&root), &[], &opts);
+    let selection = select(&listing(&root), &[], None, &opts);
     let selected: Vec<String> = selection
         .files
         .iter()
@@ -269,7 +269,7 @@ fn classify_matches_the_walk_skips() {
 
     let opts = WalkOpts::default();
     let walked = walk(&root, &opts).expect("walk");
-    let selection = select(&listing(&root), &[], &opts);
+    let selection = select(&listing(&root), &[], None, &opts);
     let text_files: Vec<PathBuf> = selection
         .files
         .iter()
@@ -349,14 +349,14 @@ fn select_applies_the_exclude_file_of_a_nested_checkout() {
         ("lib/.git/info".to_string(), "local.txt\n".to_string()),
         ("docs/exclude".to_string(), "*.md\n".to_string()),
     ];
-    let selected: Vec<String> = select(&listing(&root), &ignores, &opts)
+    let selected: Vec<String> = select(&listing(&root), &ignores, None, &opts)
         .files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     // The CLI walk skips the nested repository `lib` entirely (#174). The
-    // flat-listing select has no `.gitmodules` content or skipped notice, so
-    // it still selects files inside `lib` and applies its exclude file.
+    // flat listing has a `lib/.git` entry too, so `select` detects the same
+    // nested repository and leaves its exclude file and files out.
     let walked_names = names(&walked);
     assert_eq!(
         walked_names,
@@ -367,18 +367,19 @@ fn select_applies_the_exclude_file_of_a_nested_checkout() {
             "local.txt".to_string(),
         ]
     );
-    let selected_outside_nested: Vec<String> = selected
-        .iter()
-        .filter(|p| !p.starts_with("lib/"))
-        .cloned()
-        .collect();
     assert_eq!(
-        selected_outside_nested, walked_names,
+        selected, walked_names,
         "select must match walk outside nested repositories"
+    );
+    let selection = select(&listing(&root), &ignores, None, &opts);
+    assert_eq!(
+        selection.nested_repos,
+        vec![PathBuf::from("lib")],
+        "{selection:#?}"
     );
     assert!(selected.contains(&"local.txt".to_string()));
     assert!(selected.contains(&"docs/b.md".to_string()));
-    assert!(selected.contains(&"lib/kept.txt".to_string()));
+    assert!(!selected.contains(&"lib/kept.txt".to_string()));
     assert!(!selected.contains(&"lib/local.txt".to_string()));
     assert!(!selected.contains(&"docs/exclude/a.md".to_string()));
 }
@@ -403,7 +404,7 @@ fn directory_entries_in_a_listing_are_never_selected() {
             size: 1,
         },
     ];
-    let selection = select(&entries, &[], &WalkOpts::default());
+    let selection = select(&entries, &[], None, &WalkOpts::default());
     assert_eq!(selection.files, vec![PathBuf::from("src/a.rs")]);
 }
 
@@ -419,7 +420,7 @@ fn files_two_levels_under_an_ignored_directory_stay_ignored() {
     let opts = WalkOpts::default();
     let walked = walk(&root, &opts).expect("walk");
     let ignores = vec![(String::new(), "cache/\n!cache/sub/keep.txt\n".to_string())];
-    let selected: Vec<String> = select(&listing(&root), &ignores, &opts)
+    let selected: Vec<String> = select(&listing(&root), &ignores, None, &opts)
         .files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -428,5 +429,175 @@ fn files_two_levels_under_an_ignored_directory_stay_ignored() {
     assert_eq!(
         selected,
         vec![".gitignore".to_string(), "src/cache.txt".to_string()]
+    );
+}
+
+fn entry(path: &str, size: u64) -> Entry {
+    Entry {
+        path: PathBuf::from(path),
+        size,
+    }
+}
+
+fn selected(selection: &zwei_code::select::Selection) -> Vec<String> {
+    selection
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn nested(selection: &zwei_code::select::Selection) -> Vec<String> {
+    selection
+        .nested_repos
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn each_git_entry_form_marks_a_nested_repository() {
+    let forms = [
+        (
+            "git file",
+            vec![entry("lib/.git", 26), entry("lib/leak.js", 10)],
+        ),
+        (
+            "git directory entry",
+            vec![entry("lib/.git/", 0), entry("lib/leak.js", 10)],
+        ),
+        (
+            "path below git",
+            vec![entry("lib/.git/HEAD", 22), entry("lib/leak.js", 10)],
+        ),
+    ];
+    for (name, entries) in forms {
+        let selection = select(&entries, &[], None, &WalkOpts::default());
+        assert!(selection.files.is_empty(), "{name}: {selection:#?}");
+        assert_eq!(nested(&selection), ["lib"], "{name}: {selection:#?}");
+    }
+}
+
+#[test]
+fn only_the_outermost_nested_repository_is_reported() {
+    let entries = vec![
+        entry("a/.git/HEAD", 1),
+        entry("a/keep.txt", 1),
+        entry("a/nested/.git", 1),
+        entry("a/nested/deep.txt", 1),
+        entry("b/.git", 1),
+        entry("b/file.txt", 1),
+        entry("c/.git", 1),
+        entry("c/child/.git/HEAD", 1),
+        entry("root.txt", 1),
+    ];
+    let selection = select(&entries, &[], None, &WalkOpts::default());
+    assert_eq!(selected(&selection), ["root.txt"]);
+    assert_eq!(nested(&selection), ["a", "b", "c"]);
+}
+
+#[test]
+fn ignored_pruned_and_too_deep_nested_repositories_are_not_reported() {
+    let ignores = vec![(String::new(), "ignored/\n".to_string())];
+    let entries = vec![
+        entry("ignored/.git/HEAD", 1),
+        entry("ignored/leak.js", 1),
+        entry("node_modules/pkg/.git/HEAD", 1),
+        entry("node_modules/pkg/leak.js", 1),
+        entry("vendor/v/.git", 1),
+        entry("vendor/v/leak.js", 1),
+        entry("a/b/c/.git/HEAD", 1),
+        entry("a/b/c/leak.js", 1),
+        entry("a/keep.txt", 1),
+    ];
+    let opts = WalkOpts {
+        max_depth: 2,
+        ..WalkOpts::default()
+    };
+    let selection = select(&entries, &ignores, None, &opts);
+    assert_eq!(selected(&selection), ["a/keep.txt"]);
+    assert!(selection.nested_repos.is_empty(), "{selection:#?}");
+}
+
+#[test]
+fn gitmodules_paths_are_walked_instead_of_being_nested_repositories() {
+    let gitmodules = "[submodule \"sub\"]\n\tpath = sub\n\turl = https://example.invalid/sub.git\n";
+    assert_eq!(
+        zwei_code::gitmodules_paths(gitmodules),
+        [PathBuf::from("sub")]
+    );
+    let entries = vec![
+        entry("sub/.git/HEAD", 1),
+        entry("sub/keep.txt", 1),
+        entry("sub/inner/.git/HEAD", 1),
+        entry("sub/inner/leak.txt", 1),
+    ];
+    let selection = select(&entries, &[], Some(gitmodules), &WalkOpts::default());
+    assert_eq!(selected(&selection), ["sub/keep.txt"]);
+    assert_eq!(nested(&selection), ["sub/inner"]);
+}
+
+#[test]
+fn root_git_is_the_repository_itself() {
+    let entries = vec![
+        entry(".git/", 0),
+        entry(".git/HEAD", 1),
+        entry(".git/config", 1),
+        entry("top.txt", 1),
+    ];
+    let selection = select(&entries, &[], None, &WalkOpts::default());
+    assert_eq!(selected(&selection), ["top.txt"]);
+    assert!(selection.nested_repos.is_empty(), "{selection:#?}");
+}
+
+#[test]
+fn a_plain_folder_named_git_suffix_is_not_a_repository() {
+    let entries = vec![entry("x.git/file.txt", 1), entry("x.git/other.txt", 1)];
+    let selection = select(&entries, &[], None, &WalkOpts::default());
+    assert_eq!(selected(&selection), ["x.git/file.txt", "x.git/other.txt"]);
+    assert!(selection.nested_repos.is_empty(), "{selection:#?}");
+}
+
+#[test]
+fn select_returns_left_out_open_command_files_with_sizes() {
+    let entries = vec![
+        entry(".vscode/tasks.json", 300),
+        entry(".claude/settings.json", 200),
+        entry("sub/.vscode/tasks.json", 100),
+        entry("src/app.js", 50),
+    ];
+    let ignores = vec![(String::new(), "/.vscode/\n".to_string())];
+    let selection = select(&entries, &ignores, None, &WalkOpts::default());
+    assert_eq!(
+        selected(&selection),
+        [
+            ".claude/settings.json",
+            "src/app.js",
+            "sub/.vscode/tasks.json"
+        ]
+    );
+    assert_eq!(
+        selection.left_out,
+        vec![entry(".vscode/tasks.json", 300)],
+        "{selection:#?}"
+    );
+
+    let opts = WalkOpts {
+        max_file_bytes: 100,
+        ..WalkOpts::default()
+    };
+    let selection = select(&entries, &[], None, &opts);
+    assert_eq!(selection.skipped.too_large, 2);
+    assert_eq!(
+        selection.left_out,
+        vec![
+            entry(".claude/settings.json", 200),
+            entry(".vscode/tasks.json", 300)
+        ],
+        "{selection:#?}"
+    );
+    assert_eq!(
+        selected(&selection),
+        ["src/app.js", "sub/.vscode/tasks.json"]
     );
 }

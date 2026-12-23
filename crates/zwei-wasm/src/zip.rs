@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::ops::AddAssign;
 
+use zwei_code::open_commands::OPEN_COMMAND_PATHS;
 use zwei_code::select::is_pruned_dir;
 
 /// Most files the web build scans; also the most entries after `select`.
@@ -208,6 +209,65 @@ pub struct Archive {
     /// Why a root `zwei.toml` entry was left out by [`read`]. A context file
     /// the reader dropped is refused, not treated as absent.
     pub context_skipped: Option<ContextSkip>,
+    /// Root open-command entries left out by [`read`], sorted by path. They
+    /// never reach `select`, so the scanner is told about them here instead
+    /// of treating the repo as clean.
+    pub open_commands_skipped: Vec<DroppedOpenCommand>,
+    /// Root open-command folders (`.vscode` or `.claude`) that are not
+    /// regular directories (a file or symlink entry). Their files are not
+    /// scanned and the two open-command files are reported as skipped.
+    pub blocked_open_command_folders: Vec<String>,
+    /// Dropped entries that mark a nested repository (a path with a `.git`
+    /// component). They are added to the selection so `select` leaves the
+    /// repository out even when the archive only has a directory or symlink
+    /// marker for it.
+    pub nested_repo_markers: Vec<String>,
+}
+
+/// A root open-command entry that [`read`] left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedOpenCommand {
+    /// Path relative to the archive root, one of `OPEN_COMMAND_PATHS`.
+    pub path: String,
+    /// Why the entry was left out.
+    pub reason: OpenCommandSkip,
+}
+
+/// Why [`read`] left out a root open-command entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCommandSkip {
+    /// The entry is larger than [`MAX_FILE_BYTES`].
+    TooLarge,
+    /// A Unix symlink entry; the CLI reports a symlink as not a regular file.
+    NotRegularFile,
+    /// The file's folder (`.vscode` or `.claude`) is not a regular directory.
+    NotRegularFolder,
+    /// General-purpose bit 0 was set.
+    Encrypted,
+    /// A zip64 sentinel or extra field was present.
+    Zip64,
+    /// A compression method other than stored or deflate.
+    Unsupported,
+    /// A deflate entry with a ratio over [`MAX_RATIO`] to 1.
+    Bomb,
+    /// A malformed local header, stored size mismatch, overlap, or bad size.
+    Corrupt,
+}
+
+impl OpenCommandSkip {
+    /// The fixed reason, as shown to the user. Never file contents.
+    pub fn reason(self) -> &'static str {
+        match self {
+            OpenCommandSkip::TooLarge => zwei_code::TOO_LARGE_REASON,
+            OpenCommandSkip::NotRegularFile => "not a regular file",
+            OpenCommandSkip::NotRegularFolder => "folder is not a regular directory",
+            OpenCommandSkip::Encrypted => "entry is encrypted",
+            OpenCommandSkip::Zip64 => "zip64 entry",
+            OpenCommandSkip::Unsupported => "unsupported compression method",
+            OpenCommandSkip::Bomb => "compression ratio over 100:1",
+            OpenCommandSkip::Corrupt => "corrupt entry",
+        }
+    }
 }
 
 /// Why [`read`] left out a root `zwei.toml` entry.
@@ -270,6 +330,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             entries: Vec::new(),
             skipped,
             context_skipped: None,
+            open_commands_skipped: Vec::new(),
+            blocked_open_command_folders: Vec::new(),
+            nested_repo_markers: Vec::new(),
         });
     }
     if disk != 0 || cd_disk != 0 || entries_disk != total {
@@ -278,6 +341,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             entries: Vec::new(),
             skipped,
             context_skipped: None,
+            open_commands_skipped: Vec::new(),
+            blocked_open_command_folders: Vec::new(),
+            nested_repo_markers: Vec::new(),
         });
     }
 
@@ -294,6 +360,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 
     let mut entries = Vec::new();
     let mut dropped_context: Vec<(String, ContextSkip)> = Vec::new();
+    let mut dropped_open: Vec<(String, OpenCommandSkip)> = Vec::new();
+    let mut dropped_nested: Vec<String> = Vec::new();
+    let mut dropped_open_folders: Vec<String> = Vec::new();
     let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pos = cd_start;
     for _ in 0..total {
@@ -334,6 +403,13 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         if flags & 1 != 0 {
             skipped.encrypted += 1;
             note_dropped_name(&mut dropped_context, name, ContextSkip::Encrypted);
+            note_dropped_open_name(
+                &mut dropped_open,
+                name,
+                uncomp_size,
+                OpenCommandSkip::Encrypted,
+            );
+            note_dropped_marker_name(&mut dropped_nested, &mut dropped_open_folders, name);
             continue;
         }
         if comp_size == u32::MAX as u64
@@ -344,6 +420,8 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         {
             skipped.zip64 += 1;
             note_dropped_name(&mut dropped_context, name, ContextSkip::Zip64);
+            note_dropped_open_name(&mut dropped_open, name, uncomp_size, OpenCommandSkip::Zip64);
+            note_dropped_marker_name(&mut dropped_nested, &mut dropped_open_folders, name);
             continue;
         }
         let method = match method {
@@ -352,6 +430,13 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             _ => {
                 skipped.unsupported += 1;
                 note_dropped_name(&mut dropped_context, name, ContextSkip::Unsupported);
+                note_dropped_open_name(
+                    &mut dropped_open,
+                    name,
+                    uncomp_size,
+                    OpenCommandSkip::Unsupported,
+                );
+                note_dropped_marker_name(&mut dropped_nested, &mut dropped_open_folders, name);
                 continue;
             }
         };
@@ -361,11 +446,25 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             continue;
         };
         if is_dir {
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::NotRegularFile,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, true);
             continue;
         }
         if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
             skipped.symlink += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Symlink);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::NotRegularFile,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         }
         if method == Method::Deflate {
@@ -377,6 +476,8 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             if over_ratio {
                 skipped.bomb += 1;
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Bomb);
+                note_dropped_open(&mut dropped_open, &path, uncomp_size, OpenCommandSkip::Bomb);
+                note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
                 continue;
             }
         }
@@ -385,6 +486,13 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             Err(_) => {
                 skipped.corrupt += 1;
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+                note_dropped_open(
+                    &mut dropped_open,
+                    &path,
+                    uncomp_size,
+                    OpenCommandSkip::Corrupt,
+                );
+                note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
                 continue;
             }
         };
@@ -394,11 +502,25 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         };
         if u32::from_le_bytes([local[0], local[1], local[2], local[3]]) != LOCAL_SIG {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         }
         let local_name_len = u16::from_le_bytes([local[26], local[27]]) as usize;
@@ -411,6 +533,13 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let (Some(data_start), Some(compressed)) = (data_start, compressed) else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         };
         let Some(end) = data_start
@@ -419,16 +548,37 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         };
         if method == Method::Stored && comp_size != uncomp_size {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         }
         if overlaps(&ranges, offset, end) {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
+            note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
             continue;
         }
         ranges.insert(offset, end);
@@ -449,11 +599,168 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         };
         is_root.then_some(reason)
     });
+
+    let mut blocked_open_command_folders: Vec<String> = dropped_open_folders
+        .iter()
+        .filter_map(|path| root_open_command_folder(path, stripped_top.as_deref()))
+        .map(str::to_string)
+        .collect();
+    for entry in &entries {
+        if let Some(folder) = root_open_command_folder(&entry.path, None) {
+            blocked_open_command_folders.push(folder.to_string());
+        }
+    }
+    blocked_open_command_folders.sort();
+    blocked_open_command_folders.dedup();
+
+    let mut open_map: BTreeMap<String, OpenCommandSkip> = BTreeMap::new();
+    for folder in &blocked_open_command_folders {
+        for special in OPEN_COMMAND_PATHS {
+            if special
+                .strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+            {
+                open_map.insert(special.to_string(), OpenCommandSkip::NotRegularFolder);
+            }
+        }
+    }
+    for (path, reason) in dropped_open {
+        if let Some(special) = root_open_command_path(&path, stripped_top.as_deref()) {
+            open_map.entry(special.to_string()).or_insert(reason);
+        }
+    }
+    let open_commands_skipped: Vec<DroppedOpenCommand> = open_map
+        .into_iter()
+        .map(|(path, reason)| DroppedOpenCommand { path, reason })
+        .collect();
+
+    let nested_repo_markers: Vec<String> = {
+        let mut markers: Vec<String> = dropped_nested
+            .into_iter()
+            .map(|path| strip_dropped_top(&path, stripped_top.as_deref()))
+            .filter(|path| path != ".git" && !path.starts_with(".git/"))
+            .collect();
+        markers.sort();
+        markers.dedup();
+        markers
+    };
+
     Ok(Archive {
         entries,
         skipped,
         context_skipped,
+        open_commands_skipped,
+        blocked_open_command_folders,
+        nested_repo_markers,
     })
+}
+
+/// Records a skipped entry only when its path could be a root open-command
+/// file, directly or under one common top folder.
+fn note_dropped_open(
+    dropped: &mut Vec<(String, OpenCommandSkip)>,
+    path: &str,
+    size: u64,
+    reason: OpenCommandSkip,
+) {
+    let candidate = OPEN_COMMAND_PATHS.iter().any(|special| {
+        path == *special
+            || path
+                .strip_suffix(special)
+                .and_then(|prefix| prefix.strip_suffix('/'))
+                .is_some_and(|top| !top.is_empty() && !top.contains('/'))
+    });
+    if !candidate {
+        return;
+    }
+    let reason = match reason {
+        OpenCommandSkip::Bomb if size > MAX_FILE_BYTES => OpenCommandSkip::TooLarge,
+        other => other,
+    };
+    dropped.push((path.to_string(), reason));
+}
+
+/// Like [`note_dropped_open`] for an entry whose path was not normalised yet;
+/// directory names never count as an open-command file.
+fn note_dropped_open_name(
+    dropped: &mut Vec<(String, OpenCommandSkip)>,
+    name: &[u8],
+    size: u64,
+    reason: OpenCommandSkip,
+) {
+    if matches!(name.last(), Some(b'/') | Some(b'\\')) {
+        return;
+    }
+    if let Some(path) = normalize_path(name) {
+        note_dropped_open(dropped, &path, size, reason);
+    }
+}
+
+/// The root open-command path a dropped name maps to after the common top
+/// directory is stripped, if any.
+fn root_open_command_path(path: &str, stripped_top: Option<&str>) -> Option<&'static str> {
+    OPEN_COMMAND_PATHS.iter().copied().find(|special| {
+        path == *special || stripped_top.is_some_and(|top| path == format!("{top}/{special}"))
+    })
+}
+
+/// The two root folders that hold an open-command file.
+const OPEN_COMMAND_FOLDERS: [&str; 2] = [".vscode", ".claude"];
+
+/// The root open-command folder a dropped path maps to after the common top
+/// directory is stripped, if any.
+fn root_open_command_folder(path: &str, stripped_top: Option<&str>) -> Option<&'static str> {
+    OPEN_COMMAND_FOLDERS.iter().copied().find(|folder| {
+        path == *folder || stripped_top.is_some_and(|top| path == format!("{top}/{folder}"))
+    })
+}
+
+/// True when `path` could be one of the root open-command folders, directly
+/// or under one common top folder.
+fn is_open_command_folder_candidate(path: &str) -> bool {
+    root_open_command_folder(path, None).is_some()
+        || OPEN_COMMAND_FOLDERS.iter().any(|folder| {
+            path.strip_suffix(folder)
+                .and_then(|prefix| prefix.strip_suffix('/'))
+                .is_some_and(|top| !top.is_empty() && !top.contains('/'))
+        })
+}
+
+/// Records a dropped entry that marks a nested repository, and a dropped
+/// non-directory entry named as a root open-command folder.
+fn note_dropped_marker(
+    nested: &mut Vec<String>,
+    open_folders: &mut Vec<String>,
+    path: &str,
+    is_dir: bool,
+) {
+    if path.split('/').any(|part| part == ".git") {
+        nested.push(path.to_string());
+    }
+    if !is_dir && is_open_command_folder_candidate(path) {
+        open_folders.push(path.to_string());
+    }
+}
+
+/// Like [`note_dropped_marker`] for an entry whose path was not normalised
+/// yet.
+fn note_dropped_marker_name(nested: &mut Vec<String>, open_folders: &mut Vec<String>, name: &[u8]) {
+    let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
+    if let Some(path) = normalize_path(name) {
+        note_dropped_marker(nested, open_folders, &path, is_dir);
+    }
+}
+
+/// Removes the common top folder from a path that was dropped before the
+/// kept entries were stripped.
+fn strip_dropped_top(path: &str, stripped_top: Option<&str>) -> String {
+    match stripped_top {
+        Some(top) => path
+            .strip_prefix(&format!("{top}/"))
+            .unwrap_or(path)
+            .to_string(),
+        None => path.to_string(),
+    }
 }
 
 /// Records a skipped entry only when its path could be the root `zwei.toml`
@@ -562,7 +869,7 @@ fn normalize_path(name: &[u8]) -> Option<String> {
 fn strip_common_top_directory(entries: &mut [Entry]) -> Option<String> {
     let first = entries.first()?;
     let (top, _) = first.path.split_once('/')?;
-    if top.is_empty() || is_pruned_dir(OsStr::new(top)) {
+    if top.is_empty() || is_pruned_dir(OsStr::new(top)) || OPEN_COMMAND_FOLDERS.contains(&top) {
         return None;
     }
     let top = top.to_string();

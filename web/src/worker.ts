@@ -3,6 +3,7 @@ import type {
   ApiErrorBody,
   IgnoreFile,
   Lang,
+  LeftOutScanFile,
   ListingEntry,
   MainToWorker,
   Phase,
@@ -53,15 +54,22 @@ function progress(
 async function handleSelect(
   listing: ListingEntry[],
   ignores: IgnoreFile[],
+  gitmodules: string,
 ): Promise<void> {
   await ready();
-  const result = select(JSON.stringify(listing), JSON.stringify(ignores));
+  const result = select(
+    JSON.stringify(listing),
+    JSON.stringify(ignores),
+    gitmodules,
+  );
   const parsed = JSON.parse(result) as Selection;
   post({
     type: "selected",
     files: parsed.files,
     total_bytes: parsed.total_bytes,
     skipped: parsed.skipped,
+    nested_repos: parsed.nested_repos,
+    left_out: parsed.left_out,
   });
 }
 
@@ -101,6 +109,33 @@ function handleContext(bytes: ArrayBuffer): void {
     throw new Error("scan has not started");
   }
   scanner.add_context(new Uint8Array(bytes));
+}
+
+function handleNested(paths: string[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const path of paths) {
+    scanner.add_nested_repo(path);
+  }
+}
+
+function handleLeftOut(files: LeftOutScanFile[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const file of files) {
+    if (file.buffer === null) {
+      if (file.unreadable === true) {
+        scanner.add_unreadable_file(file.path);
+        continue;
+      }
+      scanner.add_left_out_file(file.path, file.size, new Uint8Array(0));
+      continue;
+    }
+    const bytes = new Uint8Array(file.buffer);
+    scanner.add_left_out_file(file.path, file.size, bytes);
+  }
 }
 
 function emitReport(scan: Scanner, lang: Lang): void {
@@ -171,13 +206,23 @@ async function handle(message: MainToWorker): Promise<void> {
   try {
     switch (message.type) {
       case "select":
-        await handleSelect(message.listing, message.ignores);
+        await handleSelect(
+          message.listing,
+          message.ignores,
+          message.gitmodules,
+        );
         break;
       case "scan-begin":
         await handleBegin(message.lang, message.total);
         break;
       case "scan-add":
         handleAdd(message.files);
+        break;
+      case "scan-left-out":
+        handleLeftOut(message.files);
+        break;
+      case "scan-nested":
+        handleNested(message.paths);
         break;
       case "scan-context":
         handleContext(message.bytes);
