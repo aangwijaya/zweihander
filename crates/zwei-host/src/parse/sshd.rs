@@ -327,28 +327,18 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
                         continue;
                     }
                 };
-                match ctx.lstat(base) {
-                    Ok(meta) if meta.file_type().is_dir() => {}
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        expansion.skipped.push(SkippedInclude {
-                            path: base.to_string_lossy().into_owned(),
-                            reason: "path is a symlink".to_string(),
-                        });
-                        continue;
-                    }
-                    Ok(_) => continue,
-                    Err(ReadError::NotFound) => continue,
-                    Err(e) => {
-                        expansion.skipped.push(SkippedInclude {
-                            path: base.to_string_lossy().into_owned(),
-                            reason: e.to_string(),
-                        });
-                        continue;
-                    }
-                }
+                // A symlinked `sshd_config.d` is read like sshd does; the files
+                // in it still go through `safe_read`.
                 let rd = match fs::read_dir(&full) {
                     Ok(rd) => rd,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        continue;
+                    }
                     Err(e) => {
                         expansion.skipped.push(SkippedInclude {
                             path: base.to_string_lossy().into_owned(),
@@ -420,35 +410,44 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = name.chars().collect();
-    glob_match_slice(&p, &t)
-}
-
-fn glob_match_slice(p: &[char], t: &[char]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
-    }
-    match p[0] {
-        '*' => {
-            let mut skip = 1;
-            while skip < p.len() && p[skip] == '*' {
-                skip += 1;
-            }
-            let rest = &p[skip..];
-            (0..=t.len()).any(|i| glob_match_slice(rest, &t[i..]))
+    let (mut pi, mut ti) = (0, 0);
+    // The last `*` and the name position it has to be retried from.
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if p.get(pi) == Some(&'*') {
+            pi += 1;
+            star = Some((pi, ti));
+        } else if let Some(next) = glob_step(&p, pi, t[ti]) {
+            pi = next;
+            ti += 1;
+        } else if let Some((after, from)) = star {
+            pi = after;
+            ti = from + 1;
+            star = Some((after, ti));
+        } else {
+            return false;
         }
-        '?' => !t.is_empty() && glob_match_slice(&p[1..], &t[1..]),
-        '\\' if p.len() > 1 => !t.is_empty() && t[0] == p[1] && glob_match_slice(&p[2..], &t[1..]),
-        '[' => match glob_class(p, t.first().copied()) {
-            Some((matched, consumed)) => {
-                !t.is_empty() && matched && glob_match_slice(&p[consumed..], &t[1..])
-            }
-            None => !t.is_empty() && t[0] == '[' && glob_match_slice(&p[1..], &t[1..]),
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Match one character of a file name against the pattern at `pi`, which is
+/// not a `*`. Returns the pattern position after it.
+fn glob_step(p: &[char], pi: usize, c: char) -> Option<usize> {
+    match *p.get(pi)? {
+        '?' => Some(pi + 1),
+        '\\' if pi + 1 < p.len() => (p[pi + 1] == c).then_some(pi + 2),
+        '[' => match glob_class(&p[pi..], c) {
+            Some((matched, len)) => matched.then_some(pi + len),
+            None => (c == '[').then_some(pi + 1),
         },
-        c => !t.is_empty() && t[0] == c && glob_match_slice(&p[1..], &t[1..]),
+        other => (other == c).then_some(pi + 1),
     }
 }
 
-fn glob_class(p: &[char], c: Option<char>) -> Option<(bool, usize)> {
+/// Match `c` against the `[...]` class at the start of `p`. Returns the
+/// answer and the length of the class, or `None` when it is not closed.
+fn glob_class(p: &[char], c: char) -> Option<(bool, usize)> {
     let mut i = 1;
     let mut negate = false;
     if i < p.len() && (p[i] == '!' || p[i] == '^') {
@@ -467,31 +466,29 @@ fn glob_class(p: &[char], c: Option<char>) -> Option<(bool, usize)> {
         if p[i] == ']' {
             let end = i;
             let mut matched = false;
-            if let Some(c) = c {
-                let mut j = body_start;
-                while j < end {
-                    let lo = if p[j] == '\\' && j + 1 < end {
+            let mut j = body_start;
+            while j < end {
+                let lo = if p[j] == '\\' && j + 1 < end {
+                    j += 1;
+                    p[j]
+                } else {
+                    p[j]
+                };
+                j += 1;
+                if j + 1 < end && p[j] == '-' {
+                    j += 1;
+                    let hi = if p[j] == '\\' && j + 1 < end {
                         j += 1;
                         p[j]
                     } else {
                         p[j]
                     };
                     j += 1;
-                    if j + 1 < end && p[j] == '-' {
-                        j += 1;
-                        let hi = if p[j] == '\\' && j + 1 < end {
-                            j += 1;
-                            p[j]
-                        } else {
-                            p[j]
-                        };
-                        j += 1;
-                        if lo <= c && c <= hi {
-                            matched = true;
-                        }
-                    } else if lo == c {
+                    if lo <= c && c <= hi {
                         matched = true;
                     }
+                } else if lo == c {
+                    matched = true;
                 }
             }
             return Some((if negate { !matched } else { matched }, end + 1));

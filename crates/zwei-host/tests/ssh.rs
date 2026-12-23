@@ -781,7 +781,7 @@ fn parser_matches_bracket_globs_in_includes() {
 }
 
 #[test]
-fn parser_records_unreadable_or_symlinked_glob_directory() {
+fn parser_records_an_unreadable_glob_directory() {
     let root = temp_dir("include-unreadable-dir");
     fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
     fs::write(
@@ -809,35 +809,74 @@ fn parser_records_unreadable_or_symlinked_glob_directory() {
     }
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
 
+    // A missing directory, or a file in its place, is not a skipped Include.
+    for name in ["missing", "file"] {
+        let root = temp_dir(&format!("include-{name}-dir"));
+        fs::create_dir_all(root.join("etc/ssh")).unwrap();
+        fs::write(
+            root.join("etc/ssh/sshd_config"),
+            "Include sshd_config.d/*.conf\n",
+        )
+        .unwrap();
+        if name == "file" {
+            fs::write(root.join("etc/ssh/sshd_config.d"), "x\n").unwrap();
+        }
+        let runner = CannedRunner::new();
+        let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+        let config = parse_sshd_config(&ctx).expect("parse");
+        assert!(config.skipped_includes.is_empty(), "{name}: {config:#?}");
+    }
+}
+
+#[test]
+fn a_symlinked_include_directory_is_still_read() {
     let root = temp_dir("include-symlink-dir");
     fs::create_dir_all(root.join("etc/ssh/real.d")).unwrap();
     fs::write(
         root.join("etc/ssh/sshd_config"),
-        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\n",
+        "Include sshd_config.d/*.conf\nPermitRootLogin no\nPermitEmptyPasswords no\n",
     )
     .unwrap();
     fs::write(
         root.join("etc/ssh/real.d/10-extra.conf"),
-        "PermitEmptyPasswords yes\n",
+        "PermitRootLogin yes\nPermitEmptyPasswords yes\n",
     )
     .unwrap();
     symlink("real.d", root.join("etc/ssh/sshd_config.d")).unwrap();
     let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root.clone(), nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("parse");
+    assert!(config.skipped_includes.is_empty(), "{config:#?}");
+    let findings = run_with_runner("ssh.config", &root, &CannedRunner::new());
+    for key in ["PermitRootLogin", "PermitEmptyPasswords"] {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.status == Status::Fail && evidence(f).contains(key)),
+            "{key} must fail: {findings:#?}"
+        );
+    }
+}
+
+#[test]
+fn include_glob_with_many_stars_stays_fast() {
+    let root = temp_dir("include-many-stars");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*a*a*a*a*a*b\nInclude sshd_config.d/*a*a*c\n",
+    )
+    .unwrap();
+    for (tail, text) in [("", "MaxAuthTries 9\n"), ("c", "MaxAuthTries 3\n")] {
+        let name = format!("{}{tail}", "a".repeat(150));
+        fs::write(root.join("etc/ssh/sshd_config.d").join(name), text).unwrap();
+    }
+    let runner = CannedRunner::new();
     let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
-    let config = parse_sshd_config(&ctx).expect("symlinked include dir must not be followed");
-    assert!(
-        config.value("PermitEmptyPasswords").is_none()
-            || config.value("PermitEmptyPasswords") == Some("no"),
-        "symlinked include dir must not be followed: {config:#?}"
-    );
-    assert!(
-        config
-            .skipped_includes
-            .iter()
-            .any(|s| s.path == "/etc/ssh/sshd_config.d"),
-        "{:#?}",
-        config.skipped_includes
-    );
+    let start = std::time::Instant::now();
+    let config = parse_sshd_config(&ctx).expect("parse");
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    assert_eq!(config.value("MaxAuthTries"), Some("3"));
 }
 
 #[test]
