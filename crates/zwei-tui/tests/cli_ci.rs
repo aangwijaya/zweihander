@@ -370,6 +370,10 @@ fn temp_repo_with_web_mcp(content: &str) -> TempDir {
 }
 
 fn temp_repo_with_file(path: &str, content: &str) -> TempDir {
+    temp_repo_with_files(&[(path, content)])
+}
+
+fn temp_repo_with_files(files: &[(&str, &str)]) -> TempDir {
     let dir = temp_dir();
     std::fs::create_dir_all(dir.0.join(".git")).unwrap();
     std::fs::write(
@@ -377,11 +381,13 @@ fn temp_repo_with_file(path: &str, content: &str) -> TempDir {
         "0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
-    let file = dir.0.join(path);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+    for (path, content) in files {
+        let file = dir.0.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(file, content).unwrap();
     }
-    std::fs::write(file, content).unwrap();
     dir
 }
 
@@ -492,6 +498,79 @@ fn client_rules_need_a_value_for_critical_in_cli() {
             Severity::Critical,
             "case `{name}`: severity"
         );
+    }
+}
+
+#[test]
+fn rls_findings_drive_exit_codes_with_fail_on_high() {
+    let spaced = format!(
+        "create table public.c (id int);\n{}alter table public.c enable row level security;\n",
+        "\n".repeat(21)
+    );
+    let cases = vec![
+        (
+            "only b of a and b enabled",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table public.a (id int);\ncreate table public.b (id int);\nalter table public.b enable row level security;\n",
+            )],
+            1,
+        ),
+        (
+            "21 empty lines between create and enable",
+            vec![("supabase/migrations/01_x.sql", spaced.as_str())],
+            0,
+        ),
+        (
+            "created in one file, enabled later",
+            vec![
+                (
+                    "supabase/migrations/01_x.sql",
+                    "create table public.e (id int);\n",
+                ),
+                (
+                    "supabase/migrations/02_y.sql",
+                    "alter table public.e enable row level security;\n",
+                ),
+            ],
+            0,
+        ),
+        (
+            "enabled then disabled later",
+            vec![
+                (
+                    "supabase/migrations/01_x.sql",
+                    "create table public.f (id int);\nalter table public.f enable row level security;\n",
+                ),
+                (
+                    "supabase/migrations/02_y.sql",
+                    "alter table public.f disable row level security;\n",
+                ),
+            ],
+            1,
+        ),
+        (
+            "enable only in a comment",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table public.i (id int);\n-- enable row level security later\n",
+            )],
+            1,
+        ),
+        (
+            "nested apps/web migrations",
+            vec![(
+                "apps/web/supabase/migrations/01_x.sql",
+                "create table public.j (id int);\n",
+            )],
+            1,
+        ),
+    ];
+    for (name, files, want) in cases {
+        let repo = temp_repo_with_files(&files);
+        let out = run(&["code", s(&repo.0), "--format", "json", "--fail-on", "high"]);
+        assert_eq!(out.status.code(), Some(want), "case `{name}`: {out:?}");
+        let _report: Report = serde_json::from_slice(&out.stdout).expect("report");
     }
 }
 

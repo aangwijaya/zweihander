@@ -28,6 +28,7 @@ use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 pub mod dockerfile;
 pub mod open_commands;
 pub mod repo_checks;
+pub mod rls;
 pub mod rules;
 pub mod sanitize;
 pub mod secrets;
@@ -308,6 +309,27 @@ fn scan_files_with(
         let (kept, dropped) = suppress::apply(
             open_found,
             |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+            zweiignore,
+        );
+        for finding in &kept {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(kept);
+        suppressed.extend(dropped);
+    }
+
+    let rls_found = rls::check_rls(&files, opts.lang);
+    if !rls_found.is_empty() {
+        let inline_texts: std::collections::HashMap<&str, &str> = files
+            .iter()
+            .filter(|(_, text)| text.contains("zwei-ignore:"))
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let (kept, dropped) = suppress::apply(
+            rls_found,
+            |p: &str| inline_texts.get(p).map(|text| (*text).to_owned()),
             zweiignore,
         );
         for finding in &kept {

@@ -1059,24 +1059,6 @@ fn supabase_service_role_client_marker_does_not_match() {
 }
 
 #[test]
-fn supabase_table_without_rls_detects_missing_row_level_security() {
-    let id = "client_exposure.supabase_table_without_rls";
-    assert_vulnerable(
-        "supabase_table_without_rls",
-        id,
-        "vulnerable.sql",
-        "supabase/migrations/20240101000000_init.sql",
-        1,
-    );
-    assert_safe(
-        "supabase_table_without_rls",
-        id,
-        "safe.sql",
-        "supabase/migrations/20240101000000_init.sql",
-    );
-}
-
-#[test]
 fn supabase_policy_true_detects_open_policies() {
     let id = "client_exposure.supabase_policy_true";
     assert_vulnerable(
@@ -1538,7 +1520,7 @@ fn client_exposure_rules_have_expected_fields() {
         .collect();
     assert_eq!(
         client.len(),
-        9,
+        8,
         "{:#?}",
         client.iter().map(|r| &r.id).collect::<Vec<_>>()
     );
@@ -1562,11 +1544,6 @@ fn client_exposure_rules_have_expected_fields() {
         (
             "client_exposure.supabase_service_role_reference",
             Severity::Low,
-            Confidence::Medium,
-        ),
-        (
-            "client_exposure.supabase_table_without_rls",
-            Severity::High,
             Confidence::Medium,
         ),
         (
