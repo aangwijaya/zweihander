@@ -473,6 +473,366 @@ fn log_authorization_header_flags_header_dumps_only() {
     assert!(of_rule(&safe, LOG_AUTH).is_empty(), "{safe:#?}");
 }
 
+/// Every log row of the issue is scanned in its own input; some have leading
+/// blank lines. Each reported row must give exactly one Finding on `line`.
+#[test]
+fn log_authorization_header_reports_every_labeled_or_header_dump_row() {
+    let line = |s: &str| format!("{s}\n");
+    let indented = |blanks: usize, s: &str| format!("{}{s}\n", "\n".repeat(blanks));
+    let reported: Vec<(&str, &str, String, u32)> = vec![
+        (
+            "js req.headers after two blank lines",
+            "src/app.js",
+            indented(2, "console.log(req.headers)"),
+            3,
+        ),
+        (
+            "js quoted h and req.headers",
+            "src/app.js",
+            line(r#"console.log("h", req.headers)"#),
+            1,
+        ),
+        (
+            "js JSON.stringify req.headers",
+            "src/app.js",
+            line("console.log(JSON.stringify(req.headers))"),
+            1,
+        ),
+        (
+            "js req.headers.authorization",
+            "src/app.js",
+            line("console.log(req.headers.authorization)"),
+            1,
+        ),
+        (
+            "js fmt call then req.headers",
+            "src/app.js",
+            line("console.log(fmt(a), req.headers)"),
+            1,
+        ),
+        (
+            "js string with closing paren then req.headers",
+            "src/app.js",
+            line(r#"console.log("a ) b", req.headers)"#),
+            1,
+        ),
+        (
+            "js apostrophe string then req.headers",
+            "src/app.js",
+            line(r#"console.log("it's", req.headers)"#),
+            1,
+        ),
+        (
+            "js Authorization failed string then req.headers after one blank line",
+            "src/app.js",
+            indented(1, r#"console.log("Authorization failed", req.headers)"#),
+            2,
+        ),
+        (
+            "js bare authorization argument",
+            "src/app.js",
+            line("console.log(authorization)"),
+            1,
+        ),
+        (
+            "js object Authorization token shorthand",
+            "src/app.js",
+            line("console.log({ Authorization: token })"),
+            1,
+        ),
+        (
+            "js object quoted Authorization token",
+            "src/app.js",
+            line(r#"console.log({ "Authorization": token })"#),
+            1,
+        ),
+        (
+            "js bracket authorization lookup",
+            "src/app.js",
+            line(r#"console.log(headers["authorization"])"#),
+            1,
+        ),
+        (
+            "js headers.get Authorization",
+            "src/app.js",
+            line(r#"console.log(headers.get("Authorization"))"#),
+            1,
+        ),
+        (
+            "js req.get lowercase authorization",
+            "src/app.js",
+            line("console.log(req.get('authorization'))"),
+            1,
+        ),
+        (
+            "js Authorization colon then token",
+            "src/app.js",
+            line(r#"console.log("Authorization:", token)"#),
+            1,
+        ),
+        (
+            "js Authorization colon space concatenated token",
+            "src/app.js",
+            line(r#"console.log("Authorization: " + token)"#),
+            1,
+        ),
+        (
+            "js Authorization Bearer concatenated token",
+            "src/app.js",
+            line(r#"console.log("Authorization: Bearer " + token)"#),
+            1,
+        ),
+        (
+            "js Authorization header concatenated h",
+            "src/app.js",
+            line(r#"console.log("Authorization header: " + h)"#),
+            1,
+        ),
+        (
+            "js Authorization token colon then token",
+            "src/app.js",
+            line(r#"console.log("Authorization token:", token)"#),
+            1,
+        ),
+        (
+            "js authorization equals concatenated t",
+            "src/app.js",
+            line(r#"console.log("authorization=" + t)"#),
+            1,
+        ),
+        (
+            "js Authorization percent format args after two blank lines",
+            "src/app.js",
+            indented(2, r#"console.log("Authorization: %s, user: %s", t, u)"#),
+            3,
+        ),
+        (
+            "js template interpolation req.headers.authorization",
+            "src/app.js",
+            line(r#"console.log(`${req.headers.authorization}`)"#),
+            1,
+        ),
+        (
+            "js template interpolation Authorization token after one blank line",
+            "src/app.js",
+            indented(1, r#"console.log(`Authorization: ${token}`)"#),
+            2,
+        ),
+        (
+            "js template interpolation Authorization Bearer token",
+            "src/app.js",
+            line(r#"console.log(`Authorization: Bearer ${token}`)"#),
+            1,
+        ),
+        (
+            "js template interpolation Authorization header h",
+            "src/app.js",
+            line(r#"console.log(`Authorization header: ${h}`)"#),
+            1,
+        ),
+        (
+            "js logger.debug request.headers",
+            "src/app.js",
+            line("logger.debug(request.headers)"),
+            1,
+        ),
+        (
+            "py logging auth argument Authorization",
+            "src/a.py",
+            line(r#"logging.info("auth: %s", Authorization)"#),
+            1,
+        ),
+        (
+            "py logging Authorization token",
+            "src/a.py",
+            line(r#"logging.info("Authorization: %s", token)"#),
+            1,
+        ),
+        (
+            "py logging Authorization percent token",
+            "src/a.py",
+            line(r#"logging.info("Authorization: %s" % token)"#),
+            1,
+        ),
+        (
+            "py print Authorization format token",
+            "src/a.py",
+            line(r#"print("Authorization: {}".format(token))"#),
+            1,
+        ),
+        (
+            "py print f-string Authorization token",
+            "src/a.py",
+            line(r#"print(f"Authorization: {token}")"#),
+            1,
+        ),
+        (
+            "py print f-string request.headers",
+            "src/a.py",
+            line(r#"print(f"h {request.headers}")"#),
+            1,
+        ),
+        (
+            "py print Authorization token after one blank line",
+            "src/a.py",
+            indented(1, r#"print("Authorization", token)"#),
+            2,
+        ),
+        (
+            "py print request.headers Authorization lookup",
+            "src/a.py",
+            line(r#"print(request.headers["Authorization"])"#),
+            1,
+        ),
+        (
+            "go log.Printf Authorization token",
+            "src/a.py",
+            line(r#"log.Printf("Authorization: %v", t)"#),
+            1,
+        ),
+        (
+            "go log.Print header Get Authorization",
+            "src/a.py",
+            line(r#"log.Print("a", r.Header.Get("Authorization"))"#),
+            1,
+        ),
+    ];
+    for (case, path, text, expected_line) in &reported {
+        let found = scan_str(path, text);
+        let hits = of_rule(&found, LOG_AUTH);
+        assert_eq!(
+            hits.len(),
+            1,
+            "case `{case}` at {path}: expected one Finding, got {found:#?}"
+        );
+        let line = hits[0].location.as_ref().expect("location").line;
+        assert_eq!(
+            line, *expected_line,
+            "case `{case}` at {path}: expected Finding on line {expected_line}"
+        );
+    }
+}
+
+#[test]
+fn log_authorization_header_ignores_plain_messages_and_non_log_code() {
+    let line = |s: &str| format!("{s}\n");
+    let safe_rows: Vec<(&str, &str, String)> = vec![
+        (
+            "js Authorization failed message",
+            "src/app.js",
+            line(r#"console.log("Authorization failed")"#),
+        ),
+        (
+            "js Authorization failed message with err",
+            "src/app.js",
+            line(r#"console.log("Authorization failed", err)"#),
+        ),
+        (
+            "js Authorization failed percent format with err",
+            "src/app.js",
+            line(r#"console.log("Authorization failed: %s", err)"#),
+        ),
+        (
+            "js Authorization failed template with user",
+            "src/app.js",
+            line(r#"console.log(`Authorization failed for ${user}`)"#),
+        ),
+        (
+            "js Missing Authorization header message",
+            "src/app.js",
+            line(r#"console.log("Missing Authorization header")"#),
+        ),
+        (
+            "js plain authorization word message",
+            "src/app.js",
+            line(r#"console.log("authorization")"#),
+        ),
+        (
+            "js Authorization denied message",
+            "src/app.js",
+            line(r#"console.log("Authorization: denied")"#),
+        ),
+        (
+            "js Authorization header is missing message with id",
+            "src/app.js",
+            line(r#"console.log("Authorization header is missing", id)"#),
+        ),
+        (
+            "js Authorization header missing message",
+            "src/app.js",
+            line(r#"console.log("Authorization header: missing")"#),
+        ),
+        (
+            "js No Authorization header message with url",
+            "src/app.js",
+            line(r#"console.log("No Authorization header for", url)"#),
+        ),
+        (
+            "js Authorization token expired message with err",
+            "src/app.js",
+            line(r#"console.log("Authorization token expired", err)"#),
+        ),
+        (
+            "js Authorization and ok strings",
+            "src/app.js",
+            line(r#"console.log("Authorization", "ok")"#),
+        ),
+        (
+            "js set req.headers first message",
+            "src/app.js",
+            line(r#"console.log("set req.headers first")"#),
+        ),
+        (
+            "js Checking authorization message with id",
+            "src/app.js",
+            line(r#"console.log("Checking authorization...", id)"#),
+        ),
+        (
+            "js req.params.id",
+            "src/app.js",
+            line("console.log(req.params.id)"),
+        ),
+        (
+            "js log call then check(req.headers)",
+            "src/app.js",
+            line(r#"console.log("a"); check(req.headers)"#),
+        ),
+        (
+            "js authorization variable assignment",
+            "src/app.js",
+            line("const authorization = req.headers.authorization"),
+        ),
+        (
+            "js isAuthorizationEnabled identifier in a log call",
+            "src/app.js",
+            line("console.log(isAuthorizationEnabled)"),
+        ),
+        (
+            "js bare isAuthorizationEnabled identifier",
+            "src/app.js",
+            line("isAuthorizationEnabled"),
+        ),
+    ];
+    for (case, path, text) in &safe_rows {
+        let found = scan_str(path, text);
+        assert!(
+            of_rule(&found, LOG_AUTH).is_empty(),
+            "case `{case}` at {path}: must not report: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn existing_vulnerable_log_authorization_fixture_keeps_its_fingerprint() {
+    let found = scan_fixture("log_authorization_header", "vulnerable.txt", "src/app.js");
+    let hits = of_rule(&found, LOG_AUTH);
+    assert_eq!(hits.len(), 1, "{found:#?}");
+    assert_eq!(
+        hits[0].fingerprint, "fde5ad7502bf12547be02426c5f6dc00a130cea8f5c88ac1a12a27157c7ff39a",
+        "case `log_authorization_header/vulnerable.txt`: existing vulnerable fixture fingerprint changed"
+    );
+}
+
 #[test]
 fn hidden_unicode_in_instruction_files_is_flagged_and_escaped() {
     for (cp, escaped) in [

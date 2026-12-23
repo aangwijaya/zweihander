@@ -228,3 +228,15 @@ rule = "secrets.private_key"
 filter = "allow"
 file = "private_key_allow.pem"
 path = "deploy.key.sample"
+
+[[case]]
+rule = "client_exposure.firebase_rules_if_true"
+filter = "allow"
+file = "firebase_rules_if_true_allow.rules"
+path = "firestore.rules"
+
+[[case]]
+rule = "client_exposure.firebase_rtdb_public"
+filter = "allow"
+file = "firebase_rtdb_public_allow.json"
+path = "database.rules.json"
