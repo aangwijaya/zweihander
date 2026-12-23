@@ -89,6 +89,8 @@ export const TEXT: Record<string, UiText> = {
   "report.matrixTotal": { en: "Total", id: "Total" },
   "report.noOutside": { en: "No Outside Findings.", id: "Tidak ada Outside Finding." },
   "report.complete": { en: "Scan complete.", id: "Pemindaian selesai." },
+  "report.appliedContext": { en: "Applied context", id: "Konteks yang diterapkan" },
+  "report.suppressedCount": { en: "Suppressed Findings: {count}", id: "Finding yang disupresi: {count}" },
   "filter.severity": { en: "Severity", id: "Severity" },
   "filter.allSeverities": { en: "All severities", id: "Semua severity" },
   "filter.category": { en: "Category", id: "Kategori" },

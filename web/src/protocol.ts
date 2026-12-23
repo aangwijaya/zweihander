@@ -112,6 +112,7 @@ export type MainToWorker =
   | { type: "select"; listing: ListingEntry[]; ignores: IgnoreFile[] }
   | { type: "scan-begin"; lang: Lang; total: number }
   | { type: "scan-add"; files: ScanFile[] }
+  | { type: "scan-context"; bytes: ArrayBuffer }
   | { type: "scan-finish" }
   | { type: "scan-zip"; lang: Lang; bytes: ArrayBuffer };
 

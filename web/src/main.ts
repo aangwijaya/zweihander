@@ -190,6 +190,12 @@ const baasCheckButton = byId<HTMLButtonElement>("baas-check");
 const reportSection = byId<HTMLElement>("report");
 const reportTitle = byId<HTMLHeadingElement>("report-title");
 const reportMeta = byId<HTMLParagraphElement>("report-meta");
+const reportContext = byId<HTMLDivElement>("report-context");
+const reportAppliedWrap = byId<HTMLDivElement>("report-applied-wrap");
+const reportAppliedContext = byId<HTMLUListElement>("report-applied-context");
+const reportSuppressedCount = byId<HTMLParagraphElement>(
+  "report-suppressed-count",
+);
 const matrixTable = byId<HTMLTableElement>("matrix");
 const topOutsideList = byId<HTMLOListElement>("top-outside");
 const severityFilter = byId<HTMLSelectElement>("filter-severity");
@@ -441,6 +447,11 @@ const PRUNED_DIRS = [".git", "node_modules", "vendor", "dist", "build"];
 const MAX_ZIP_BYTES = 512 * 1024 * 1024;
 /** Largest file the walk reads, ignore files included: 1 MiB. */
 const MAX_FILE_BYTES = 1024 * 1024;
+/**
+ * Raw bytes read of a root `zwei.toml`: one more than the CLI's 64 KiB
+ * limit, so an oversized file is refused instead of loaded whole.
+ */
+const MAX_CONTEXT_READ_BYTES = 64 * 1024 + 1;
 
 function isPrunedDir(name: string): boolean {
   return PRUNED_DIRS.includes(name);
@@ -544,6 +555,7 @@ function resetView(): void {
   current = null;
   lastCliError = null;
   reportSection.hidden = true;
+  reportContext.hidden = true;
   useCliSection.hidden = true;
   progressBar.hidden = true;
   progressBar.removeAttribute("value");
@@ -723,6 +735,15 @@ function startFolderScan(
     progressBar.max = 100;
     progressBar.value = 0;
     session.send({ type: "scan-begin", lang: currentLang, total: chosen.length });
+    if (!selected.files.includes("zwei.toml")) {
+      const contextFile = picked.find((item) => item.path === "zwei.toml");
+      if (contextFile !== undefined) {
+        const bytes = await contextFile.file
+          .slice(0, MAX_CONTEXT_READ_BYTES)
+          .arrayBuffer();
+        session.send({ type: "scan-context", bytes }, [bytes]);
+      }
+    }
     const batchSize = 25;
     for (let offset = 0; offset < chosen.length; offset += batchSize) {
       const batch = chosen.slice(offset, offset + batchSize);
@@ -1125,6 +1146,21 @@ function applyFilters(): void {
   });
 }
 
+function renderReportContext(report: Report): void {
+  const applied = report.applied_context;
+  const suppressed = report.suppressed.length;
+  reportAppliedWrap.hidden = applied.length === 0;
+  reportAppliedContext.replaceChildren();
+  for (const entry of applied) {
+    reportAppliedContext.append(makeElement("li", undefined, entry));
+  }
+  reportSuppressedCount.hidden = suppressed === 0;
+  reportSuppressedCount.textContent = t("report.suppressedCount", {
+    count: formatNumber(suppressed),
+  });
+  reportContext.hidden = applied.length === 0 && suppressed === 0;
+}
+
 function displayReport(
   reportJson: string,
   summaryJson: string,
@@ -1153,6 +1189,7 @@ function displayReport(
   });
   statusLine.textContent = fromTool ? t("tool.done") : t("report.complete");
   renderMeta(summary, skipped);
+  renderReportContext(report);
   renderMatrix(summary);
   renderTopOutside(summary);
   populateCategories(report.findings);

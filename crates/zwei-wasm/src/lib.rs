@@ -59,6 +59,11 @@ impl Scanner {
         self.0.add_file(path, bytes).map_err(js_err)
     }
 
+    /// See [`api::Scanner::add_context`].
+    pub fn add_context(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.0.add_context(bytes).map_err(js_err)
+    }
+
     /// See [`api::Scanner::add_zip`].
     pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.0.add_zip(bytes).map_err(js_err)
