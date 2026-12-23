@@ -16,7 +16,7 @@ use zwei_core::{Category, Exposure, Finding, Severity};
 use crate::ctx::{Ctx, ReadError};
 use crate::engine::{Rule, RuleDef};
 use crate::parse::proc_net::{
-    ProcNetEntry, ProcessInfo, Protocol, parse_proc_net, parse_socket_link, parse_status,
+    ProcNetEntry, ProcessInfo, Protocol, parse_proc_net_table, parse_socket_link, parse_status,
 };
 use crate::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
 
@@ -202,9 +202,16 @@ fn sensitive_service(port: u16) -> Option<&'static ServiceSpec> {
     SENSITIVE_SERVICES.iter().find(|s| s.port == port)
 }
 
+struct TableProblem {
+    path: &'static str,
+    broken_rows: usize,
+    missing: bool,
+}
+
 struct NetScan {
     entries: Vec<ProcNetEntry>,
     unreadable: Vec<(String, ReadError)>,
+    table_problems: Vec<TableProblem>,
     files_read: usize,
 }
 
@@ -212,15 +219,34 @@ fn scan_net(ctx: &Ctx<'_>) -> NetScan {
     let mut scan = NetScan {
         entries: Vec::new(),
         unreadable: Vec::new(),
+        table_problems: Vec::new(),
         files_read: 0,
     };
     for (path, protocol, ipv6) in NET_SOURCES {
         match ctx.read_text(Path::new(path)) {
             Ok(text) => {
                 scan.files_read += 1;
-                scan.entries.extend(parse_proc_net(&text, protocol, ipv6));
+                let table = parse_proc_net_table(&text, protocol, ipv6);
+                let complete = table.is_complete();
+                let broken_rows = table.broken_rows;
+                scan.entries.extend(table.entries);
+                if !complete {
+                    scan.table_problems.push(TableProblem {
+                        path,
+                        broken_rows,
+                        missing: false,
+                    });
+                }
             }
-            Err(ReadError::NotFound) => {}
+            Err(ReadError::NotFound) => {
+                if !ipv6 {
+                    scan.table_problems.push(TableProblem {
+                        path,
+                        broken_rows: 0,
+                        missing: true,
+                    });
+                }
+            }
             Err(e) => scan.unreadable.push((path.to_string(), e)),
         }
     }
@@ -241,6 +267,20 @@ fn skipped_for_sources(def: &RuleDef, ctx: &Ctx<'_>, scan: &NetScan) -> Vec<Find
             }
         })
         .collect();
+    for problem in &scan.table_problems {
+        let text = if problem.missing {
+            format!(
+                "{}: table not available (0 row(s) could not be read)",
+                problem.path
+            )
+        } else {
+            format!(
+                "{}: {} row(s) could not be read",
+                problem.path, problem.broken_rows
+            )
+        };
+        out.push(def.finding(ctx, None, None, problem.path).skipped(&text));
+    }
     if out.is_empty() && scan.files_read == 0 {
         out.push(
             def.finding(ctx, None, None, "/proc/net")
@@ -254,19 +294,27 @@ struct ProcessScan {
     by_inode: BTreeMap<u64, Vec<ProcessInfo>>,
     denied: Vec<PathBuf>,
     truncated: bool,
+    invalid_status: usize,
     /// Basename of `/proc/<pid>/exe` (`node`, `python3.12`), read without
     /// following it. A runtime may rename its main thread (Node shows
     /// `MainThread` in `status`), so the executable is the reliable name.
     exe_by_pid: BTreeMap<u32, String>,
 }
 
+impl ProcessScan {
+    fn empty() -> ProcessScan {
+        ProcessScan {
+            by_inode: BTreeMap::new(),
+            denied: Vec::new(),
+            truncated: false,
+            invalid_status: 0,
+            exe_by_pid: BTreeMap::new(),
+        }
+    }
+}
+
 fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
-    let mut scan = ProcessScan {
-        by_inode: BTreeMap::new(),
-        denied: Vec::new(),
-        truncated: false,
-        exe_by_pid: BTreeMap::new(),
-    };
+    let mut scan = ProcessScan::empty();
     let Ok(proc_root) = ctx.resolve(Path::new("/proc")) else {
         return scan;
     };
@@ -336,7 +384,7 @@ fn scan_processes(ctx: &Ctx<'_>) -> ProcessScan {
                     scan.by_inode.entry(inode).or_default().push(info.clone());
                 }
             }
-            Ok(None) => {}
+            Ok(None) => scan.invalid_status += 1,
             Err((_, ReadError::NotFound)) => {}
             Err((path, _)) => scan.denied.push(path),
         }
@@ -369,7 +417,7 @@ fn read_process_status(
 }
 
 fn process_incomplete_finding(def: &RuleDef, ctx: &Ctx<'_>, scan: &ProcessScan) -> Option<Finding> {
-    if scan.denied.is_empty() && !scan.truncated {
+    if scan.denied.is_empty() && !scan.truncated && scan.invalid_status == 0 {
         return None;
     }
     let mut b = def.finding(ctx, None, None, "/proc");
@@ -388,6 +436,12 @@ fn process_incomplete_finding(def: &RuleDef, ctx: &Ctx<'_>, scan: &ProcessScan) 
     if scan.truncated {
         b = b.evidence("/proc: process scan stopped at the entry cap");
     }
+    if scan.invalid_status > 0 {
+        b = b.evidence(&format!(
+            "/proc: {} status file(s) could not be read",
+            scan.invalid_status
+        ));
+    }
     if !scan.denied.is_empty() && !ctx.is_root() {
         Some(
             b.root()
@@ -395,8 +449,13 @@ fn process_incomplete_finding(def: &RuleDef, ctx: &Ctx<'_>, scan: &ProcessScan) 
         )
     } else if !scan.denied.is_empty() {
         Some(b.skipped("permission denied reading process data"))
-    } else {
+    } else if scan.truncated {
         Some(b.skipped("process scan truncated at entry cap"))
+    } else {
+        Some(b.skipped(&format!(
+            "/proc: {} status file(s) could not be read",
+            scan.invalid_status
+        )))
     }
 }
 
@@ -451,15 +510,17 @@ fn listeners(ctx: &Ctx<'_>) -> Vec<Finding> {
     }
     let listening: Vec<&ProcNetEntry> = net.entries.iter().filter(|e| e.is_listening()).collect();
     let proc_scan = if listening.is_empty() {
-        ProcessScan {
-            by_inode: BTreeMap::new(),
-            denied: Vec::new(),
-            truncated: false,
-            exe_by_pid: BTreeMap::new(),
-        }
+        ProcessScan::empty()
     } else {
         scan_processes(ctx)
     };
+    let mut incomplete = skipped_for_sources(&LISTENERS, ctx, &net);
+    if let Some(skip) = process_incomplete_finding(&LISTENERS, ctx, &proc_scan) {
+        incomplete.push(skip);
+    }
+    if listening.is_empty() && !incomplete.is_empty() {
+        return incomplete;
+    }
     let mut b = LISTENERS.finding(ctx, None, None, "/proc/net");
     if listening.is_empty() {
         b = b.evidence("/proc/net: no listening sockets found");
@@ -472,10 +533,7 @@ fn listeners(ctx: &Ctx<'_>) -> Vec<Finding> {
         }
     }
     let mut out = vec![b.info()];
-    out.extend(skipped_for_sources(&LISTENERS, ctx, &net));
-    if let Some(skip) = process_incomplete_finding(&LISTENERS, ctx, &proc_scan) {
-        out.push(skip);
-    }
+    out.extend(incomplete);
     out
 }
 
@@ -515,12 +573,7 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
         }
     }
     let proc_scan = if exposed.is_empty() {
-        ProcessScan {
-            by_inode: BTreeMap::new(),
-            denied: Vec::new(),
-            truncated: false,
-            exe_by_pid: BTreeMap::new(),
-        }
+        ProcessScan::empty()
     } else {
         scan_processes(ctx)
     };
