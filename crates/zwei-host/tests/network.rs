@@ -1692,6 +1692,27 @@ fn exposed_services_uses_exe_and_accepts_any_matching_owner() {
 }
 
 #[test]
+fn a_forwarder_next_to_another_program_is_unknown() {
+    // In both PID orders: the other program must not hide the forwarder.
+    for (proxy_pid, node_pid) in [(17_001, 17_002), (17_002, 17_001)] {
+        let root = fixture_root(&format!("owner-forwarder-{proxy_pid}"));
+        write_net(
+            &root,
+            "tcp",
+            &tcp_line(0, "00000000", 6379, "0A", 0, 17_100),
+        );
+        add_owner(&root, proxy_pid, "docker-proxy", 0, 17_100);
+        add_owner(&root, node_pid, "node", 1000, 17_100);
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        assert_eq!(findings.len(), 1, "{findings:#?}");
+        assert_port_only(&findings[0], "0.0.0.0:6379", "Redis");
+        let ev = evidence(&findings);
+        assert!(ev.contains("name=docker-proxy"), "{ev}");
+        assert!(!ev.contains("name=node"), "{ev}");
+    }
+}
+
+#[test]
 fn exposed_services_counts_udp_only_for_memcached() {
     let root = fixture_root("udp-memcached");
     udp_listener(&root, 11211, 17_001);
