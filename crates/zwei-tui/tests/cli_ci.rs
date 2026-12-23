@@ -575,6 +575,40 @@ fn rls_findings_drive_exit_codes_with_fail_on_high() {
 }
 
 #[test]
+fn mcp_token_in_web_root_still_fails_after_adding_a_hard_link_name() {
+    let value = ["FAKE", "value", "abcdef1"].join("_");
+    let content = format!("{{\"env\":{{\"API_TOKEN\":\"{value}\"}}}}\n");
+    let repo = temp_repo_with_web_mcp(&content);
+    let source = repo.0.join("public/.mcp.json");
+    let extra = repo.0.join("a.txt");
+    std::fs::hard_link(&source, &extra).unwrap_or_else(|e| {
+        panic!(
+            "cannot create hard link {} -> {}: {e}",
+            source.display(),
+            extra.display()
+        )
+    });
+
+    let out = run(&[
+        "code",
+        s(&repo.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "critical",
+    ]);
+
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    assert!(
+        report.findings.iter().any(|f| {
+            f.rule_id == "ai_leak.agent_token_in_web_root" && f.severity == Severity::Critical
+        }),
+        "expect the Critical web-root Finding: {report:#?}"
+    );
+}
+
+#[test]
 fn mcp_metadata_is_not_a_token_and_leading_punctuation_is() {
     let v = ["FAKE", "value", "abcdef1"].join("_");
     let rows = [
