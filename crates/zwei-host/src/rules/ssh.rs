@@ -8,6 +8,7 @@ use zwei_core::{Area, Category, Exposure, Finding, FindingBuilder, Lang, Severit
 
 use crate::ctx::{Ctx, ReadError};
 use crate::engine::{Rule, RuleDef};
+use crate::parse::proc_net::{Protocol, parse_proc_net_table};
 use crate::parse::sshd::{
     DEFAULT_SSHD_CONFIG, OpenSshVersion, SshdConfig, detect_openssh_version, parse_sshd_config,
 };
@@ -15,6 +16,12 @@ use crate::parse::sshd::{
 /// Assumption attached when an `internet` Exposure depends on network edge
 /// filtering that the Host Scanner cannot inspect.
 pub const NO_CLOUD_FIREWALL_ASSUMPTION: &str = "no cloud firewall";
+/// Assumption attached when an empty-password Exposure depends on whether
+/// sshd listens on a non-loopback address.
+pub const SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION: &str = "sshd listens on a non-loopback address";
+/// Assumption attached when an empty-password Exposure depends on whether
+/// sshd allows empty passwords.
+pub const SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION: &str = "sshd allows empty passwords";
 /// Assumption attached to `KexAlgorithms` when the OpenSSH version is unknown.
 pub const UNKNOWN_VERSION_ASSUMPTION: &str = "OpenSSH version is unknown";
 /// Assumption attached when an `Include` file could not be read, so a
@@ -595,117 +602,158 @@ fn host_keys(ctx: &Ctx<'_>) -> Vec<Finding> {
     out
 }
 
-/// True when the effective `PermitEmptyPasswords` is `yes` and sshd is
-/// listening on a non-loopback address. Callers upgrading
-/// `accounts.empty_password` to `Exposure::Internet` must add the
-/// [`NO_CLOUD_FIREWALL_ASSUMPTION`] Assumption, which lowers confidence one
-/// level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Yes,
+    Unknown,
+    No,
+}
+
+/// True when the effective `PermitEmptyPasswords` is `yes` and sshd listens
+/// on a non-loopback address, or when that cannot be ruled out. Matches the
+/// Exposure of `accounts.empty_password`.
 pub fn empty_passwords_reachable_from_internet(ctx: &Ctx<'_>) -> bool {
-    let Ok(config) = parse_sshd_config(ctx) else {
-        return false;
-    };
+    empty_password_exposure(ctx).0 == Exposure::Internet
+}
+
+/// True when a listening TCP socket on an sshd port is certainly bound to a
+/// non-loopback address.
+pub fn sshd_listens_non_loopback(ctx: &Ctx<'_>) -> bool {
+    let (_, sockets) = reachability_in(ctx);
+    sockets == Reach::Yes
+}
+
+pub(crate) fn empty_password_exposure(ctx: &Ctx<'_>) -> (Exposure, Vec<&'static str>) {
+    let (config, sockets) = reachability_in(ctx);
+    if config == Reach::No || sockets == Reach::No {
+        return (Exposure::Local, Vec::new());
+    }
+    let mut assumptions = vec![NO_CLOUD_FIREWALL_ASSUMPTION];
+    if sockets == Reach::Unknown {
+        assumptions.push(SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION);
+    }
+    if config == Reach::Unknown {
+        assumptions.push(SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION);
+    }
+    (Exposure::Internet, assumptions)
+}
+
+fn reachability_in(ctx: &Ctx<'_>) -> (Reach, Reach) {
+    match parse_sshd_config(ctx) {
+        Ok(config) => {
+            let config_reach = config_answer(&config);
+            let ports = sshd_ports(&config);
+            let port_uncertain = !config.skipped_includes.is_empty();
+            let sockets = socket_answer(ctx, &ports, port_uncertain);
+            (config_reach, sockets)
+        }
+        Err(ReadError::NotFound) => (Reach::No, Reach::No),
+        Err(_) => (Reach::Unknown, socket_answer(ctx, &[22], true)),
+    }
+}
+
+fn config_answer(config: &SshdConfig) -> Reach {
     let yes = config
         .value("permitemptypasswords")
         .map(|v| v.trim().eq_ignore_ascii_case("yes"))
         .unwrap_or(false);
-    yes && sshd_listens_non_loopback_in(ctx, &config)
+    if yes {
+        Reach::Yes
+    } else if config.skipped_includes.is_empty() {
+        Reach::No
+    } else {
+        Reach::Unknown
+    }
 }
 
-/// True when a listening TCP socket on the configured sshd port (default 22)
-/// is bound to a non-loopback address.
-pub fn sshd_listens_non_loopback(ctx: &Ctx<'_>) -> bool {
-    match parse_sshd_config(ctx) {
-        Ok(config) => sshd_listens_non_loopback_in(ctx, &config),
-        Err(_) => false,
+fn socket_answer(ctx: &Ctx<'_>, ports: &[u16], port_uncertain: bool) -> Reach {
+    let mut unknown = false;
+    let mut other_non_loopback = false;
+
+    let tcp = match ctx.read_text(Path::new("/proc/net/tcp")) {
+        Ok(text) => {
+            let table = parse_proc_net_table(&text, Protocol::Tcp, false);
+            if !table.is_complete() {
+                unknown = true;
+            }
+            Some(table)
+        }
+        Err(_) => {
+            unknown = true;
+            None
+        }
+    };
+    let tcp6 = match ctx.read_text(Path::new("/proc/net/tcp6")) {
+        Ok(text) => {
+            let table = parse_proc_net_table(&text, Protocol::Tcp, true);
+            if !table.is_complete() {
+                unknown = true;
+            }
+            Some(table)
+        }
+        Err(ReadError::NotFound) => None,
+        Err(_) => {
+            unknown = true;
+            None
+        }
+    };
+
+    for table in [tcp.as_ref(), tcp6.as_ref()].into_iter().flatten() {
+        for entry in &table.entries {
+            if !entry.is_listening() || entry.local_addr.is_loopback() {
+                continue;
+            }
+            if ports.contains(&entry.local_port) {
+                return Reach::Yes;
+            }
+            other_non_loopback = true;
+        }
+    }
+    if unknown || (port_uncertain && other_non_loopback) {
+        Reach::Unknown
+    } else {
+        Reach::No
     }
 }
 
 fn sshd_ports(config: &SshdConfig) -> Vec<u16> {
-    let mut ports: Vec<u16> = config
+    let port_values: Vec<u16> = config
         .get_all("port")
         .into_iter()
         .filter_map(|d| d.value.trim().parse::<u16>().ok())
         .collect();
-    for d in config.get_all("listenaddress") {
-        if let Some((_, port)) = d.value.rsplit_once(':')
-            && let Ok(port) = port.trim().parse::<u16>()
-        {
-            ports.push(port);
+    let default_ports = if port_values.is_empty() {
+        vec![22]
+    } else {
+        port_values
+    };
+    let listens = config.get_all("listenaddress");
+    let mut ports = Vec::new();
+    if listens.is_empty() {
+        ports.extend(default_ports);
+    } else {
+        for directive in listens {
+            let word = directive.value.split_whitespace().next().unwrap_or("");
+            match listen_address_port(word) {
+                Some(port) => ports.push(port),
+                None => ports.extend(default_ports.iter().copied()),
+            }
         }
-    }
-    if ports.is_empty() {
-        ports.push(22);
     }
     ports.sort();
     ports.dedup();
     ports
 }
 
-fn sshd_listens_non_loopback_in(ctx: &Ctx<'_>, config: &SshdConfig) -> bool {
-    let ports = sshd_ports(config);
-    for (path, ipv6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
-        let Ok(text) = ctx.read_text(Path::new(path)) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() < 4 || !cols[3].eq_ignore_ascii_case("0A") {
-                continue;
-            }
-            let Some((addr_hex, port_hex)) = cols[1].split_once(':') else {
-                continue;
-            };
-            let Ok(port) = u16::from_str_radix(port_hex, 16) else {
-                continue;
-            };
-            if !ports.contains(&port) {
-                continue;
-            }
-            let Some(bytes) = parse_proc_addr(addr_hex, ipv6) else {
-                continue;
-            };
-            if !is_loopback_addr(&bytes) {
-                return true;
-            }
-        }
+fn listen_address_port(word: &str) -> Option<u16> {
+    if let Some(rest) = word.strip_prefix('[') {
+        let (_, after) = rest.split_once(']')?;
+        let port = after.strip_prefix(':')?;
+        return port.parse().ok();
     }
-    false
-}
-
-fn parse_proc_addr(hex: &str, ipv6: bool) -> Option<Vec<u8>> {
-    if !hex.is_ascii() {
+    if word.matches(':').count() != 1 {
         return None;
     }
-    if ipv6 {
-        if hex.len() != 32 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(16);
-        for start in [0, 8, 16, 24] {
-            let word = u32::from_str_radix(&hex[start..start + 8], 16).ok()?;
-            bytes.extend_from_slice(&word.to_le_bytes());
-        }
-        Some(bytes)
-    } else {
-        if hex.len() != 8 {
-            return None;
-        }
-        let word = u32::from_str_radix(hex, 16).ok()?;
-        Some(word.to_le_bytes().to_vec())
-    }
-}
-
-fn is_loopback_addr(bytes: &[u8]) -> bool {
-    match bytes.len() {
-        4 => bytes[0] == 127,
-        16 => {
-            let mapped_v4 =
-                bytes[..10].iter().all(|&b| b == 0) && bytes[10] == 0xff && bytes[11] == 0xff;
-            if mapped_v4 {
-                return bytes[12] == 127;
-            }
-            bytes[..15].iter().all(|&b| b == 0) && bytes[15] == 1
-        }
-        _ => false,
-    }
+    let (_, port) = word.split_once(':')?;
+    port.parse().ok()
 }

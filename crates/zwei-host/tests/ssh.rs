@@ -17,6 +17,7 @@ use zwei_host::parse::sshd::{
 };
 use zwei_host::rules::ssh::{
     NO_CLOUD_FIREWALL_ASSUMPTION, SKIPPED_INCLUDE_ASSUMPTION,
+    SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION, SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION,
     empty_passwords_reachable_from_internet, sshd_listens_non_loopback,
 };
 use zwei_host::rules::{self, ssh as ssh_rules};
@@ -919,4 +920,208 @@ fn host_key_remediation_is_hybrid_in_both_languages() {
             "{text}"
         );
     }
+}
+
+const PROC_TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+fn tcp_listener(port: u16) -> String {
+    format!(
+        "{PROC_TCP_HEADER}   0: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+fn tcp6_listener(port: u16) -> String {
+    format!(
+        "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 00000000000000000000000000000000:{port:04X} 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 100 1 0000000000000000 100 0 0 10 0\n"
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProcTable {
+    Tcp,
+    Tcp6,
+}
+
+fn listens_on(tag: &str, config: &str, table: ProcTable, port: u16) -> bool {
+    let root = ssh_tree(tag, config, Some("1:10.0p1-1"));
+    fs::create_dir_all(root.join("proc/net")).expect("mkdir proc/net");
+    match table {
+        ProcTable::Tcp => {
+            fs::write(root.join("proc/net/tcp"), tcp_listener(port)).expect("write tcp");
+        }
+        ProcTable::Tcp6 => {
+            fs::write(root.join("proc/net/tcp"), PROC_TCP_HEADER).expect("write tcp");
+            fs::write(root.join("proc/net/tcp6"), tcp6_listener(port)).expect("write tcp6");
+        }
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    sshd_listens_non_loopback(&ctx)
+}
+
+#[test]
+fn sshd_ports_follow_listen_address_forms_and_port_defaults() {
+    assert!(listens_on(
+        "port-v4",
+        "ListenAddress 192.0.2.10\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-v4-explicit",
+        "ListenAddress 192.0.2.10:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(!listens_on(
+        "port-v4-explicit-no-default",
+        "ListenAddress 192.0.2.10:2222\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-v6",
+        "ListenAddress 2001:db8::10\n",
+        ProcTable::Tcp6,
+        22
+    ));
+    assert!(!listens_on(
+        "port-v6-no-last-colon",
+        "ListenAddress 2001:db8::10\n",
+        ProcTable::Tcp6,
+        10
+    ));
+    assert!(listens_on(
+        "port-v6-bracket",
+        "ListenAddress [2001:db8::10]\n",
+        ProcTable::Tcp6,
+        22
+    ));
+    assert!(listens_on(
+        "port-v6-bracket-port",
+        "ListenAddress [2001:db8::10]:2222\n",
+        ProcTable::Tcp6,
+        2222
+    ));
+    assert!(listens_on(
+        "port-host",
+        "ListenAddress ssh.example.test:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-rdomain",
+        "ListenAddress 192.0.2.10:2222 rdomain 5\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(!listens_on(
+        "port-rdomain-no-default",
+        "ListenAddress 192.0.2.10:2222 rdomain 5\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-rdomain-default",
+        "ListenAddress 192.0.2.10 rdomain 5\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-one",
+        "ListenAddress 192.0.2.10\nPort 2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-two-first",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-two-second",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+    assert!(!listens_on(
+        "port-two-no-default",
+        "ListenAddress 192.0.2.10\nPort 2222\nPort 2200\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(!listens_on(
+        "port-ignored-when-explicit",
+        "ListenAddress 192.0.2.10:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+    assert!(listens_on(
+        "port-explicit",
+        "ListenAddress 192.0.2.10:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-mixed-default",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\n",
+        ProcTable::Tcp,
+        22
+    ));
+    assert!(listens_on(
+        "port-mixed-explicit",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\n",
+        ProcTable::Tcp,
+        2222
+    ));
+    assert!(listens_on(
+        "port-mixed-with-port",
+        "ListenAddress 0.0.0.0\nListenAddress 127.0.0.1:2222\nPort 2200\n",
+        ProcTable::Tcp,
+        2200
+    ));
+}
+
+#[test]
+fn sshd_listens_non_loopback_is_true_only_for_a_certain_yes() {
+    let root = ssh_tree(
+        "listener-incomplete",
+        "PermitEmptyPasswords yes\nPort 22\n",
+        Some("1:10.0p1-1"),
+    );
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(root.join("proc/net/tcp"), "").unwrap();
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    assert!(!sshd_listens_non_loopback(&ctx));
+    assert!(empty_passwords_reachable_from_internet(&ctx));
+
+    let root = ssh_tree(
+        "listener-good-and-broken",
+        "PermitEmptyPasswords yes\nPort 22\n",
+        Some("1:10.0p1-1"),
+    );
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        format!("{}   0: 0000000Z:0016 00000000:0000 0A\n", tcp_listener(22)),
+    )
+    .unwrap();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    assert!(sshd_listens_non_loopback(&ctx));
+    assert!(empty_passwords_reachable_from_internet(&ctx));
+}
+
+#[test]
+fn new_assumption_texts_are_public_constants() {
+    assert_eq!(NO_CLOUD_FIREWALL_ASSUMPTION, "no cloud firewall");
+    assert_eq!(
+        SSHD_LISTENS_NON_LOOPBACK_ASSUMPTION,
+        "sshd listens on a non-loopback address"
+    );
+    assert_eq!(
+        SSHD_ALLOWS_EMPTY_PASSWORDS_ASSUMPTION,
+        "sshd allows empty passwords"
+    );
 }
