@@ -2,6 +2,20 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.3
+2026-12-23
+- Keamanan laporan: cuplikan kode di JSON dan Markdown kini menyamarkan nilai di bawah key sensitif (`API_TOKEN`, `POSTGRES_PASSWORD`), juga kalau nilainya terpisah dari key, misalnya setelah `--password`, di baris berikutnya, atau di pasangan `name`/`value`
+- Client exposure: variabel publik bernama rahasia dan `service_role` Supabase menjadi Critical hanya kalau ada nilai kredensial; rujukan tanpa nilai kini Low lewat dua Rule baru (`client_exposure.public_env_secret_reference`, `client_exposure.supabase_service_role_reference`), dan penyebutan di teks tidak dilaporkan
+- Client exposure: RLS Supabase dinilai per tabel dari status akhir semua migration, termasuk di monorepo; tabel yang berakhir tanpa RLS High, status yang tidak bisa dipastikan Medium, dan jeda antar-migration Info (`client_exposure.supabase_rls_enabled_later`)
+- Client exposure: aturan Firebase di dalam komentar tidak lagi dilaporkan
+- AI leak: metadata seperti `TOKEN_TYPE` tidak lagi dianggap token di config MCP, dan token yang diawali simbol kini terdeteksi
+- AI leak: file kredensial Coding Agent di folder web menjadi Critical hanya kalau berisi token; selain itu High (`ai_leak.agent_credentials_file_in_web_root`)
+- AI leak: pesan log biasa seperti `console.log("Authorization failed")` tidak lagi dilaporkan
+- Secrets: nilai placeholder dibuang di empat Rule (kunci Cloudflare, private key, contoh env, dan header curl)
+- Config: `USER root` di Dockerfile dinilai dari `USER` terakhir di stage terakhir
+- `zwei code`: repo git bersarang tidak ikut dipindai dan dicatat sebagai dilewati
+- Baseline: Finding RLS mendapat Fingerprint baru, dan sebagian Finding client pindah ke Rule baru, jadi baseline lama perlu dibuat ulang
+
 ## 0.2.2
 2026-12-19
 - TUI: tabel Findings dan panel Detail mengikuti demo web, dengan ringkasan severity monokrom dan peringatan hak akses tetap berwarna.
