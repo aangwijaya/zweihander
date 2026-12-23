@@ -1262,6 +1262,162 @@ fn empty_password_exposure_handles_unknown_port_and_mixed_rows() {
 }
 
 #[test]
+fn empty_password_exposure_stays_open_for_refused_config_on_other_port() {
+    let other_port = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 2222))]);
+    let root = symlinked_config_root(
+        &[("proc/net/tcp", other_port.as_str())],
+        "PermitEmptyPasswords yes\nPort 22\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_is_skipped_with_explicit_no() {
+    let tcp = tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]);
+    let root = refused_include_root(
+        &[
+            (
+                "etc/ssh/sshd_config",
+                "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\nPort 22\n",
+            ),
+            ("proc/net/tcp", tcp.as_str()),
+        ],
+        "PermitEmptyPasswords yes\n",
+    );
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_tcp6_is_refused() {
+    let tcp_loopback = tcp_with(&[tcp_row(&endpoint("127.0.0.1", 22))]);
+    let root = tree_with(
+        "empty_password_vulnerable",
+        &[
+            ("etc/ssh/sshd_config", "PermitEmptyPasswords yes\nPort 22\n"),
+            ("proc/net/tcp", tcp_loopback.as_str()),
+        ],
+    );
+    fs::write(root.join("proc/net/real_tcp6"), TCP_HEADER).unwrap();
+    std::os::unix::fs::symlink("real_tcp6", root.join("proc/net/tcp6")).unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, B_NON_LOOPBACK],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_depth_is_cut_off() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/deep")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include deep/1.conf\nPermitEmptyPasswords no\nPort 22\n",
+    )
+    .unwrap();
+    for i in 1..=8 {
+        fs::write(
+            root.join(format!("etc/ssh/deep/{i}.conf")),
+            format!("Include deep/{}.conf\n", i + 1),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("etc/ssh/deep/9.conf"),
+        "PermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_stays_open_when_include_dir_is_unreadable() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\nPort 22\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let dir = root.join("etc/ssh/sshd_config.d");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        eprintln!("skipping: process can read mode 000 directories");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let f = finding_for_alice_in(&root);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL, C_EMPTY_PASSWORDS],
+    );
+}
+
+#[test]
+fn empty_password_exposure_follows_bracket_glob_include() {
+    let root = copy_fixture("accounts/empty_password_vulnerable");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/1[0].conf\nPort 22\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config.d/10.conf"),
+        "PermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proc/net/tcp"),
+        tcp_with(&[tcp_row(&endpoint("0.0.0.0", 22))]),
+    )
+    .unwrap();
+    let f = finding_for_alice_in(&root);
+    assert_account(
+        &f,
+        Exposure::Internet,
+        Confidence::Medium,
+        &[A_NO_CLOUD_FIREWALL],
+    );
+}
+
+#[test]
 fn empty_password_exposure_is_the_same_for_every_empty_account() {
     let shadow = shadow_with_empties(&["alice", "bob"]);
     let root = tree_with(

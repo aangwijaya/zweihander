@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::ctx::{Ctx, ReadError};
@@ -224,21 +225,31 @@ fn load_file(
     config.files.push(path.to_string());
     for directive in parse_sshd_file(&text, path) {
         if directive.key == "include" {
-            if depth < MAX_INCLUDE_DEPTH {
-                let mut matches = Vec::new();
-                for pattern in directive.value.split_whitespace() {
-                    let expansion = expand_include(ctx, pattern);
-                    matches.extend(expansion.files);
-                    for skipped in expansion.skipped {
-                        record_skipped(config, skipped.path, skipped.reason);
-                    }
+            let mut matches = Vec::new();
+            for pattern in directive.value.split_whitespace() {
+                let expansion = expand_include(ctx, pattern);
+                matches.extend(expansion.files);
+                for skipped in expansion.skipped {
+                    record_skipped(config, skipped.path, skipped.reason);
                 }
-                matches.sort();
-                matches.dedup();
+            }
+            matches.sort();
+            matches.dedup();
+            if depth < MAX_INCLUDE_DEPTH {
                 for included in matches {
                     match load_file(ctx, &included, depth + 1, config, seen) {
                         Ok(()) | Err(ReadError::NotFound) => {}
                         Err(e) => record_skipped(config, included, e.to_string()),
+                    }
+                }
+            } else {
+                for included in matches {
+                    if !seen.contains(&included) {
+                        record_skipped(
+                            config,
+                            included,
+                            format!("Include nesting exceeds {MAX_INCLUDE_DEPTH} levels"),
+                        );
                     }
                 }
             }
@@ -258,7 +269,7 @@ fn record_skipped(config: &mut SshdConfig, path: String, reason: String) {
 }
 
 fn has_glob(s: &str) -> bool {
-    s.contains('*') || s.contains('?')
+    s.contains('*') || s.contains('?') || s.contains('[')
 }
 
 #[derive(Default)]
@@ -269,8 +280,9 @@ struct IncludeExpansion {
 
 fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
     let pattern = pattern.trim();
+    let mut expansion = IncludeExpansion::default();
     if pattern.is_empty() {
-        return IncludeExpansion::default();
+        return expansion;
     }
     let host = if pattern.starts_with('/') {
         PathBuf::from(pattern)
@@ -283,9 +295,21 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
             Component::RootDir | Component::CurDir => {}
             Component::Normal(s) => match s.to_str() {
                 Some(s) => parts.push(s.to_string()),
-                None => return IncludeExpansion::default(),
+                None => {
+                    expansion.skipped.push(SkippedInclude {
+                        path: host.to_string_lossy().into_owned(),
+                        reason: "Include path is not valid UTF-8".to_string(),
+                    });
+                    return expansion;
+                }
             },
-            _ => return IncludeExpansion::default(),
+            _ => {
+                expansion.skipped.push(SkippedInclude {
+                    path: host.to_string_lossy().into_owned(),
+                    reason: "Include path is not a plain absolute path".to_string(),
+                });
+                return expansion;
+            }
         }
     }
     let mut candidates = vec![PathBuf::from("/")];
@@ -293,16 +317,62 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
         if has_glob(&part) {
             let mut next = Vec::new();
             for base in &candidates {
-                let Ok(full) = ctx.resolve(base) else {
-                    continue;
+                let full = match ctx.resolve(base) {
+                    Ok(full) => full,
+                    Err(e) => {
+                        expansion.skipped.push(SkippedInclude {
+                            path: base.to_string_lossy().into_owned(),
+                            reason: e.to_string(),
+                        });
+                        continue;
+                    }
                 };
-                let Ok(rd) = fs::read_dir(&full) else {
-                    continue;
+                match ctx.lstat(base) {
+                    Ok(meta) if meta.file_type().is_dir() => {}
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        expansion.skipped.push(SkippedInclude {
+                            path: base.to_string_lossy().into_owned(),
+                            reason: "path is a symlink".to_string(),
+                        });
+                        continue;
+                    }
+                    Ok(_) => continue,
+                    Err(ReadError::NotFound) => continue,
+                    Err(e) => {
+                        expansion.skipped.push(SkippedInclude {
+                            path: base.to_string_lossy().into_owned(),
+                            reason: e.to_string(),
+                        });
+                        continue;
+                    }
+                }
+                let rd = match fs::read_dir(&full) {
+                    Ok(rd) => rd,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        expansion.skipped.push(SkippedInclude {
+                            path: base.to_string_lossy().into_owned(),
+                            reason: e.to_string(),
+                        });
+                        continue;
+                    }
                 };
-                let mut names: Vec<String> = rd
-                    .filter_map(|e| e.ok())
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .collect();
+                let mut names: Vec<String> = Vec::new();
+                for entry in rd {
+                    match entry {
+                        Ok(entry) => match entry.file_name().into_string() {
+                            Ok(name) => names.push(name),
+                            Err(_) => expansion.skipped.push(SkippedInclude {
+                                path: base.to_string_lossy().into_owned(),
+                                reason: "directory entry name is not valid UTF-8".to_string(),
+                            }),
+                        },
+                        Err(e) => expansion.skipped.push(SkippedInclude {
+                            path: base.to_string_lossy().into_owned(),
+                            reason: e.to_string(),
+                        }),
+                    }
+                }
                 names.sort();
                 for name in names {
                     if !glob_match(&part, &name) {
@@ -318,7 +388,6 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
             }
         }
     }
-    let mut expansion = IncludeExpansion::default();
     for candidate in candidates {
         let host = candidate.to_string_lossy().into_owned();
         match ctx.lstat(&candidate) {
@@ -343,38 +412,93 @@ fn expand_include(ctx: &Ctx<'_>, pattern: &str) -> IncludeExpansion {
     expansion
 }
 
-/// Match `*` and `?` against a file name; a leading dot is only matched when
-/// the pattern starts with one.
+/// Match `*`, `?` and `[...]` against a file name; a leading dot is only
+/// matched when the pattern starts with one.
 fn glob_match(pattern: &str, name: &str) -> bool {
     if name.starts_with('.') && !pattern.starts_with('.') {
         return false;
     }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = name.chars().collect();
-    let mut pi = 0;
-    let mut ti = 0;
-    let mut star: Option<usize> = None;
-    let mut mark = 0;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            pi += 1;
-            mark = ti;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
+    glob_match_slice(&p, &t)
+}
+
+fn glob_match_slice(p: &[char], t: &[char]) -> bool {
+    if p.is_empty() {
+        return t.is_empty();
+    }
+    match p[0] {
+        '*' => {
+            let mut skip = 1;
+            while skip < p.len() && p[skip] == '*' {
+                skip += 1;
+            }
+            let rest = &p[skip..];
+            (0..=t.len()).any(|i| glob_match_slice(rest, &t[i..]))
         }
+        '?' => !t.is_empty() && glob_match_slice(&p[1..], &t[1..]),
+        '\\' if p.len() > 1 => !t.is_empty() && t[0] == p[1] && glob_match_slice(&p[2..], &t[1..]),
+        '[' => match glob_class(p, t.first().copied()) {
+            Some((matched, consumed)) => {
+                !t.is_empty() && matched && glob_match_slice(&p[consumed..], &t[1..])
+            }
+            None => !t.is_empty() && t[0] == '[' && glob_match_slice(&p[1..], &t[1..]),
+        },
+        c => !t.is_empty() && t[0] == c && glob_match_slice(&p[1..], &t[1..]),
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
+}
+
+fn glob_class(p: &[char], c: Option<char>) -> Option<(bool, usize)> {
+    let mut i = 1;
+    let mut negate = false;
+    if i < p.len() && (p[i] == '!' || p[i] == '^') {
+        negate = true;
+        i += 1;
     }
-    pi == p.len()
+    let body_start = i;
+    if i < p.len() && p[i] == ']' {
+        i += 1;
+    }
+    while i < p.len() {
+        if p[i] == '\\' && i + 1 < p.len() {
+            i += 2;
+            continue;
+        }
+        if p[i] == ']' {
+            let end = i;
+            let mut matched = false;
+            if let Some(c) = c {
+                let mut j = body_start;
+                while j < end {
+                    let lo = if p[j] == '\\' && j + 1 < end {
+                        j += 1;
+                        p[j]
+                    } else {
+                        p[j]
+                    };
+                    j += 1;
+                    if j + 1 < end && p[j] == '-' {
+                        j += 1;
+                        let hi = if p[j] == '\\' && j + 1 < end {
+                            j += 1;
+                            p[j]
+                        } else {
+                            p[j]
+                        };
+                        j += 1;
+                        if lo <= c && c <= hi {
+                            matched = true;
+                        }
+                    } else if lo == c {
+                        matched = true;
+                    }
+                }
+            }
+            return Some((if negate { !matched } else { matched }, end + 1));
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Parse the `Version` of the `openssh-server` package from dpkg status.

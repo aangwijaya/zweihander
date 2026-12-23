@@ -725,6 +725,119 @@ fn parser_limits_include_depth_to_eight() {
         config.get("PermitRootLogin").is_none(),
         "depth 9 must not be read: {config:#?}"
     );
+    assert!(
+        config
+            .skipped_includes
+            .iter()
+            .any(|s| s.path == "/etc/ssh/deep/9.conf"),
+        "the Include past the depth limit must be recorded: {:#?}",
+        config.skipped_includes
+    );
+}
+
+#[test]
+fn parser_matches_bracket_globs_in_includes() {
+    let root = temp_dir("include-bracket");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/1[0-2]-?.conf sshd_config.d/2[!1]-?.conf sshd_config.d/6[0-1].conf\n",
+    )
+    .unwrap();
+    for (name, text) in [
+        ("10-a.conf", "PermitRootLogin no\n"),
+        ("11-b.conf", "MaxAuthTries 3\n"),
+        ("13-c.conf", "PermitEmptyPasswords yes\n"),
+        ("20-d.conf", "PermitUserEnvironment yes\n"),
+        ("21-e.conf", "X11Forwarding yes\n"),
+        ("60.conf", "PasswordAuthentication no\n"),
+        ("62.conf", "PermitEmptyPasswords yes\n"),
+    ] {
+        fs::write(root.join("etc/ssh/sshd_config.d").join(name), text).unwrap();
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("parse bracket include");
+    assert_eq!(config.value("PermitRootLogin"), Some("no"), "{config:#?}");
+    assert_eq!(config.value("MaxAuthTries"), Some("3"), "{config:#?}");
+    assert_eq!(
+        config.value("PermitUserEnvironment"),
+        Some("yes"),
+        "{config:#?}"
+    );
+    assert_eq!(
+        config.value("PasswordAuthentication"),
+        Some("no"),
+        "{config:#?}"
+    );
+    assert!(
+        config.value("PermitEmptyPasswords").is_none(),
+        "13-c.conf and 62.conf are outside the bracket patterns: {config:#?}"
+    );
+    assert!(
+        config.value("X11Forwarding").is_none(),
+        "21-e.conf is excluded by [!1]: {config:#?}"
+    );
+}
+
+#[test]
+fn parser_records_unreadable_or_symlinked_glob_directory() {
+    let root = temp_dir("include-unreadable-dir");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\n",
+    )
+    .unwrap();
+    let dir = root.join("etc/ssh/sshd_config.d");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_err() {
+        let runner = CannedRunner::new();
+        let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+        let config = parse_sshd_config(&ctx).expect("unreadable include dir must not abort");
+        assert_eq!(config.value("PermitEmptyPasswords"), Some("no"));
+        assert!(
+            config
+                .skipped_includes
+                .iter()
+                .any(|s| s.path == "/etc/ssh/sshd_config.d"),
+            "{:#?}",
+            config.skipped_includes
+        );
+    } else {
+        eprintln!("skipping unreadable directory check: process can read mode 000 directories");
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let root = temp_dir("include-symlink-dir");
+    fs::create_dir_all(root.join("etc/ssh/real.d")).unwrap();
+    fs::write(
+        root.join("etc/ssh/sshd_config"),
+        "Include sshd_config.d/*.conf\nPermitEmptyPasswords no\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("etc/ssh/real.d/10-extra.conf"),
+        "PermitEmptyPasswords yes\n",
+    )
+    .unwrap();
+    symlink("real.d", root.join("etc/ssh/sshd_config.d")).unwrap();
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let config = parse_sshd_config(&ctx).expect("symlinked include dir must not be followed");
+    assert!(
+        config.value("PermitEmptyPasswords").is_none()
+            || config.value("PermitEmptyPasswords") == Some("no"),
+        "symlinked include dir must not be followed: {config:#?}"
+    );
+    assert!(
+        config
+            .skipped_includes
+            .iter()
+            .any(|s| s.path == "/etc/ssh/sshd_config.d"),
+        "{:#?}",
+        config.skipped_includes
+    );
 }
 
 #[test]
