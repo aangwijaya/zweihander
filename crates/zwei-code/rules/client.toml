@@ -100,21 +100,6 @@ message = { en = "Supabase service role name looks like a secret in client code 
 remediation = { en = "Confirm the service role key is never given a literal value in client code; keep it server-side only and use the anon key with row level security enforced.", id = "Pastikan kunci service role tidak pernah diberi nilai literal di kode client; simpan hanya di sisi server dan pakai anon key dengan row level security aktif." }
 description = { en = "Client code references an environment name that looks like the Supabase service role key without a value; check that no credential is assigned there and keep the key server-side only.", id = "Kode client merujuk nama environment yang tampak seperti kunci service role Supabase tanpa nilai; periksa bahwa tidak ada kredensial yang diberikan di sana dan simpan kunci hanya di sisi server." }
 
-[[rule]]
-id = "client_exposure.supabase_table_without_rls"
-category = "client_exposure"
-severity = "high"
-confidence = "medium"
-exposure = "internet"
-files = ["supabase/migrations/*.sql"]
-pattern = '''(?i)\bcreate\s+table\b'''
-not_pattern = '''(?i)\benable\s+row\s+level\s+security\b'''
-cwe = ["CWE-862"]
-owasp = ["A01:2021"]
-message = { en = "Supabase table created without row level security", id = "Tabel Supabase dibuat tanpa row level security" }
-remediation = { en = "Enable row level security on the table and add policies that restrict access per role.", id = "Aktifkan row level security pada tabel dan tambahkan policy yang membatasi akses per role." }
-description = { en = "Without enable row level security the table is reachable by any client that can query the project.", id = "Tanpa enable row level security, tabel bisa dijangkau client mana pun yang bisa query proyek." }
-
 # Supabase `using (true)` / `with check (true)` policies.
 # Syntax source: PostgreSQL CREATE POLICY
 # (https://www.postgresql.org/docs/current/sql-createpolicy.html): a policy is

@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use zwei_core::Report;
+use zwei_code::{ScanOpts, scan_files};
+use zwei_core::{Lang, Report, Target};
 use zwei_wasm::api::{ApiError, Scanner};
 use zwei_wasm::zip;
 
@@ -57,6 +58,78 @@ fn all_locations(report: &Report) -> Vec<String> {
     files.sort();
     files.dedup();
     files
+}
+
+fn rls_summary(report: &Report) -> Vec<(String, String, String, String, u32, Vec<String>)> {
+    let mut found: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| zwei_code::rls::RLS_RULE_IDS.contains(&f.rule_id.as_str()))
+        .map(|f| {
+            let loc = f.location.as_ref().expect("location");
+            (
+                f.rule_id.clone(),
+                serde_json::to_value(f.severity)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                serde_json::to_value(f.confidence)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                loc.file.clone(),
+                loc.line,
+                f.evidence.clone(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn rls_findings_match_between_zip_and_scan_files() {
+    let (report, skipped) = scan_zip("rls.zip");
+    assert_eq!(skipped["total"], 0);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rls_repo");
+    let files: Vec<(String, String)> = [
+        "supabase/migrations/01_x.sql",
+        "supabase/migrations/02_y.sql",
+    ]
+    .iter()
+    .map(|rel| {
+        (
+            rel.to_string(),
+            std::fs::read_to_string(root.join(rel)).expect("read rls fixture"),
+        )
+    })
+    .collect();
+    let opts = ScanOpts {
+        lang: Lang::En,
+        clock: Some(fixed_clock),
+        ..ScanOpts::default()
+    };
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+    };
+    let expected = scan_files(files, target, None, &opts, &mut |_| {}).expect("scan_files");
+    assert_eq!(rls_summary(&report), rls_summary(&expected));
+    let found = rls_summary(&report);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(
+        found
+            .iter()
+            .any(|(id, sev, ..)| id == zwei_code::rls::TABLE_WITHOUT_RLS_ID && sev == "high")
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(id, sev, ..)| id == zwei_code::rls::RLS_ENABLED_LATER_ID && sev == "info")
+    );
 }
 
 #[test]
