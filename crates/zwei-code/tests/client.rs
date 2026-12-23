@@ -1185,6 +1185,347 @@ fn firebase_rtdb_public_detects_open_realtime_database() {
     );
 }
 
+/// Number of Findings and their lines for one Rule at one path.
+#[track_caller]
+fn assert_rule_lines(
+    rules: &[Rule],
+    case: &str,
+    rule_id: &str,
+    path: &str,
+    text: &str,
+    expected: &[u32],
+) {
+    let found = scan_text(rules, path, text, Lang::En);
+    let hits = of_rule(&found, rule_id);
+    let lines: Vec<u32> = hits
+        .iter()
+        .map(|f| f.location.as_ref().expect("location").line)
+        .collect();
+    assert_eq!(
+        lines, expected,
+        "case `{case}`: {rule_id} Finding lines at {path}, findings: {found:#?}"
+    );
+}
+
+#[test]
+fn firebase_rules_pattern_reports_only_active_if_true_rules() {
+    let all = rules();
+    let id = "client_exposure.firebase_rules_if_true";
+    let open = "allow read, write: if true;";
+    let closed = "allow read, write: if false;";
+    let reported = vec![
+        ("active open rule", format!("{open}\n"), vec![1]),
+        (
+            "commented closed rule then open rule",
+            format!("// {closed}\n{open}\n"),
+            vec![2],
+        ),
+        (
+            "inline block-commented closed rule then open rule",
+            format!("/* {closed} */ {open}\n"),
+            vec![1],
+        ),
+        (
+            "multiline block-commented closed rule then open rule",
+            format!("/*\n{closed}\n*/\n{open}\n"),
+            vec![4],
+        ),
+        (
+            "open rule with trailing TODO comment",
+            format!("{open} // TODO\n"),
+            vec![1],
+        ),
+        (
+            "apostrophe line comment then open rule",
+            format!("// don't\n{open}\n"),
+            vec![2],
+        ),
+        (
+            "apostrophe block comment then open rule",
+            format!("/* don't */\n{open}\n"),
+            vec![2],
+        ),
+        (
+            "comment marker with asterisk then open rule",
+            format!("//* {closed}\n{open}\n"),
+            vec![2],
+        ),
+        ("two open rules", format!("{open}\n{open}\n"), vec![1, 2]),
+        (
+            "colon then newline before if true",
+            "allow read, write:\nif true;\n".to_string(),
+            vec![1],
+        ),
+        (
+            "uppercase allow and if true",
+            "ALLOW read: IF TRUE;\n".to_string(),
+            vec![1],
+        ),
+        ("leading blank lines", format!("\n\n{open}\n"), vec![3]),
+        (
+            "CRLF comment then open rule",
+            format!("// {open}\r\n{open}\r\n"),
+            vec![2],
+        ),
+        (
+            "double-quoted URL string then open rule",
+            format!("allow get: if request.auth.token.iss == \"https://a.example.com\"; {open}\n"),
+            vec![1],
+        ),
+        (
+            "single-quoted URL string then open rule",
+            format!("allow get: if request.auth.token.iss == 'https://a.example.com'; {open}\n"),
+            vec![1],
+        ),
+        (
+            "string with block comment marker then open rule",
+            format!("allow get: if request.auth.token.iss == \"/*\"; {open}\n"),
+            vec![1],
+        ),
+        (
+            "block comment inside rule condition",
+            "allow read: if /* temp */ true;\n".to_string(),
+            vec![1],
+        ),
+        (
+            "line comment between allow columns and write",
+            "allow read, // note: x\nwrite: if true;\n".to_string(),
+            vec![1],
+        ),
+        (
+            "line comment after true before semicolon",
+            "allow read: if true // now\n;\n".to_string(),
+            vec![1],
+        ),
+    ];
+    for (case, text, expected) in &reported {
+        for path in ["firestore.rules", "storage.rules"] {
+            assert_rule_lines(&all, case, id, path, text, expected);
+        }
+    }
+
+    let safe = vec![
+        (
+            "commented open rule then closed rule",
+            format!("// {open}\n{closed}\n"),
+        ),
+        (
+            "block-commented open rule then closed rule",
+            format!("/* {open} */\n{closed}\n"),
+        ),
+        (
+            "multiline block-commented open rule then closed rule",
+            format!("/*\n{open}\n*/\n{closed}\n"),
+        ),
+        (
+            "closed rule with trailing commented open rule",
+            format!("{closed} // {open}\n"),
+        ),
+        (
+            "closed rule then unclosed block-commented open rule",
+            format!("{closed}\n/* {open}\n"),
+        ),
+        (
+            "open rule inside a string",
+            format!("const x = \"{open}\";\n"),
+        ),
+        (
+            "if true with extra condition",
+            "allow read: if true && isOwner();\n".to_string(),
+        ),
+        (
+            "closed rule between block comments",
+            format!("/* a */ {closed} /* b */\n"),
+        ),
+    ];
+    for (case, text) in &safe {
+        for path in ["firestore.rules", "storage.rules"] {
+            assert_rule_lines(&all, case, id, path, text, &[]);
+        }
+    }
+}
+
+#[test]
+fn firebase_rtdb_pattern_reports_only_active_public_rules() {
+    let all = rules();
+    let id = "client_exposure.firebase_rtdb_public";
+    let reported = vec![
+        (
+            "read and write true",
+            "\".read\": true,\n\".write\": true\n",
+            vec![1, 2],
+        ),
+        (
+            "commented closed read then active read",
+            "// \".read\": false,\n\".read\": true\n",
+            vec![2],
+        ),
+        (
+            "URL string then active read on the same line",
+            "\"a\": \"https://x.example.com\", \".read\": true\n",
+            vec![1],
+        ),
+        (
+            "block comment between key and true",
+            "\".read\": /* x */ true\n",
+            vec![1],
+        ),
+        (
+            "compact nested JSON",
+            "{\"rules\":{\".read\":true}}\n",
+            vec![1],
+        ),
+    ];
+    for (case, text, expected) in &reported {
+        assert_rule_lines(&all, case, id, "database.rules.json", text, expected);
+    }
+
+    let safe = vec![
+        (
+            "commented open read then closed read",
+            "// \".read\": true,\n\".read\": false\n",
+        ),
+        ("block-commented open read", "/* \".read\": true, */\n"),
+        (
+            "escaped string holding read true",
+            "\"note\": \"\\\".read\\\": true\"\n",
+        ),
+        (
+            "read expression is not true",
+            "\".read\": \"auth != null\"\n",
+        ),
+    ];
+    for (case, text) in &safe {
+        assert_rule_lines(&all, case, id, "database.rules.json", text, &[]);
+    }
+}
+
+#[test]
+fn existing_vulnerable_firebase_fixtures_keep_their_fingerprints() {
+    let cases: [(&str, &str, &str, &str, &[&str]); 3] = [
+        (
+            "firestore.rules",
+            "client_exposure.firebase_rules_if_true",
+            "firebase_rules_if_true",
+            "vulnerable.rules",
+            &["69d0285c9a14bcc7137b454af7dba1ef3ff9d92bebd171caf782fb40ea2598de"],
+        ),
+        (
+            "storage.rules",
+            "client_exposure.firebase_rules_if_true",
+            "firebase_rules_if_true",
+            "vulnerable.rules",
+            &["4b67e8748a071da27f2d7f323d79ddb47a1b3a4716e4649e64a40544c67d85ce"],
+        ),
+        (
+            "database.rules.json",
+            "client_exposure.firebase_rtdb_public",
+            "firebase_rtdb_public",
+            "vulnerable.json",
+            &[
+                "884e8d17a18866940573d8153c2fa68046f53c508479490af0798587742fe439",
+                "6c1fe9ec6c89bd7dbdc2373cc7c5fb16d2e286d2f7cd890ea2aee647ca40d47c",
+            ],
+        ),
+    ];
+    for (path, rule_id, fixture_rule, fixture_name, expected) in cases {
+        let found = scan_as(fixture_rule, fixture_name, path);
+        let hits = of_rule(&found, rule_id);
+        let got: Vec<&str> = hits.iter().map(|f| f.fingerprint.as_str()).collect();
+        assert_eq!(
+            got, expected,
+            "case `{rule_id}` at {path}: existing vulnerable fixture fingerprint changed"
+        );
+    }
+}
+
+/// A fake secret inside a comment of `firestore.rules` is still found by its
+/// `secrets.*` Rule, and appears nowhere in the serialized Report.
+#[test]
+fn fake_secret_in_firestore_rules_comment_is_found_and_masked_in_report() {
+    let secret = format!("ghp_FAKE{}", "AbCd1234".repeat(4));
+    let text = format!(
+        "// allow read, write: if true; {secret}\nservice cloud.firestore {{\n  match /databases/{{database}}/documents {{\n    allow read, write: if false;\n  }}\n}}\n"
+    );
+    let report = scan_report("firestore.rules", &text);
+    let hits: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "secrets.github_pat")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "case `github token in firestore comment`: expected one secrets.github_pat Finding: {:#?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != "client_exposure.firebase_rules_if_true"),
+        "case `github token in firestore comment`: commented open rule must not be reported: {:#?}",
+        report.findings
+    );
+    let json = serde_json::to_string(&report).expect("serialize report");
+    let tail = secret.trim_start_matches("ghp_");
+    assert!(
+        !json.contains(&secret),
+        "case `github token in firestore comment`: full fake secret appeared in serialized Report"
+    );
+    assert!(
+        !json.contains(tail),
+        "case `github token in firestore comment`: secret value appeared in serialized Report"
+    );
+}
+
+/// A 1 MB file of repeated `allow read:/**/` must not take much longer than a
+/// plain file of the same size; the comments inside the Rule are bounded.
+#[test]
+fn firebase_rules_pattern_finishes_on_one_megabyte_of_repeated_allow_comments() {
+    use std::time::{Duration, Instant};
+
+    let all = rules();
+    let firebase: Vec<Rule> = all
+        .into_iter()
+        .filter(|r| r.id == "client_exposure.firebase_rules_if_true")
+        .collect();
+    assert_eq!(firebase.len(), 1, "firebase Rules missing");
+
+    let pathological_line = "allow read:/**/\n";
+    assert!(pathological_line.len() < 1000);
+    let lines = 1_000_000 / pathological_line.len();
+    let pathological = pathological_line.repeat(lines);
+    assert!(pathological.len() >= 999_968, "1 MB input");
+    let plain_line = format!("{}\n", "p".repeat(pathological_line.len() - 1));
+    let plain = plain_line.repeat(lines);
+    assert_eq!(pathological.len(), plain.len(), "plain file same size");
+
+    let start = Instant::now();
+    let found = scan_text(&firebase, "firestore.rules", &pathological, Lang::En);
+    let pathological_time = start.elapsed();
+    assert!(
+        found.is_empty(),
+        "case `repeated allow comments`: expected no Finding, got {found:#?}"
+    );
+
+    let start = Instant::now();
+    let plain_found = scan_text(&firebase, "firestore.rules", &plain, Lang::En);
+    let plain_time = start.elapsed();
+    assert!(
+        plain_found.is_empty(),
+        "case `plain comparison file`: expected no Finding, got {plain_found:#?}"
+    );
+
+    let limit = plain_time
+        .saturating_mul(25)
+        .saturating_add(Duration::from_secs(2));
+    assert!(
+        pathological_time <= limit,
+        "case `repeated allow comments`: took {pathological_time:?}, plain file took {plain_time:?}, limit {limit:?}"
+    );
+}
+
 /// Every client_exposure Rule has the severity, confidence and internet
 /// Exposure the "Client exposure" table promises, and its id starts with the
 /// category prefix.

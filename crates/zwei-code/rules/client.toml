@@ -155,6 +155,11 @@ message = { en = "Supabase select policy lets every authenticated user read all 
 description = { en = "A for select policy with using (true) for authenticated lets any user who can sign up read every row. This is fine only for shared read-only data.", id = "Policy for select dengan using (true) untuk authenticated membuat setiap user yang bisa mendaftar dapat membaca semua baris. Ini aman hanya untuk data bersama yang hanya-baca." }
 remediation = { en = "Restrict the policy with a condition tied to the authenticated user, e.g. auth.uid() = user_id, unless the table holds shared read-only data.", id = "Batasi policy dengan kondisi yang terikat ke user terautentikasi, mis. auth.uid() = user_id, kecuali tabel berisi data bersama yang hanya-baca." }
 
+# The Firebase patterns match a whole comment or string as group 1, so a
+# rule inside one is never seen on its own (matches do not overlap).
+# `secret_group = 1` plus `allow` drops every match whose group 1 starts with
+# `//`, `/*` or a quote. An active rule leaves group 1 empty and is reported as
+# a plain match.
 [[rule]]
 id = "client_exposure.firebase_rules_if_true"
 category = "client_exposure"
@@ -162,7 +167,9 @@ severity = "critical"
 confidence = "high"
 exposure = "internet"
 files = ["firestore.rules", "storage.rules"]
-pattern = '''(?i)\ballow\b[^:;]{0,200}:\s*if\s+true\s*;'''
+pattern = '''(?i)(//[^\n]*|/\*(?s:.*?)(?:\*/|\z)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*\')|\ballow\b[^:;/]{0,100}(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)[^:;/]{0,100}){0,2}:\s*(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*){0,2}if(?:\s+(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*){0,2}|(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*)?)true\s*(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*){0,2};'''
+secret_group = 1
+allow = ['''^(?:/[/*]|[\"'])''']
 cwe = ["CWE-284"]
 owasp = ["A01:2021"]
 message = { en = "Firebase rules allow access with if true", id = "Rules Firebase mengizinkan akses dengan if true" }
@@ -175,7 +182,9 @@ severity = "critical"
 confidence = "high"
 exposure = "internet"
 files = ["database.rules.json"]
-pattern = '''"\.(read|write)"\s*:\s*true\b'''
+pattern = '''"\.(?:read|write)"\s*(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*){0,2}:\s*(?:(?://[^\n]{0,100}\n|/\*[^*]{0,100}\*/)\s*){0,2}true\b|(//[^\n]*|/\*(?s:.*?)(?:\*/|\z)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*\')'''
+secret_group = 1
+allow = ['''^(?:/[/*]|[\"'])''']
 cwe = ["CWE-284"]
 owasp = ["A01:2021"]
 message = { en = "Firebase Realtime Database is publicly readable or writable", id = "Firebase Realtime Database bisa dibaca atau ditulis publik" }

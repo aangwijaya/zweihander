@@ -124,7 +124,7 @@ severity = "medium"
 confidence = "medium"
 exposure = "internet"
 assumption = "logs are readable by others"
-pattern = '''(?i)(?:console\.\w+|logger\.\w+|logging\.\w+|log\.\w+|print)\([^)\n]*(?:\bauthorization\b|\breq(?:uest)?\.headers\b)'''
+pattern = '''(?i)(?:console\.\w+|logger\.\w+|logging\.\w+|log\.\w+|print)\((?:[^)"'`\n]|\([^()"'`\n]*\)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`)*?(?:\breq(?:uest)?\.headers\b|\bauthorization\b|["'`]authorization["'`]\s*[:\]]|\w\(\s*["'`]authorization["'`]|["'`][^"'`\n]*\bauthorization\b(?:\s+(?:header|token|value)\b)?[\s:=]*(?:(?:bearer|basic|token)\s*)?["'`]\s*(?:,|\+|%|\.format\()\s*[\w$(`]|["'`][^"'`\n]*(?:\$?\{[^}"'`\n]*(?:\breq(?:uest)?\.headers\b|\bauthorization\b)|\bauthorization\b(?:\s+(?:header|token|value)\b)?[\s:=]*(?:(?:bearer|basic|token)\s*)?(?:%[a-z]|\$?\{[\w$}])))'''
 cwe = ["CWE-532"]
 owasp = ["A09:2021"]
 message = { en = "Log call prints request headers or the Authorization header", id = "Pemanggilan log mencetak header request atau header Authorization" }
