@@ -9,12 +9,13 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use common::{copy_fixture, fixture, my_uid, temp_dir};
+use zwei_core::score::hardening_score;
 use zwei_core::{Area, Category, Confidence, Exposure, Finding, Lang, Severity, Status};
 use zwei_host::Ctx;
 use zwei_host::engine::{self, Rule};
 use zwei_host::parse::proc_net::{
-    ProcNetEntry, ProcessInfo, Protocol, parse_address, parse_proc_net, parse_socket_link,
-    parse_status, parse_tcp, parse_tcp6, parse_udp, parse_udp6,
+    ProcNetEntry, ProcessInfo, Protocol, parse_address, parse_proc_net, parse_proc_net_table,
+    parse_socket_link, parse_status, parse_tcp, parse_tcp6, parse_udp, parse_udp6,
 };
 use zwei_host::rules;
 use zwei_host::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
@@ -733,4 +734,551 @@ fn app_root_names_the_runtime_from_the_executable_not_the_thread_name() {
         findings.iter().all(|f| f.status != Status::Fail),
         "{findings:#?}"
     );
+}
+
+const TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+const UDP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n";
+const NET6_HEADER: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+fn write_net(root: &Path, table: &str, content: &str) {
+    let dir = root.join("proc/net");
+    fs::create_dir_all(&dir).expect("create proc/net");
+    fs::write(dir.join(table), content).expect("write table");
+}
+
+fn complete_headers(root: &Path) {
+    write_net(root, "tcp", TCP_HEADER);
+    write_net(root, "tcp6", NET6_HEADER);
+    write_net(root, "udp", UDP_HEADER);
+    write_net(root, "udp6", NET6_HEADER);
+}
+
+fn tcp6_line(sl: usize, local: &str, port: u16, state: &str, uid: u32, inode: u64) -> String {
+    format!(
+        "  {sl:>2}: {local}:{} 00000000000000000000000000000000:0000 {state} 00000000:00000000 00:00000000 00000000 {uid:>5}        0 {inode} 1 0000000000000000 100 0 0 10 0",
+        hex_port(port)
+    )
+}
+
+fn cut_redis_row() -> &'static str {
+    "   0: 00000000:18EB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0\n"
+}
+
+fn has_skip_naming(findings: &[Finding], path: &str) -> bool {
+    let needle = format!("{path}:");
+    findings
+        .iter()
+        .any(|f| f.status == Status::Skipped && f.evidence.iter().any(|e| e.contains(&needle)))
+}
+
+#[test]
+fn proc_net_table_reports_header_broken_rows_and_edge_cases() {
+    let header_only = fs::read_to_string(fixture("network/proc_net/header_only")).unwrap();
+    let table = parse_proc_net_table(&header_only, Protocol::Tcp, false);
+    assert!(table.entries.is_empty(), "{table:#?}");
+    assert_eq!(table.broken_rows, 0);
+    assert!(table.header_seen);
+    assert!(table.is_complete());
+
+    let empty = fs::read(fixture("network/proc_net/empty")).unwrap();
+    let empty_text = String::from_utf8_lossy(&empty);
+    let table = parse_proc_net_table(&empty_text, Protocol::Udp, false);
+    assert!(table.entries.is_empty(), "{table:#?}");
+    assert_eq!(table.broken_rows, 0);
+    assert!(!table.header_seen);
+    assert!(!table.is_complete());
+
+    let damaged = fs::read_to_string(fixture("network/proc_net/damaged_tcp")).unwrap();
+    let table = parse_proc_net_table(&damaged, Protocol::Tcp, false);
+    assert_eq!(table.entries.len(), 1, "{table:#?}");
+    assert_eq!(table.broken_rows, 1);
+    assert!(table.header_seen);
+    assert_eq!(table.entries[0].local_port, 6379);
+    assert_eq!(table.entries[0].inode, 9001);
+    assert_eq!(table.entries[0].local_addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert!(!table.is_complete());
+    assert_eq!(parse_proc_net(&damaged, Protocol::Tcp, false).len(), 1);
+
+    let second = fs::read_to_string(fixture("network/proc_net/second_header")).unwrap();
+    let table = parse_proc_net_table(&second, Protocol::Tcp, false);
+    assert_eq!(table.broken_rows, 1);
+    assert!(table.header_seen);
+    assert!(table.entries.is_empty());
+    assert!(!table.is_complete());
+
+    let no_header = fs::read_to_string(fixture("network/proc_net/no_header")).unwrap();
+    let table = parse_proc_net_table(&no_header, Protocol::Tcp, false);
+    assert!(!table.header_seen);
+    assert_eq!(table.broken_rows, 0);
+    assert_eq!(table.entries.len(), 1);
+    assert!(table.is_complete());
+
+    let late_header = format!("{no_header}{header_only}");
+    let table = parse_proc_net_table(&late_header, Protocol::Tcp, false);
+    assert!(!table.header_seen);
+    assert_eq!(table.entries.len(), 1);
+    assert_eq!(table.broken_rows, 1);
+    assert!(!table.is_complete());
+
+    let crlf = fs::read_to_string(fixture("network/proc_net/crlf_blank")).unwrap();
+    let table = parse_proc_net_table(&crlf, Protocol::Tcp, false);
+    assert!(table.header_seen);
+    assert_eq!(table.broken_rows, 0);
+    assert_eq!(table.entries.len(), 1);
+    assert!(table.is_complete());
+
+    let raw = fs::read(fixture("network/proc_net/non_ascii")).unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    let table = parse_proc_net_table(&text, Protocol::Tcp, false);
+    assert!(table.header_seen);
+    assert_eq!(table.entries.len(), 1);
+    assert_eq!(table.broken_rows, 1);
+    assert!(!table.is_complete());
+
+    let weird = format!(
+        "{TCP_HEADER}   0: caf\u{e9}:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 101\n"
+    );
+    let table = parse_proc_net_table(&weird, Protocol::Tcp, false);
+    assert!(table.header_seen);
+    assert!(table.entries.is_empty(), "{table:#?}");
+    assert_eq!(table.broken_rows, 1);
+}
+
+fn case_udp_malformed(root: &Path) {
+    complete_headers(root);
+    write_net(root, "udp", "malformed\n");
+}
+
+fn case_all_empty(root: &Path) {
+    for table in ["tcp", "tcp6", "udp", "udp6"] {
+        write_net(root, table, "");
+    }
+}
+
+fn case_tcp_cut(root: &Path) {
+    complete_headers(root);
+    write_net(root, "tcp", &format!("{TCP_HEADER}{}", cut_redis_row()));
+}
+
+fn case_tcp_good_and_cut(root: &Path) {
+    complete_headers(root);
+    write_net(
+        root,
+        "tcp",
+        &format!(
+            "{TCP_HEADER}{}\n{}",
+            tcp_line(0, "0100007F", 6379, "0A", 0, 9101),
+            cut_redis_row()
+        ),
+    );
+}
+
+fn case_tcp_missing(root: &Path) {
+    complete_headers(root);
+    fs::remove_file(root.join("proc/net/tcp")).expect("remove tcp");
+}
+
+#[test]
+fn damaged_or_missing_net_tables_never_pass_all_rules() {
+    type Builder = fn(&Path);
+    let cases: [(&str, Builder, &[&str]); 5] = [
+        ("udp_malformed", case_udp_malformed, &["/proc/net/udp"]),
+        (
+            "all_empty",
+            case_all_empty,
+            &[
+                "/proc/net/tcp",
+                "/proc/net/tcp6",
+                "/proc/net/udp",
+                "/proc/net/udp6",
+            ],
+        ),
+        ("tcp_cut", case_tcp_cut, &["/proc/net/tcp"]),
+        (
+            "tcp_good_and_cut",
+            case_tcp_good_and_cut,
+            &["/proc/net/tcp"],
+        ),
+        ("tcp_missing", case_tcp_missing, &["/proc/net/tcp"]),
+    ];
+    for (name, build, tables) in cases {
+        let root = temp_dir(&format!("network-case-{name}"));
+        build(&root);
+        for id in [
+            "network.listeners",
+            "network.exposed_services",
+            "deploy.app_root",
+        ] {
+            let findings = run(id, &root, nonroot_uid());
+            assert!(
+                findings.iter().all(|f| f.status != Status::Pass),
+                "{name} {id}: {findings:#?}"
+            );
+            let ev = evidence(&findings);
+            assert!(
+                !ev.contains("no listening sockets found"),
+                "{name} {id}: {ev}"
+            );
+            for table in tables {
+                assert!(
+                    has_skip_naming(&findings, table),
+                    "{name} {id} names {table}: {findings:#?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn damaged_each_table_is_skipped_one_at_a_time() {
+    for table in ["tcp", "tcp6", "udp", "udp6"] {
+        for id in [
+            "network.listeners",
+            "network.exposed_services",
+            "deploy.app_root",
+        ] {
+            let root = temp_dir(&format!("network-damaged-{table}-{id}"));
+            complete_headers(&root);
+            let path = root.join("proc/net").join(table);
+            let content = fs::read_to_string(&path).expect("read table");
+            fs::write(&path, format!("{content}malformed\n")).expect("write damaged table");
+            let findings = run(id, &root, nonroot_uid());
+            assert!(
+                findings.iter().all(|f| f.status != Status::Pass),
+                "{table} {id}: {findings:#?}"
+            );
+            let ev = evidence(&findings);
+            assert!(
+                !ev.contains("no listening sockets found"),
+                "{table} {id}: {ev}"
+            );
+            let named = format!("/proc/net/{table}");
+            assert!(
+                has_skip_naming(&findings, &named),
+                "{table} {id}: {findings:#?}"
+            );
+            for other in ["tcp", "tcp6", "udp", "udp6"] {
+                if other == table {
+                    continue;
+                }
+                let other_path = format!("/proc/net/{other}");
+                assert!(
+                    !has_skip_naming(&findings, &other_path),
+                    "{table} {id} must not skip {other_path}: {findings:#?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tcp_damaged_with_redis_in_tcp6_gives_one_fail_and_one_skip() {
+    let root = temp_dir("network-tcp6-redis");
+    complete_headers(&root);
+    write_net(&root, "tcp", &format!("{TCP_HEADER}{}", cut_redis_row()));
+    write_net(
+        &root,
+        "tcp6",
+        &format!(
+            "{NET6_HEADER}{}\n",
+            tcp6_line(0, "00000000000000000000000000000000", 6379, "0A", 0, 9301)
+        ),
+    );
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    let skips: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Skipped)
+        .collect();
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    assert_eq!(skips.len(), 1, "{findings:#?}");
+    assert!(
+        evidence(std::slice::from_ref(fails[0])).contains("tcp6 [::]:6379"),
+        "{findings:#?}"
+    );
+    assert!(has_skip_naming(&findings, "/proc/net/tcp"), "{findings:#?}");
+    assert!(
+        !has_skip_naming(&findings, "/proc/net/tcp6"),
+        "{findings:#?}"
+    );
+}
+
+#[test]
+fn header_only_tables_and_missing_ipv6_pass() {
+    for with_ipv6 in [true, false] {
+        let root = temp_dir(&format!("network-header-only-{with_ipv6}"));
+        if with_ipv6 {
+            complete_headers(&root);
+        } else {
+            write_net(&root, "tcp", TCP_HEADER);
+            write_net(&root, "udp", UDP_HEADER);
+        }
+        let exposed = run("network.exposed_services", &root, nonroot_uid());
+        assert_eq!(exposed.len(), 1, "{with_ipv6}: {exposed:#?}");
+        assert_eq!(exposed[0].status, Status::Pass);
+        assert!(
+            exposed[0]
+                .evidence
+                .iter()
+                .any(|e| e.contains("no sensitive")),
+            "{exposed:#?}"
+        );
+
+        let app = run("deploy.app_root", &root, nonroot_uid());
+        assert_eq!(app.len(), 1, "{with_ipv6}: {app:#?}");
+        assert_eq!(app[0].status, Status::Pass);
+        assert!(
+            app[0].evidence.iter().any(|e| e.contains("no root")),
+            "{app:#?}"
+        );
+
+        let listeners = run("network.listeners", &root, nonroot_uid());
+        assert_eq!(listeners.len(), 1, "{with_ipv6}: {listeners:#?}");
+        assert_eq!(listeners[0].status, Status::Info);
+        assert!(
+            listeners[0]
+                .evidence
+                .iter()
+                .any(|e| e.contains("no listening sockets found")),
+            "{listeners:#?}"
+        );
+    }
+}
+
+#[test]
+fn good_row_without_header_is_used_and_not_skipped() {
+    let root = temp_dir("network-no-header");
+    complete_headers(&root);
+    write_net(
+        &root,
+        "tcp",
+        &format!("{}\n", tcp_line(0, "00000000", 6379, "0A", 0, 9401)),
+    );
+
+    let exposed = run("network.exposed_services", &root, nonroot_uid());
+    assert_eq!(exposed.len(), 1, "{exposed:#?}");
+    assert_eq!(exposed[0].status, Status::Fail);
+    assert!(evidence(&exposed).contains("0.0.0.0:6379"), "{exposed:#?}");
+
+    let listeners = run("network.listeners", &root, nonroot_uid());
+    assert_eq!(listeners.len(), 1, "{listeners:#?}");
+    assert_eq!(listeners[0].status, Status::Info);
+    assert!(
+        evidence(&listeners).contains("tcp 0.0.0.0:6379"),
+        "{listeners:#?}"
+    );
+}
+
+#[test]
+fn status_without_name_or_uid_prevents_pass_and_adds_proc_skip() {
+    for status in ["Uid:\t0\t0\t0\t0\n", "Name:\tnode\n"] {
+        let root = temp_dir("network-bad-status");
+        complete_headers(&root);
+        write_net(
+            &root,
+            "tcp",
+            &format!(
+                "{TCP_HEADER}{}\n",
+                tcp_line(0, "00000000", 3000, "0A", 0, 9501)
+            ),
+        );
+        fs::create_dir_all(root.join("proc/950")).unwrap();
+        fs::write(root.join("proc/950/status"), status).unwrap();
+        add_socket(&root, 950, 3, 9501);
+
+        let app = run("deploy.app_root", &root, nonroot_uid());
+        assert!(
+            app.iter().all(|f| f.status != Status::Pass),
+            "{status:?}: {app:#?}"
+        );
+        assert!(has_skip_naming(&app, "/proc"), "{status:?}: {app:#?}");
+
+        let listeners = run("network.listeners", &root, nonroot_uid());
+        assert!(
+            has_skip_naming(&listeners, "/proc"),
+            "{status:?}: {listeners:#?}"
+        );
+    }
+}
+
+#[test]
+fn broken_row_content_is_never_in_a_finding() {
+    let marker = "FAKE_row_content";
+    let root = temp_dir("network-broken-marker");
+    complete_headers(&root);
+    write_net(
+        &root,
+        "tcp",
+        &format!(
+            "{TCP_HEADER}   0: 00000000:18EB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 {marker}\n"
+        ),
+    );
+    for id in [
+        "network.listeners",
+        "network.exposed_services",
+        "deploy.app_root",
+    ] {
+        let findings = run(id, &root, nonroot_uid());
+        assert!(!findings.is_empty(), "{id}");
+        for f in &findings {
+            let json = serde_json::to_string(f).expect("finding json");
+            assert!(!json.contains(marker), "{id}: {json}");
+        }
+    }
+}
+
+#[test]
+fn hardening_score_has_no_passed_weight_from_damaged_tables() {
+    let root = temp_dir("network-damaged-score");
+    for table in ["tcp", "tcp6", "udp", "udp6"] {
+        let header = match table {
+            "tcp" => TCP_HEADER,
+            "udp" => UDP_HEADER,
+            _ => NET6_HEADER,
+        };
+        write_net(&root, table, &format!("{header}malformed\n"));
+    }
+    let runner = CannedRunner::new();
+    let ctx = Ctx::for_test(root, nonroot_uid(), &runner);
+    let ids = [
+        "network.listeners",
+        "network.exposed_services",
+        "deploy.app_root",
+    ];
+    let selected: Vec<Rule> = rules::all()
+        .into_iter()
+        .filter(|r| ids.contains(&r.def.id))
+        .collect();
+    assert_eq!(selected.len(), 3);
+    let report = engine::scan(&ctx, &selected, |_| Ok(())).expect("scan");
+    assert!(
+        report.findings.iter().all(|f| f.status != Status::Pass),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(
+        hardening_score(&report.findings, Area::Host),
+        None,
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn damaged_table_keeps_good_rows_for_all_rules() {
+    let root = temp_dir("network-damaged-keeps-good");
+    complete_headers(&root);
+    fs::create_dir_all(root.join("proc/4101")).unwrap();
+    fs::write(
+        root.join("proc/4101/status"),
+        "Name:\tnode\nUid:\t0\t0\t0\t0\n",
+    )
+    .unwrap();
+    add_socket(&root, 4101, 3, 9602);
+    write_net(
+        &root,
+        "tcp",
+        &format!(
+            "{TCP_HEADER}{}\n{}\n{}",
+            tcp_line(0, "00000000", 6379, "0A", 0, 9601),
+            tcp_line(1, "00000000", 8080, "0A", 0, 9602),
+            cut_redis_row()
+        ),
+    );
+
+    let exposed = run("network.exposed_services", &root, nonroot_uid());
+    let exposed_fails: Vec<&Finding> = exposed
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(exposed_fails.len(), 1, "{exposed:#?}");
+    assert!(
+        evidence(std::slice::from_ref(exposed_fails[0])).contains("0.0.0.0:6379"),
+        "{exposed:#?}"
+    );
+    assert_eq!(
+        exposed
+            .iter()
+            .filter(|f| f.status == Status::Skipped)
+            .count(),
+        1,
+        "{exposed:#?}"
+    );
+    assert!(has_skip_naming(&exposed, "/proc/net/tcp"), "{exposed:#?}");
+
+    let listeners = run("network.listeners", &root, nonroot_uid());
+    let listeners_ev = evidence(&listeners);
+    assert!(listeners_ev.contains("tcp 0.0.0.0:6379"), "{listeners:#?}");
+    assert!(listeners_ev.contains("tcp 0.0.0.0:8080"), "{listeners:#?}");
+    assert_eq!(
+        listeners
+            .iter()
+            .filter(|f| f.status == Status::Info)
+            .count(),
+        1,
+        "{listeners:#?}"
+    );
+    assert!(
+        has_skip_naming(&listeners, "/proc/net/tcp"),
+        "{listeners:#?}"
+    );
+
+    let app = run("deploy.app_root", &root, nonroot_uid());
+    let app_fails: Vec<&Finding> = app.iter().filter(|f| f.status == Status::Fail).collect();
+    assert_eq!(app_fails.len(), 1, "{app:#?}");
+    assert!(
+        evidence(std::slice::from_ref(app_fails[0])).contains("0.0.0.0:8080"),
+        "{app:#?}"
+    );
+    assert_eq!(
+        app.iter().filter(|f| f.status == Status::Skipped).count(),
+        1,
+        "{app:#?}"
+    );
+    assert!(has_skip_naming(&app, "/proc/net/tcp"), "{app:#?}");
+}
+
+#[test]
+fn app_root_skips_next_to_a_redis_fail_on_a_damaged_table() {
+    let root = temp_dir("network-app-root-redis-broken");
+    complete_headers(&root);
+    write_net(
+        &root,
+        "tcp",
+        &format!(
+            "{TCP_HEADER}{}\n{}",
+            tcp_line(0, "00000000", 6379, "0A", 0, 9701),
+            cut_redis_row()
+        ),
+    );
+    let exposed = run("network.exposed_services", &root, nonroot_uid());
+    assert!(
+        exposed.iter().any(|f| f.status == Status::Fail
+            && evidence(std::slice::from_ref(f)).contains("0.0.0.0:6379")),
+        "{exposed:#?}"
+    );
+    assert!(has_skip_naming(&exposed, "/proc/net/tcp"), "{exposed:#?}");
+
+    let app = run("deploy.app_root", &root, nonroot_uid());
+    assert!(app.iter().all(|f| f.status != Status::Pass), "{app:#?}");
+    assert!(has_skip_naming(&app, "/proc/net/tcp"), "{app:#?}");
+}
+
+/// A table with no broken row has to say what is wrong with it.
+#[test]
+fn skipped_text_tells_a_missing_table_from_an_empty_one() {
+    let root = temp_dir("network-skip-text");
+    fs::create_dir_all(root.join("proc/net")).unwrap();
+    fs::write(root.join("proc/net/udp"), "").unwrap();
+    let found = evidence(&run("network.exposed_services", &root, nonroot_uid()));
+    assert!(found.contains("/proc/net/tcp: table not found"), "{found}");
+    assert!(
+        found.contains("/proc/net/udp: table is empty, without a header"),
+        "{found}"
+    );
+    assert!(!found.contains("0 row(s)"), "{found}");
 }
