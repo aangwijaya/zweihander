@@ -658,6 +658,9 @@ fn parse_create_table(stmt: &[Token], search_path: Option<&str>) -> Option<Creat
 }
 
 fn parse_set_search_path(stmt: &[Token]) -> Option<String> {
+    if stmt.len() == 2 && is_word(&stmt[0], "reset") && is_word(&stmt[1], "search_path") {
+        return Some("public".to_string());
+    }
     if !is_word(&stmt[0], "set") {
         return None;
     }

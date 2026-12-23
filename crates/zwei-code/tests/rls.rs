@@ -768,6 +768,33 @@ fn none_cases_produce_no_rls_findings() {
             )],
         ),
         (
+            "a second plain create keeps the known state",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "create table t (id int);\nalter table t enable row level security;\ncreate table t (id int);\n",
+            )],
+        ),
+        (
+            "search_path ends with its file",
+            vec![
+                (
+                    "supabase/migrations/01_x.sql",
+                    "set search_path to app;\nselect 1;\n",
+                ),
+                (
+                    "supabase/migrations/02_y.sql",
+                    "create table t (id int);\nalter table public.t enable row level security;\n",
+                ),
+            ],
+        ),
+        (
+            "reset search_path",
+            vec![(
+                "supabase/migrations/01_x.sql",
+                "set search_path to app;\nreset search_path;\ncreate table t (id int);\nalter table public.t enable row level security;\n",
+            )],
+        ),
+        (
             "drop schema x cascade removes state",
             vec![(
                 "supabase/migrations/01_x.sql",
