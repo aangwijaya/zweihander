@@ -1219,3 +1219,29 @@ fn manual_task_and_subfolder_tasks_give_nothing() {
         report.findings
     );
 }
+
+#[test]
+fn add_unreadable_file_uses_the_fixed_reason_without_assumption() {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_unreadable_file(".vscode/tasks.json")
+        .expect("add_unreadable_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert_eq!(found[0].status, zwei_core::Status::Skipped);
+    assert!(
+        found[0].evidence.iter().any(|e| e.contains("unreadable")),
+        "{:#?}",
+        found[0]
+    );
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 0),
+        other => panic!("unexpected target {other:?}"),
+    }
+}

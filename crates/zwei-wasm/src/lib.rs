@@ -74,6 +74,11 @@ impl Scanner {
         self.0.add_nested_repo(path).map_err(js_err)
     }
 
+    /// See [`api::Scanner::add_unreadable_file`].
+    pub fn add_unreadable_file(&mut self, path: &str) -> Result<(), JsValue> {
+        self.0.add_unreadable_file(path).map_err(js_err)
+    }
+
     /// See [`api::Scanner::add_left_out_file`].
     pub fn add_left_out_file(
         &mut self,

@@ -1215,3 +1215,191 @@ fn zip_manual_task_and_subfolder_tasks_give_nothing() {
         report.findings
     );
 }
+
+#[test]
+fn root_open_command_folder_that_is_not_a_directory_is_skipped() {
+    let tasks = parity::folder_open_tasks();
+    let symlink = |name: &str| ZipEntrySpec {
+        made_by: (3 << 8) | 30,
+        external: 0o120777u32 << 16,
+        ..ZipEntrySpec::stored(name, b"target")
+    };
+    let cases: Vec<(&str, Vec<ZipEntrySpec>, &str)> = vec![
+        (
+            "symlink .vscode only",
+            vec![
+                ZipEntrySpec::stored("README.md", b"# demo\n"),
+                symlink(".vscode"),
+            ],
+            ".vscode/tasks.json",
+        ),
+        (
+            "symlink .vscode with tasks",
+            vec![
+                ZipEntrySpec::stored("README.md", b"# demo\n"),
+                symlink(".vscode"),
+                ZipEntrySpec::stored(".vscode/tasks.json", tasks.as_bytes()),
+            ],
+            ".vscode/tasks.json",
+        ),
+        (
+            "symlink .vscode with tasks and no other root file",
+            vec![
+                symlink(".vscode"),
+                ZipEntrySpec::stored(".vscode/tasks.json", tasks.as_bytes()),
+            ],
+            ".vscode/tasks.json",
+        ),
+        (
+            "symlink .claude with hooks",
+            vec![
+                ZipEntrySpec::stored("README.md", b"# demo\n"),
+                symlink(".claude"),
+                ZipEntrySpec::stored(
+                    ".claude/settings.json",
+                    br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo FAKE"}]}]}}"#,
+                ),
+            ],
+            ".claude/settings.json",
+        ),
+        (
+            "regular file .vscode",
+            vec![
+                ZipEntrySpec::stored("README.md", b"# demo\n"),
+                ZipEntrySpec::stored(".vscode", b"not a folder\n"),
+                ZipEntrySpec::stored(".vscode/tasks.json", tasks.as_bytes()),
+            ],
+            ".vscode/tasks.json",
+        ),
+        (
+            "symlink .vscode under one top folder",
+            vec![
+                ZipEntrySpec::stored("demo-main/README.md", b"# demo\n"),
+                symlink("demo-main/.vscode"),
+                ZipEntrySpec::stored("demo-main/.vscode/tasks.json", tasks.as_bytes()),
+            ],
+            ".vscode/tasks.json",
+        ),
+    ];
+    for (name, entries, expected_path) in cases {
+        let bytes = build_zip_specs(&entries);
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let report = parse_report(&scanner.finish().expect("finish"));
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+            .collect();
+        assert_eq!(found.len(), 1, "{name}: {:#?}", report.findings);
+        assert_eq!(found[0].status, zwei_core::Status::Skipped, "{name}");
+        let location = found[0].location.as_ref().expect("location");
+        assert_eq!(location.file, expected_path, "{name}");
+        assert!(
+            found[0]
+                .evidence
+                .iter()
+                .any(|e| e.contains("folder is not a regular directory")),
+            "{name}: {:#?}",
+            found[0]
+        );
+        assert!(found[0].assumptions.is_empty(), "{name}: {:#?}", found[0]);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "ai_leak.repo_open_network"),
+            "{name}: content under a blocked folder must not be scanned: {:#?}",
+            report.findings
+        );
+    }
+}
+
+#[test]
+fn nested_repo_markers_in_zip_directory_and_symlink_are_not_scanned() {
+    let token = parity::fake_token();
+    let leak = format!("const token = \"{token}\";\n");
+    let symlink_marker = ZipEntrySpec {
+        made_by: (3 << 8) | 30,
+        external: 0o120777u32 << 16,
+        ..ZipEntrySpec::stored("sub/.git", b"../.git/modules/sub")
+    };
+    let cases: Vec<(&str, Vec<ZipEntrySpec>)> = vec![
+        (
+            "directory entry sub/.git/",
+            vec![ZipEntrySpec::stored("sub/.git/", b"")],
+        ),
+        ("symlink sub/.git", vec![symlink_marker]),
+    ];
+    for (name, mut extra) in cases {
+        let mut entries = vec![
+            ZipEntrySpec::stored("README.md", b"# demo\n"),
+            ZipEntrySpec::stored("sub/leak.js", leak.as_bytes()),
+        ];
+        entries.append(&mut extra);
+        let bytes = build_zip_specs(&entries);
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_zip(&bytes).expect("add_zip");
+        let report = parse_report(&scanner.finish().expect("finish"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "secrets.github_pat"),
+            "{name}: nested repo file was scanned: {:#?}",
+            report.findings
+        );
+        let nested: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "config.nested_git_repository")
+            .collect();
+        assert_eq!(nested.len(), 1, "{name}: {:#?}", report.findings);
+        assert_eq!(nested[0].status, zwei_core::Status::Skipped, "{name}");
+        assert_eq!(
+            nested[0].location.as_ref().expect("location").file,
+            "sub",
+            "{name}"
+        );
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => {
+                assert_eq!(*files_scanned, 1, "{name}: README only")
+            }
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn ignored_open_command_with_bad_crc_does_not_change_skipped_counters() {
+    let tasks = parity::folder_open_tasks();
+    let bytes = build_zip_specs(&[
+        ZipEntrySpec::stored(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n.vscode/\n",
+        ),
+        ZipEntrySpec {
+            crc: zip::crc32(tasks.as_bytes()) ^ 0xFFFF_FFFF,
+            ..ZipEntrySpec::stored(".vscode/tasks.json", tasks.as_bytes())
+        },
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let skipped = skipped_of(&scanner);
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert_eq!(skipped["crc"], 0, "{skipped}");
+    assert_eq!(skipped["total"], 0, "{skipped}");
+    let found: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert_eq!(found[0].status, zwei_core::Status::Skipped);
+    assert!(
+        found[0].evidence.iter().any(|e| e.contains("unreadable")),
+        "{:#?}",
+        found[0]
+    );
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+}

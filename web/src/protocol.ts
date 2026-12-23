@@ -114,6 +114,7 @@ export interface LeftOutScanFile {
   path: string;
   size: number;
   buffer: ArrayBuffer | null;
+  unreadable?: boolean;
 }
 
 export type MainToWorker =

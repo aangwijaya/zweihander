@@ -24,6 +24,7 @@ export class Scanner {
   add_context(bytes: Uint8Array): void;
   add_zip(bytes: Uint8Array): void;
   add_nested_repo(path: string): void;
+  add_unreadable_file(path: string): void;
   add_left_out_file(path: string, size: number, bytes: Uint8Array): void;
   skipped(): string;
   finish(): string;

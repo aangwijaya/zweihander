@@ -155,6 +155,7 @@ pub fn select(
         .into_iter()
         .collect();
     let nested_repos = find_nested_repos(entries, &ignores, &tracked, opts, &mut dirs);
+    let nested_set: HashSet<PathBuf> = nested_repos.iter().cloned().collect();
     let mut selection = Selection {
         nested_repos,
         ..Selection::default()
@@ -174,10 +175,7 @@ pub fn select(
                 .any(|part| is_pruned_dir(part))
             && !ignored_by_ancestor(&ignores, &components, &mut dirs)
             && matches_ignores(&ignores, path, false) != Some(true)
-            && !selection
-                .nested_repos
-                .iter()
-                .any(|repo| is_under(path, repo));
+            && !has_ancestor(&components, &nested_set);
         if selected {
             if entry.size > opts.max_file_bytes {
                 selection.skipped.too_large += 1;
@@ -242,22 +240,21 @@ fn find_nested_repos(
         }
         candidates.insert(folder);
     }
-    let mut candidates: Vec<PathBuf> = candidates.into_iter().collect();
-    candidates.sort_by(|a, b| {
-        path_components(a)
-            .len()
-            .cmp(&path_components(b).len())
-            .then_with(|| a.cmp(b))
-    });
+    let mut candidates: Vec<(usize, PathBuf)> = candidates
+        .into_iter()
+        .map(|path| (path_components(&path).len(), path))
+        .collect();
+    candidates.sort_by(|(da, a), (db, b)| da.cmp(db).then_with(|| a.cmp(b)));
     let mut reported: Vec<PathBuf> = Vec::new();
-    for folder in candidates {
+    let mut reported_set: HashSet<PathBuf> = HashSet::new();
+    for (_, folder) in candidates {
         if tracked.contains(&folder) {
             continue;
         }
-        if reported.iter().any(|outer| is_under(&folder, outer)) {
+        let components = path_components(&folder);
+        if has_ancestor(&components, &reported_set) {
             continue;
         }
-        let components = path_components(&folder);
         if ignored_by_ancestor(ignores, &components, dirs) {
             continue;
         }
@@ -268,17 +265,23 @@ fn find_nested_repos(
         if matches_ignores(ignores, &path, true) == Some(true) {
             continue;
         }
+        reported_set.insert(folder.clone());
         reported.push(folder);
     }
     reported.sort();
     reported
 }
 
-/// True when `path` is `folder` or below it, by path component.
-fn is_under(path: &Path, folder: &Path) -> bool {
-    let path_parts = path_components(path);
-    let folder_parts = path_components(folder);
-    path_parts.len() >= folder_parts.len() && path_parts[..folder_parts.len()] == folder_parts[..]
+/// True when `path` or one of its ancestors is in `dirs`.
+fn has_ancestor(components: &[&OsStr], dirs: &HashSet<PathBuf>) -> bool {
+    let mut prefix = PathBuf::new();
+    for part in components {
+        prefix.push(part);
+        if dirs.contains(&prefix) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Classifies a file by its bytes: the same 8 KiB NUL sniff and 1000-char

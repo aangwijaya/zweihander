@@ -54,6 +54,8 @@ const NESTED_GIT_REPOSITORY_EVIDENCE: &str = "nested git repository; scan it sep
 pub const TOO_LARGE_REASON: &str = "too large";
 /// Fixed skip reason for a left-out open-command file that is not UTF-8.
 pub const NOT_UTF8_REASON: &str = "not UTF-8";
+/// Fixed skip reason for a left-out open-command file that could not be read.
+pub const UNREADABLE_REASON: &str = "unreadable";
 
 /// Options for [`scan_files`] and [`scan_codebase`].
 #[derive(Debug, Clone, Default)]

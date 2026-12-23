@@ -125,8 +125,15 @@ function handleLeftOut(files: LeftOutScanFile[]): void {
     throw new Error("scan has not started");
   }
   for (const file of files) {
-    const bytes =
-      file.buffer === null ? new Uint8Array(0) : new Uint8Array(file.buffer);
+    if (file.buffer === null) {
+      if (file.unreadable === true) {
+        scanner.add_unreadable_file(file.path);
+        continue;
+      }
+      scanner.add_left_out_file(file.path, file.size, new Uint8Array(0));
+      continue;
+    }
+    const bytes = new Uint8Array(file.buffer);
     scanner.add_left_out_file(file.path, file.size, bytes);
   }
 }

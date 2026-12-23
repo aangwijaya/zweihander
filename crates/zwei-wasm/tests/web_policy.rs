@@ -2424,4 +2424,64 @@ fn page_sends_gitmodules_left_out_and_nested_repositories() {
             && dts.contains("add_left_out_file("),
         "zwei_wasm.d.ts must declare the new wasm API:\n{dts}"
     );
+    assert!(
+        main.contains("unreadable: true"),
+        "main.ts must mark a left-out file it could not read"
+    );
+    assert!(
+        worker.contains("scanner.add_unreadable_file(file.path)"),
+        "worker.ts must send unreadable left-out files with the fixed reason"
+    );
+    assert!(
+        protocol.contains("unreadable?: boolean"),
+        "protocol.ts must carry the unreadable flag"
+    );
+    assert!(
+        dts.contains("add_unreadable_file(path: string)"),
+        "zwei_wasm.d.ts must declare add_unreadable_file"
+    );
+}
+
+#[test]
+fn folder_with_only_nested_repositories_still_opens_a_report() {
+    let main = read(&web_root().join("src/main.ts"));
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    let selected = folder
+        .find("await session.wait(\"selected\")")
+        .expect("startFolderScan awaits selected");
+    let rest = &folder[selected..];
+    assert!(
+        !rest.contains("return"),
+        "a folder with no selected files still finishes the scan and shows the report:\n{rest}"
+    );
+    assert!(
+        folder.contains("if (selected.files.length === 0)"),
+        "startFolderScan must still handle an empty selection:\n{folder}"
+    );
+    let guard = folder
+        .find("if (selected.files.length === 0)")
+        .expect("empty selection guard");
+    let by_path = folder
+        .find("const byPath = new Map<string, File>();")
+        .expect("byPath built after the guard");
+    assert!(guard < by_path);
+    assert!(
+        !folder[guard..by_path].contains("return"),
+        "the empty-selection branch must not return early:\n{folder}"
+    );
+    for needle in [
+        "type: \"scan-begin\"",
+        "type: \"scan-nested\"",
+        "type: \"scan-left-out\"",
+        "type: \"scan-finish\"",
+        "displayReport(",
+    ] {
+        let pos = folder
+            .find(needle)
+            .unwrap_or_else(|| panic!("startFolderScan must still send {needle}:\n{folder}"));
+        assert!(
+            pos > by_path,
+            "startFolderScan must send {needle} even when no file is selected:\n{folder}"
+        );
+    }
 }

@@ -761,14 +761,24 @@ function startFolderScan(
       }
       const file = byPath.get(item.path);
       if (file === undefined) {
-        leftOut.push({ path: item.path, size: item.size, buffer: null });
+        leftOut.push({
+          path: item.path,
+          size: item.size,
+          buffer: null,
+          unreadable: true,
+        });
         continue;
       }
       try {
         const buffer = await file.arrayBuffer();
         leftOut.push({ path: item.path, size: item.size, buffer });
       } catch {
-        leftOut.push({ path: item.path, size: item.size, buffer: null });
+        leftOut.push({
+          path: item.path,
+          size: item.size,
+          buffer: null,
+          unreadable: true,
+        });
       }
     }
     if (leftOut.length > 0) {

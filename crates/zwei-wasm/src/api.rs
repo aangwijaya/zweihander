@@ -17,8 +17,8 @@ use zwei_code::select::{
     self as walk_rules, Entry, Kind, Skipped, WalkOpts, classify, is_pruned_dir,
 };
 use zwei_code::{
-    LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, open_commands, repo_checks, rls,
-    rules::embedded_rules, scan_files, scan_files_with,
+    LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, UNREADABLE_REASON, open_commands,
+    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with,
 };
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{EXPOSURES, SEVERITIES, matrix, scores, top_outside};
@@ -297,6 +297,18 @@ impl Scanner {
         Ok(())
     }
 
+    /// Records one of the root open-command files that `select` left out and
+    /// the page could not read. It gets the CLI's fixed `unreadable` reason
+    /// and does not count as a scanned file.
+    pub fn add_unreadable_file(&mut self, path: &str) -> Result<(), ApiError> {
+        if self.files.contains_key(path) {
+            return Ok(());
+        }
+        self.left_out
+            .insert(path.to_string(), Err(UNREADABLE_REASON));
+        Ok(())
+    }
+
     /// Records one of the root open-command files that `select` left out.
     /// `size` is its size in bytes; when it is over the walk limit the bytes
     /// are not needed and `bytes` may be empty. It does not count as a
@@ -449,6 +461,9 @@ impl Scanner {
         let mut ignores: Vec<(String, String)> = Vec::new();
         let mut ignore_bytes = 0u64;
         for entry in &archive.entries {
+            if under_blocked_folder(&entry.path, &archive.blocked_open_command_folders) {
+                continue;
+            }
             let Some(dir) = ignore_dir(&entry.path) else {
                 continue;
             };
@@ -481,10 +496,15 @@ impl Scanner {
         let listing: Vec<Entry> = archive
             .entries
             .iter()
+            .filter(|e| !under_blocked_folder(&e.path, &archive.blocked_open_command_folders))
             .map(|e| Entry {
                 path: PathBuf::from(&e.path),
                 size: e.size,
             })
+            .chain(archive.nested_repo_markers.iter().map(|path| Entry {
+                path: PathBuf::from(path),
+                size: 0,
+            }))
             .collect();
         let selection = walk_rules::select(&listing, &ignores, gitmodules.as_deref(), &opts);
         self.skipped.too_large += selection.skipped.too_large;
@@ -498,6 +518,9 @@ impl Scanner {
 
         let mut by_path: BTreeMap<&str, Vec<&zip::Entry>> = BTreeMap::new();
         for entry in &archive.entries {
+            if under_blocked_folder(&entry.path, &archive.blocked_open_command_folders) {
+                continue;
+            }
             by_path.entry(entry.path.as_str()).or_default().push(entry);
         }
         let mut selected: Vec<&zip::Entry> = Vec::new();
@@ -601,15 +624,12 @@ impl Scanner {
                     self.left_out.insert(key, Err(TOO_LARGE_REASON));
                 }
                 Err(zip::ExtractError::Bomb) => {
-                    self.zip_skipped.bomb += 1;
                     self.left_out.insert(key, Err("unreadable"));
                 }
                 Err(zip::ExtractError::Crc) => {
-                    self.zip_skipped.crc += 1;
                     self.left_out.insert(key, Err("unreadable"));
                 }
                 Err(zip::ExtractError::Corrupt) => {
-                    self.zip_skipped.corrupt += 1;
                     self.left_out.insert(key, Err("unreadable"));
                 }
             }
@@ -674,6 +694,15 @@ impl Scanner {
         context::apply(&mut report, ctx);
         Ok(to_json(&report))
     }
+}
+
+/// True when `path` sits below one of the root open-command folders that
+/// [`zip::read`] found to be not a regular directory.
+fn under_blocked_folder(path: &str, folders: &[String]) -> bool {
+    folders.iter().any(|folder| {
+        path.strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// The `(dir, text)` directory for a `.gitignore` or
