@@ -76,7 +76,7 @@ fn scan_fixture_repo(lang: &str) -> (Report, Vec<(String, String)>) {
         .iter()
         .map(|(p, b)| json!({ "path": p, "size": b.len() }))
         .collect();
-    let selected = api::select(&json!(listing).to_string(), "[]").expect("select");
+    let selected = api::select(&json!(listing).to_string(), "[]", "").expect("select");
     let selected: Value = serde_json::from_str(&selected).expect("select JSON");
     let paths: Vec<String> = selected["files"]
         .as_array()
@@ -552,10 +552,10 @@ fn listing(n: usize, size: u64) -> String {
 fn select_caps_files_at_20000() {
     assert_eq!(MAX_FILES, 20_000);
     let ok: Value =
-        serde_json::from_str(&api::select(&listing(MAX_FILES, 1), "[]").unwrap()).unwrap();
+        serde_json::from_str(&api::select(&listing(MAX_FILES, 1), "[]", "").unwrap()).unwrap();
     assert_eq!(ok["files"].as_array().unwrap().len(), MAX_FILES);
 
-    let err = api::select(&listing(MAX_FILES + 1, 1), "[]").unwrap_err();
+    let err = api::select(&listing(MAX_FILES + 1, 1), "[]", "").unwrap_err();
     assert!(matches!(err, ApiError::UseCli { .. }), "{err:?}");
     assert_eq!(err.code(), "use_cli");
     let body: Value = serde_json::from_str(&err.to_json()).unwrap();
@@ -569,12 +569,12 @@ fn select_caps_total_bytes_at_200_mb() {
     let mut entries: Vec<Value> = (0..200)
         .map(|i| json!({ "path": format!("f{i}.txt"), "size": mib }))
         .collect();
-    let ok = api::select(&json!(entries).to_string(), "[]").unwrap();
+    let ok = api::select(&json!(entries).to_string(), "[]", "").unwrap();
     let ok: Value = serde_json::from_str(&ok).unwrap();
     assert_eq!(ok["total_bytes"], MAX_TOTAL_BYTES);
 
     entries.push(json!({ "path": "one-more.txt", "size": 1 }));
-    let err = api::select(&json!(entries).to_string(), "[]").unwrap_err();
+    let err = api::select(&json!(entries).to_string(), "[]", "").unwrap_err();
     assert!(matches!(err, ApiError::UseCli { .. }), "{err:?}");
 }
 
@@ -590,7 +590,8 @@ fn cap_counts_only_the_selection() {
     entries.push(json!({ "path": "huge.bin", "size": 300 * 1024 * 1024 }));
     let ignores = json!([{ "dir": "", "text": "*.log\n" }]).to_string();
     let ok: Value =
-        serde_json::from_str(&api::select(&json!(entries).to_string(), &ignores).unwrap()).unwrap();
+        serde_json::from_str(&api::select(&json!(entries).to_string(), &ignores, "").unwrap())
+            .unwrap();
     assert_eq!(ok["files"].as_array().unwrap().len(), MAX_FILES);
     assert_eq!(ok["skipped"]["too_large"], 1);
 }
@@ -615,7 +616,10 @@ fn scanner_caps_files_and_bytes() {
 
 #[test]
 fn bad_json_is_bad_input() {
-    assert!(matches!(api::select("{", "[]"), Err(ApiError::BadInput(_))));
+    assert!(matches!(
+        api::select("{", "[]", ""),
+        Err(ApiError::BadInput(_))
+    ));
     assert!(matches!(summary("nope"), Err(ApiError::BadInput(_))));
     assert!(matches!(Scanner::new("fr"), Err(ApiError::BadInput(_))));
 }
@@ -930,5 +934,288 @@ fn both_context_keys_match_cli_expected_values() {
     assert_eq!(
         report.applied_context,
         [APPLIED_PRIVATE.to_string(), APPLIED_CRYPTO_LONG.to_string()]
+    );
+}
+
+include!("fixtures/web_parity_cases.rs");
+
+fn scan_parity_folder(scenario: &parity::ParityScenario) -> Report {
+    let listing: Vec<Value> = scenario
+        .tree
+        .iter()
+        .map(|(path, bytes)| json!({ "path": path, "size": bytes.len() }))
+        .collect();
+    let ignores = parity::ignores_json(&scenario.tree);
+    let selected_json = api::select(
+        &json!(listing).to_string(),
+        &json!(ignores).to_string(),
+        &parity::gitmodules(&scenario.tree),
+    )
+    .expect("select");
+    let selected: Value = serde_json::from_str(&selected_json).expect("selection JSON");
+    let files: Vec<String> = selected["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let nested_repos: Vec<String> = selected["nested_repos"]
+        .as_array()
+        .expect("nested_repos")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let left_out: Vec<(String, u64)> = selected["left_out"]
+        .as_array()
+        .expect("left_out")
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().expect("path").to_string(),
+                v["size"].as_u64().expect("size"),
+            )
+        })
+        .collect();
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for path in &files {
+        scanner
+            .add_file(path, scenario.bytes(path))
+            .expect("add_file");
+    }
+    for repo in &nested_repos {
+        scanner.add_nested_repo(repo).expect("add_nested_repo");
+    }
+    for (path, size) in &left_out {
+        if *size > parity::FILE_LIMIT {
+            scanner
+                .add_left_out_file(path, *size, &[])
+                .expect("add_left_out_file");
+        } else {
+            scanner
+                .add_left_out_file(path, *size, scenario.bytes(path))
+                .expect("add_left_out_file");
+        }
+    }
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+#[test]
+fn folder_scan_matches_the_expected_list_for_all_eleven_repos() {
+    for scenario in parity::scenarios() {
+        let expected = parity::expected(&scenario);
+        if scenario.expect.is_empty() {
+            assert!(
+                expected.is_empty(),
+                "{}: expected no findings: {expected:#?}",
+                scenario.name
+            );
+        }
+        for (rule_id, status) in &scenario.expect {
+            assert!(
+                expected
+                    .iter()
+                    .any(|f| f.rule_id == *rule_id && f.status == *status),
+                "{}: expected {rule_id} {status:?}: {expected:#?}",
+                scenario.name
+            );
+        }
+        let report = scan_parity_folder(&scenario);
+        assert_eq!(
+            parity::findings(&report),
+            expected,
+            "{}: folder findings",
+            scenario.name
+        );
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => assert_eq!(
+                *files_scanned,
+                scenario.selected.len(),
+                "{}: left-out files and nested repos do not count",
+                scenario.name
+            ),
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn add_file_keeps_open_command_skips_as_left_out() {
+    let long = parity::long_tasks();
+    let non_utf8 = [0xff, 0xfe, b'{', b'}'];
+    let mut oversized = vec![b' '; parity::FILE_LIMIT as usize + 1];
+    oversized[0] = b'{';
+    let cases: Vec<(&str, Vec<u8>, zwei_core::Status, &str)> = vec![
+        (
+            "minified",
+            long.into_bytes(),
+            zwei_core::Status::Info,
+            "folderOpen",
+        ),
+        (
+            "not utf8",
+            non_utf8.to_vec(),
+            zwei_core::Status::Skipped,
+            "not UTF-8",
+        ),
+        (
+            "too large",
+            oversized,
+            zwei_core::Status::Skipped,
+            "too large",
+        ),
+        (
+            "binary",
+            b"{\"tasks\":[]}\0".to_vec(),
+            zwei_core::Status::Skipped,
+            "invalid JSON",
+        ),
+    ];
+    for (name, bytes, status, evidence) in cases {
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner
+            .add_file(".vscode/tasks.json", &bytes)
+            .expect("add_file");
+        let report = parse_report(&scanner.finish().expect("finish"));
+        let found: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+            .collect();
+        assert_eq!(found.len(), 1, "{name}: {:#?}", report.findings);
+        assert_eq!(found[0].status, status, "{name}: {:#?}", found[0]);
+        if name != "minified" {
+            assert!(
+                found[0].evidence.iter().any(|e| e.contains(evidence)),
+                "{name}: {:#?}",
+                found[0]
+            );
+        }
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => {
+                assert_eq!(*files_scanned, 0, "{name}: left out is not scanned")
+            }
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_open_command_file_is_never_reported_twice() {
+    let tasks = parity::folder_open_tasks();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".vscode/tasks.json", tasks.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file again");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_file(".vscode/tasks.json", tasks.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+}
+
+#[test]
+fn suppression_moves_left_out_and_nested_findings_to_suppressed() {
+    let tasks = parity::folder_open_tasks();
+    let inline = format!("// zwei-ignore: ai_leak.repo_open_command reviewed echo only\n{tasks}");
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", inline.len() as u64, inline.as_bytes())
+        .expect("add_left_out_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    assert!(
+        report
+            .suppressed
+            .iter()
+            .any(|s| s.rule_id == "ai_leak.repo_open_command"),
+        "{:#?}",
+        report.suppressed
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_file(".zweiignore", b".vscode/tasks.json\nlib/inner\n")
+        .expect("add_file zweiignore");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_nested_repo("lib/inner")
+        .expect("add_nested_repo");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    for id in ["ai_leak.repo_open_command", "config.nested_git_repository"] {
+        assert!(
+            report.suppressed.iter().any(|s| s.rule_id == id),
+            "{id} missing: {:#?}",
+            report.suppressed
+        );
+    }
+}
+
+#[test]
+fn manual_task_and_subfolder_tasks_give_nothing() {
+    let manual =
+        r#"{"tasks":[{"label":"manual","command":"echo FAKE","runOptions":{"runOn":"manual"}}]}"#;
+    let folder_open = parity::folder_open_tasks();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_file(".vscode/tasks.json", manual.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("sub/.vscode/tasks.json", folder_open.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !f.rule_id.starts_with("ai_leak.repo_open")),
+        "{:#?}",
+        report.findings
     );
 }

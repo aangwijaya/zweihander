@@ -11,6 +11,7 @@ import type {
   FindingSummary,
   IgnoreFile,
   Lang,
+  LeftOutScanFile,
   ListingEntry,
   MainToWorker,
   ProgressMessage,
@@ -693,6 +694,19 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
   return ignores;
 }
 
+async function readGitmodules(picked: PickedFile[]): Promise<string> {
+  const item = picked.find((entry) => entry.path === ".gitmodules");
+  if (item === undefined || item.file.size > MAX_FILE_BYTES) {
+    return "";
+  }
+  try {
+    const buffer = await item.file.arrayBuffer();
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    return "";
+  }
+}
+
 function startFolderScan(
   picked: PickedFile[],
   folderName: string,
@@ -708,11 +722,12 @@ function startFolderScan(
     }
     statusLine.textContent = t("status.readingIgnores");
     const ignores = await readIgnores(picked);
+    const gitmodules = await readGitmodules(picked);
     const listing: ListingEntry[] = picked.map((item) => ({
       path: item.path,
       size: item.file.size,
     }));
-    session.send({ type: "select", listing, ignores });
+    session.send({ type: "select", listing, ignores, gitmodules });
     const selected: SelectedMessage = await session.wait("selected");
     if (selected.files.length === 0) {
       statusLine.textContent = t("status.noScannable");
@@ -735,6 +750,33 @@ function startFolderScan(
     progressBar.max = 100;
     progressBar.value = 0;
     session.send({ type: "scan-begin", lang: currentLang, total: chosen.length });
+    if (selected.nested_repos.length > 0) {
+      session.send({ type: "scan-nested", paths: selected.nested_repos });
+    }
+    const leftOut: LeftOutScanFile[] = [];
+    for (const item of selected.left_out) {
+      if (item.size > MAX_FILE_BYTES) {
+        leftOut.push({ path: item.path, size: item.size, buffer: null });
+        continue;
+      }
+      const file = byPath.get(item.path);
+      if (file === undefined) {
+        leftOut.push({ path: item.path, size: item.size, buffer: null });
+        continue;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        leftOut.push({ path: item.path, size: item.size, buffer });
+      } catch {
+        leftOut.push({ path: item.path, size: item.size, buffer: null });
+      }
+    }
+    if (leftOut.length > 0) {
+      const transfer = leftOut
+        .map((item) => item.buffer)
+        .filter((buffer): buffer is ArrayBuffer => buffer !== null);
+      session.send({ type: "scan-left-out", files: leftOut }, transfer);
+    }
     if (!selected.files.includes("zwei.toml")) {
       const contextFile = picked.find((item) => item.path === "zwei.toml");
       if (contextFile !== undefined) {
@@ -853,8 +895,10 @@ async function walkEntry(
     out.push({ path, file: await entryFile(entry as FileSystemFileEntry) });
   } else if (entry.isDirectory && isPrunedDir(entry.name)) {
     // Like the CLI walk: never enter it, but `.git/info/exclude` still
-    // applies to the files around it.
+    // applies to the files around it. A nested repository without that file
+    // would be missed, so list the `.git` directory itself too.
     if (entry.name === ".git") {
+      out.push({ path: `${path}/`, file: new File([], "") });
       const exclude = await excludeFile(entry as FileSystemDirectoryEntry);
       if (exclude !== null) {
         out.push({ path: `${path}/info/exclude`, file: exclude });

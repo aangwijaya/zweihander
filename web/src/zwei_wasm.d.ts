@@ -12,13 +12,19 @@ export default function init(
     | Promise<InitInput>,
 ): Promise<unknown>;
 
-export function select(listing_json: string, ignores_json: string): string;
+export function select(
+  listing_json: string,
+  ignores_json: string,
+  gitmodules: string,
+): string;
 
 export class Scanner {
   constructor(lang: string);
   add_file(path: string, bytes: Uint8Array): void;
   add_context(bytes: Uint8Array): void;
   add_zip(bytes: Uint8Array): void;
+  add_nested_repo(path: string): void;
+  add_left_out_file(path: string, size: number, bytes: Uint8Array): void;
   skipped(): string;
   finish(): string;
   free(): void;

@@ -452,11 +452,20 @@ fn fake_token() -> String {
 
 /// Builds a stored zip archive from `(name, text)` entries.
 fn build_zip(entries: &[(String, String)]) -> Vec<u8> {
+    let raw: Vec<(String, Vec<u8>)> = entries
+        .iter()
+        .map(|(name, text)| (name.clone(), text.as_bytes().to_vec()))
+        .collect();
+    build_zip_bytes(&raw)
+}
+
+/// Builds a stored zip archive from `(name, bytes)` entries.
+fn build_zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
-    for (name, text) in entries {
+    for (name, data) in entries {
         let name = name.as_bytes();
-        let data = text.as_bytes();
+        let data = data.as_slice();
         let crc = zip::crc32(data);
         let offset = out.len() as u32;
         let size = data.len() as u32;
@@ -898,4 +907,172 @@ fn root_zwei_toml_extraction_errors_refuse_the_context() {
             "{name}: {err} does not name zwei.toml"
         );
     }
+}
+
+include!("fixtures/web_parity_cases.rs");
+
+fn scan_parity_zip(scenario: &parity::ParityScenario) -> Report {
+    let bytes = build_zip_bytes(&scenario.tree);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+#[test]
+fn zip_scan_matches_the_expected_list_for_all_eleven_repos() {
+    for scenario in parity::scenarios() {
+        let expected = parity::expected(&scenario);
+        if scenario.expect.is_empty() {
+            assert!(
+                expected.is_empty(),
+                "{}: expected no findings: {expected:#?}",
+                scenario.name
+            );
+        }
+        for (rule_id, status) in &scenario.expect {
+            assert!(
+                expected
+                    .iter()
+                    .any(|f| f.rule_id == *rule_id && f.status == *status),
+                "{}: expected {rule_id} {status:?}: {expected:#?}",
+                scenario.name
+            );
+        }
+        let report = scan_parity_zip(&scenario);
+        assert_eq!(
+            parity::findings(&report),
+            expected,
+            "{}: zip findings",
+            scenario.name
+        );
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => assert_eq!(
+                *files_scanned,
+                scenario.selected.len(),
+                "{}: left-out files and nested repos do not count",
+                scenario.name
+            ),
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn zip_with_one_top_folder_strips_it_like_github() {
+    let original = parity::scenarios()
+        .into_iter()
+        .find(|s| s.name == "nested_git_directory")
+        .expect("scenario");
+    let mut prefixed = original.clone();
+    prefixed.tree = original
+        .tree
+        .iter()
+        .map(|(path, bytes)| (format!("demo-main/{path}"), bytes.clone()))
+        .collect();
+    let report = scan_parity_zip(&prefixed);
+    assert_eq!(
+        parity::findings(&report),
+        parity::expected(&original),
+        "one top folder is stripped before select"
+    );
+    assert_eq!(
+        parity::findings(&report),
+        parity::findings(&scan_parity_zip(&original))
+    );
+}
+
+#[test]
+fn zip_with_two_repos_side_by_side_scans_nothing() {
+    let token = parity::fake_token();
+    let leak = format!("const token = \"{token}\";\n");
+    let scenario = parity::ParityScenario {
+        name: "two_repos",
+        tree: vec![
+            ("one/.git/HEAD".into(), b"ref: refs/heads/main\n".to_vec()),
+            ("one/leak.js".into(), leak.as_bytes().to_vec()),
+            ("two/.git/HEAD".into(), b"ref: refs/heads/main\n".to_vec()),
+            ("two/leak.js".into(), leak.as_bytes().to_vec()),
+        ],
+        selected: vec![],
+        left_out: vec![],
+        nested: vec!["one".into(), "two".into()],
+        expect: vec![("config.nested_git_repository", zwei_core::Status::Skipped)],
+    };
+    let report = scan_parity_zip(&scenario);
+    assert_eq!(parity::findings(&report), parity::expected(&scenario));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !f.rule_id.starts_with("secrets.")),
+        "{:#?}",
+        report.findings
+    );
+    let mut nested_locations: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "config.nested_git_repository")
+        .filter_map(|f| f.location.as_ref().map(|l| l.file.clone()))
+        .collect();
+    nested_locations.sort();
+    assert_eq!(nested_locations, ["one", "two"]);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 0),
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+#[test]
+fn zip_zweiignore_suppresses_left_out_open_commands() {
+    let tasks = parity::folder_open_tasks();
+    let bytes = build_zip(&[
+        (
+            ".gitignore".into(),
+            ".env*\n!.env.example\n.aider*\n.specstory/\n.vscode/\n".into(),
+        ),
+        (".vscode/tasks.json".into(), tasks),
+        (".zweiignore".into(), ".vscode/tasks.json\n".into()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != "ai_leak.repo_open_command"),
+        "{:#?}",
+        report.findings
+    );
+    let suppressed = report
+        .suppressed
+        .iter()
+        .find(|s| s.rule_id == "ai_leak.repo_open_command")
+        .unwrap_or_else(|| panic!("suppressed open command missing: {:#?}", report.suppressed));
+    assert_eq!(suppressed.source, ".zweiignore: .vscode/tasks.json");
+}
+
+#[test]
+fn zip_manual_task_and_subfolder_tasks_give_nothing() {
+    let manual =
+        r#"{"tasks":[{"label":"manual","command":"echo FAKE","runOptions":{"runOn":"manual"}}]}"#;
+    let bytes = build_zip(&[
+        (
+            ".gitignore".into(),
+            ".env*\n!.env.example\n.aider*\n.specstory/\n".into(),
+        ),
+        (".vscode/tasks.json".into(), manual.into()),
+        ("sub/.vscode/tasks.json".into(), parity::folder_open_tasks()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !f.rule_id.starts_with("ai_leak.repo_open")),
+        "{:#?}",
+        report.findings
+    );
 }

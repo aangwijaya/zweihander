@@ -31,6 +31,8 @@ export interface Selection {
   files: string[];
   total_bytes: number;
   skipped: Skipped;
+  nested_repos: string[];
+  left_out: ListingEntry[];
 }
 
 export interface ApiErrorBody {
@@ -108,10 +110,23 @@ export interface ScanFile {
   buffer: ArrayBuffer;
 }
 
+export interface LeftOutScanFile {
+  path: string;
+  size: number;
+  buffer: ArrayBuffer | null;
+}
+
 export type MainToWorker =
-  | { type: "select"; listing: ListingEntry[]; ignores: IgnoreFile[] }
+  | {
+      type: "select";
+      listing: ListingEntry[];
+      ignores: IgnoreFile[];
+      gitmodules: string;
+    }
   | { type: "scan-begin"; lang: Lang; total: number }
   | { type: "scan-add"; files: ScanFile[] }
+  | { type: "scan-left-out"; files: LeftOutScanFile[] }
+  | { type: "scan-nested"; paths: string[] }
   | { type: "scan-context"; bytes: ArrayBuffer }
   | { type: "scan-finish" }
   | { type: "scan-zip"; lang: Lang; bytes: ArrayBuffer };
@@ -127,7 +142,14 @@ export interface ProgressMessage {
 }
 
 export type WorkerToMain =
-  | { type: "selected"; files: string[]; total_bytes: number; skipped: Skipped }
+  | {
+      type: "selected";
+      files: string[];
+      total_bytes: number;
+      skipped: Skipped;
+      nested_repos: string[];
+      left_out: ListingEntry[];
+    }
   | { type: "added"; done: number }
   | ProgressMessage
   | {

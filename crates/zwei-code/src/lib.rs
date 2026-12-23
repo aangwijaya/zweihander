@@ -11,8 +11,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,6 +48,12 @@ pub const FILE_PROGRESS_ID: &str = "code.file";
 pub const NESTED_GIT_REPOSITORY_ID: &str = "config.nested_git_repository";
 
 const NESTED_GIT_REPOSITORY_EVIDENCE: &str = "nested git repository; scan it separately";
+
+/// Fixed skip reason for a left-out open-command file larger than the walk
+/// limit.
+pub const TOO_LARGE_REASON: &str = "too large";
+/// Fixed skip reason for a left-out open-command file that is not UTF-8.
+pub const NOT_UTF8_REASON: &str = "not UTF-8";
 
 /// Options for [`scan_files`] and [`scan_codebase`].
 #[derive(Debug, Clone, Default)]
@@ -210,16 +217,18 @@ pub fn scan_files(
 }
 
 /// One of the two open-command files that the walk left out: `Ok(text)` when
-/// it is gitignored but readable, `Err(reason)` when it cannot be read as a
-/// regular UTF-8 file (the reason is a fixed phrase, never contents).
-type LeftOut = (String, Result<String, &'static str>);
+/// it is readable UTF-8, `Err(reason)` when it cannot be read as a regular
+/// UTF-8 file (the reason is a fixed phrase, never contents).
+pub type LeftOut = (String, Result<String, &'static str>);
 
-/// [`scan_files`] plus the open-command files the walk left out, so their
-/// Findings are suppressed and emitted like any other, before `Finished`.
-fn scan_files_with(
+/// [`scan_files`] plus the open-command files that the walk left out and the
+/// nested git repositories below the root, so their Findings are suppressed
+/// and emitted like any other, before `Finished`. Left-out files and nested
+/// repositories are not counted in `files_scanned`.
+pub fn scan_files_with(
     files: impl IntoIterator<Item = (String, String)>,
-    left_out: Vec<LeftOut>,
-    nested_repos: Vec<PathBuf>,
+    left_out: impl IntoIterator<Item = LeftOut>,
+    nested_repos: impl IntoIterator<Item = PathBuf>,
     target: Target,
     zweiignore: Option<&str>,
     opts: &ScanOpts,
@@ -232,6 +241,8 @@ fn scan_files_with(
     ensure_unique_ids(&rules).map_err(ScanError::Rules)?;
 
     let files: Vec<(String, String)> = files.into_iter().collect();
+    let left_out: Vec<LeftOut> = left_out.into_iter().collect();
+    let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
     let target = match target {
         Target::Codebase {
             path, git_commit, ..
@@ -342,8 +353,13 @@ fn scan_files_with(
         suppressed.extend(dropped);
     }
 
+    let file_paths: HashSet<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+    let mut left_out_seen = HashSet::new();
     let mut left_found = Vec::new();
     for (path, read) in &left_out {
+        if file_paths.contains(path.as_str()) || !left_out_seen.insert(path.as_str()) {
+            continue;
+        }
         match read {
             Ok(text) => left_found.extend(open_commands::check_ignored_file(path, text, opts.lang)),
             Err(reason) => left_found.push(open_commands::skipped_file(path, reason, opts.lang)),
@@ -369,8 +385,10 @@ fn scan_files_with(
         suppressed.extend(dropped);
     }
 
+    let mut nested_seen = HashSet::new();
     let nested_found: Vec<Finding> = nested_repos
         .iter()
+        .filter(|rel| nested_seen.insert(rel.as_path()))
         .map(|rel| nested_repository_finding(rel, opts.lang))
         .collect();
     if !nested_found.is_empty() {
@@ -507,17 +525,111 @@ pub fn check_root(euid: Option<u32>, allow_root: bool) -> Result<(), ScanError> 
     Ok(())
 }
 
+/// Relative `path` values in a `.gitmodules` file (git config format).
+/// Lines that do not parse and paths that are not relative without `..`
+/// are ignored.
+pub fn gitmodules_paths(text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = if index == 0 {
+            raw.trim_start_matches('\u{feff}')
+        } else {
+            raw
+        };
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let Some(value) = git_config_value(value) else {
+            continue;
+        };
+        let mut normalized = PathBuf::new();
+        let mut ok = true;
+        for component in Path::new(&value).components() {
+            match component {
+                Component::Normal(part) => normalized.push(part),
+                Component::CurDir => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && !normalized.as_os_str().is_empty() {
+            paths.push(normalized);
+        }
+    }
+    paths
+}
+
+/// The value of one git config line: trimmed, unquoted when quoted, and
+/// cut at an unquoted `#` or `;` comment.
+fn git_config_value(raw: &str) -> Option<String> {
+    let value = raw.trim_start();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    let escaped = chars.next()?;
+                    match escaped {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        'b' => out.push('\u{8}'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        other => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    }
+                }
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                other => out.push(other),
+            }
+        }
+        return closed.then_some(out);
+    }
+    let value: String = value
+        .chars()
+        .take_while(|c| *c != '#' && *c != ';')
+        .collect();
+    let value = value.trim_end();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 #[cfg(feature = "fs")]
 pub use fs::{git_commit, scan_codebase};
 
 #[cfg(feature = "fs")]
 mod fs {
-    use std::path::{Component, Path, PathBuf};
+    use std::path::Path;
 
     use zwei_core::{Report, ScanEvent, Target};
 
     use crate::walk::{self, read_capped};
-    use crate::{ScanError, ScanOpts, check_root, euid_from_status, scan_files_with};
+    use crate::{
+        NOT_UTF8_REASON, ScanError, ScanOpts, TOO_LARGE_REASON, check_root, euid_from_status,
+        gitmodules_paths, scan_files_with,
+    };
 
     /// Maximum size of `.git/HEAD` and a loose ref file.
     const MAX_REF_BYTES: u64 = 4 * 1024;
@@ -601,97 +713,6 @@ mod fs {
         )
     }
 
-    /// Relative `path` values in a `.gitmodules` file (git config format).
-    /// Lines that do not parse and paths that are not relative without `..`
-    /// are ignored.
-    fn gitmodules_paths(text: &str) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for (index, raw) in text.lines().enumerate() {
-            let line = if index == 0 {
-                raw.trim_start_matches('\u{feff}')
-            } else {
-                raw
-            };
-            let line = line.trim();
-            if line.is_empty()
-                || line.starts_with('#')
-                || line.starts_with(';')
-                || line.starts_with('[')
-            {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if !key.trim().eq_ignore_ascii_case("path") {
-                continue;
-            }
-            let Some(value) = git_config_value(value) else {
-                continue;
-            };
-            let mut normalized = PathBuf::new();
-            let mut ok = true;
-            for component in Path::new(&value).components() {
-                match component {
-                    Component::Normal(part) => normalized.push(part),
-                    Component::CurDir => {}
-                    _ => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok && !normalized.as_os_str().is_empty() {
-                paths.push(normalized);
-            }
-        }
-        paths
-    }
-
-    /// The value of one git config line: trimmed, unquoted when quoted, and
-    /// cut at an unquoted `#` or `;` comment.
-    fn git_config_value(raw: &str) -> Option<String> {
-        let value = raw.trim_start();
-        if value.is_empty() {
-            return None;
-        }
-        if let Some(rest) = value.strip_prefix('"') {
-            let mut out = String::new();
-            let mut chars = rest.chars();
-            let mut closed = false;
-            while let Some(c) = chars.next() {
-                match c {
-                    '\\' => {
-                        let escaped = chars.next()?;
-                        match escaped {
-                            'n' => out.push('\n'),
-                            't' => out.push('\t'),
-                            'b' => out.push('\u{8}'),
-                            '"' => out.push('"'),
-                            '\\' => out.push('\\'),
-                            other => {
-                                out.push('\\');
-                                out.push(other);
-                            }
-                        }
-                    }
-                    '"' => {
-                        closed = true;
-                        break;
-                    }
-                    other => out.push(other),
-                }
-            }
-            return closed.then_some(out);
-        }
-        let value: String = value
-            .chars()
-            .take_while(|c| *c != '#' && *c != ';')
-            .collect();
-        let value = value.trim_end();
-        (!value.is_empty()).then(|| value.to_string())
-    }
-
     /// A repo-root open-command file that exists although the walk left it
     /// out. Its folder must be a real directory and the file a regular file:
     /// a symlink or FIFO is never followed, it is reported as unreadable.
@@ -708,10 +729,10 @@ mod fs {
             return Some(Err("not a regular file"));
         }
         if meta.len() > max {
-            return Some(Err("too large"));
+            return Some(Err(TOO_LARGE_REASON));
         }
         Some(match read_file(&full, max) {
-            Some(bytes) => String::from_utf8(bytes).map_err(|_| "not UTF-8"),
+            Some(bytes) => String::from_utf8(bytes).map_err(|_| NOT_UTF8_REASON),
             None => Err("unreadable"),
         })
     }

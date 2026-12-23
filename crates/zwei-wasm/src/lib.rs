@@ -38,8 +38,8 @@ pub(crate) fn date_now_secs() -> u64 {
 
 /// See [`api::select`].
 #[wasm_bindgen]
-pub fn select(listing_json: &str, ignores_json: &str) -> Result<String, JsValue> {
-    api::select(listing_json, ignores_json).map_err(js_err)
+pub fn select(listing_json: &str, ignores_json: &str, gitmodules: &str) -> Result<String, JsValue> {
+    api::select(listing_json, ignores_json, gitmodules).map_err(js_err)
 }
 
 /// See [`api::Scanner`].
@@ -67,6 +67,26 @@ impl Scanner {
     /// See [`api::Scanner::add_zip`].
     pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.0.add_zip(bytes).map_err(js_err)
+    }
+
+    /// See [`api::Scanner::add_nested_repo`].
+    pub fn add_nested_repo(&mut self, path: &str) -> Result<(), JsValue> {
+        self.0.add_nested_repo(path).map_err(js_err)
+    }
+
+    /// See [`api::Scanner::add_left_out_file`].
+    pub fn add_left_out_file(
+        &mut self,
+        path: &str,
+        size: f64,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        let size = if size.is_finite() && size > 0.0 {
+            size as u64
+        } else {
+            0
+        };
+        self.0.add_left_out_file(path, size, bytes).map_err(js_err)
     }
 
     /// See [`api::Scanner::skipped`].

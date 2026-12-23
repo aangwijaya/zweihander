@@ -16,7 +16,10 @@ use zwei_code::context::{self, Context, ContextError};
 use zwei_code::select::{
     self as walk_rules, Entry, Kind, Skipped, WalkOpts, classify, is_pruned_dir,
 };
-use zwei_code::{ScanOpts, open_commands, repo_checks, rls, rules::embedded_rules, scan_files};
+use zwei_code::{
+    LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, open_commands, repo_checks, rls,
+    rules::embedded_rules, scan_files, scan_files_with,
+};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{EXPOSURES, SEVERITIES, matrix, scores, top_outside};
 use zwei_core::{Area, Category, Finding, Lang, Report, Target, counts};
@@ -165,11 +168,17 @@ struct IgnoreFile {
 /// `listing_json` is `[{"path": "src/a.js", "size": 12}, …]`, paths relative
 /// to the picked folder with `/`. `ignores_json` is
 /// `[{"dir": "", "text": "<.gitignore>"}, …]` (see `select` for `dir`).
+/// `gitmodules` is the text of the root `.gitmodules`, if any.
 ///
-/// Returns `{"files": [paths, sorted], "total_bytes": n, "skipped": {…}}`.
+/// Returns `{"files": [paths, sorted], "total_bytes": n, "skipped": {…},
+/// "nested_repos": [paths], "left_out": [{"path": …, "size": …}]}`.
 /// More than [`MAX_FILES`] files or [`MAX_TOTAL_BYTES`] bytes **after** the
 /// walk rules is [`ApiError::UseCli`].
-pub fn select(listing_json: &str, ignores_json: &str) -> Result<String, ApiError> {
+pub fn select(
+    listing_json: &str,
+    ignores_json: &str,
+    gitmodules: &str,
+) -> Result<String, ApiError> {
     let listing: Vec<ListingEntry> =
         serde_json::from_str(listing_json).map_err(|e| bad_json("listing", e))?;
     let ignores: Vec<IgnoreFile> =
@@ -184,7 +193,12 @@ pub fn select(listing_json: &str, ignores_json: &str) -> Result<String, ApiError
     let sizes: BTreeMap<&str, u64> = listing.iter().map(|e| (e.path.as_str(), e.size)).collect();
     let ignores: Vec<(String, String)> = ignores.into_iter().map(|i| (i.dir, i.text)).collect();
 
-    let selection = walk_rules::select(&entries, &ignores, &WalkOpts::default());
+    let selection = walk_rules::select(
+        &entries,
+        &ignores,
+        (!gitmodules.is_empty()).then_some(gitmodules),
+        &WalkOpts::default(),
+    );
     let files: Vec<String> = selection
         .files
         .iter()
@@ -196,10 +210,27 @@ pub fn select(listing_json: &str, ignores_json: &str) -> Result<String, ApiError
         .fold(0u64, u64::saturating_add);
     check_cap(files.len(), total_bytes)?;
 
+    let nested_repos: Vec<String> = selection
+        .nested_repos
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let left_out: Vec<Value> = selection
+        .left_out
+        .iter()
+        .map(|e| {
+            json!({
+                "path": e.path.to_string_lossy(),
+                "size": e.size,
+            })
+        })
+        .collect();
     Ok(json!({
         "files": files,
         "total_bytes": total_bytes,
         "skipped": skipped_json(&selection.skipped, &zip::Skipped::default()),
+        "nested_repos": nested_repos,
+        "left_out": left_out,
     })
     .to_string())
 }
@@ -210,6 +241,8 @@ pub struct Scanner {
     lang: Lang,
     clock: Option<fn() -> u64>,
     files: BTreeMap<String, String>,
+    left_out: BTreeMap<String, Result<String, &'static str>>,
+    nested_repos: BTreeSet<PathBuf>,
     skipped: Skipped,
     zip_skipped: zip::Skipped,
     added: usize,
@@ -224,6 +257,8 @@ impl Scanner {
             lang: parse_lang(lang)?,
             clock: default_clock(),
             files: BTreeMap::new(),
+            left_out: BTreeMap::new(),
+            nested_repos: BTreeSet::new(),
             skipped: Skipped::default(),
             zip_skipped: zip::Skipped::default(),
             added: 0,
@@ -255,10 +290,50 @@ impl Scanner {
         self.context = Some(context::parse(bounded));
     }
 
+    /// Records a nested git repository below the root that `select` left out.
+    /// It does not count as a scanned file.
+    pub fn add_nested_repo(&mut self, path: &str) -> Result<(), ApiError> {
+        self.nested_repos.insert(PathBuf::from(path));
+        Ok(())
+    }
+
+    /// Records one of the root open-command files that `select` left out.
+    /// `size` is its size in bytes; when it is over the walk limit the bytes
+    /// are not needed and `bytes` may be empty. It does not count as a
+    /// scanned file.
+    pub fn add_left_out_file(
+        &mut self,
+        path: &str,
+        size: u64,
+        bytes: &[u8],
+    ) -> Result<(), ApiError> {
+        if self.files.contains_key(path) {
+            return Ok(());
+        }
+        let max = WalkOpts::default().max_file_bytes;
+        let read = if size > max || bytes.len() as u64 > max {
+            Err(TOO_LARGE_REASON)
+        } else {
+            String::from_utf8(bytes.to_vec()).map_err(|_| NOT_UTF8_REASON)
+        };
+        self.left_out.insert(path.to_string(), read);
+        Ok(())
+    }
+
+    fn record_open_command(&mut self, path: &str, bytes: &[u8]) {
+        if self.files.contains_key(path) {
+            return;
+        }
+        let read = String::from_utf8(bytes.to_vec()).map_err(|_| NOT_UTF8_REASON);
+        self.left_out.insert(path.to_string(), read);
+    }
+
     /// Adds one file (`path` relative to the root, with `/`). Every call
     /// counts towards the cap ([`ApiError::UseCli`] once over it). Files
     /// over 1 MiB, binary, minified, or not UTF-8, and a path given twice,
     /// are skipped and counted in [`Scanner::skipped`], as in the CLI walk.
+    /// For the two root open-command files, a skipped file is also kept as
+    /// left out so it is never lost.
     ///
     /// A root `zwei.toml` also sets the `[context]` section from its raw
     /// bytes, before the file is classified. Only this exact path;
@@ -278,17 +353,38 @@ impl Scanner {
             self.skipped.duplicate += 1;
             return Ok(());
         }
+        let open_command = open_commands::OPEN_COMMAND_PATHS.contains(&path);
         if len > WalkOpts::default().max_file_bytes {
             self.skipped.too_large += 1;
+            if open_command {
+                self.left_out
+                    .insert(path.to_string(), Err(TOO_LARGE_REASON));
+            }
             return Ok(());
         }
         match classify(bytes) {
             Kind::Text(text) => {
                 self.files.insert(path.to_string(), text);
+                self.left_out.remove(path);
             }
-            Kind::Binary => self.skipped.binary += 1,
-            Kind::Minified => self.skipped.minified += 1,
-            Kind::NotUtf8 => self.skipped.unreadable += 1,
+            Kind::Binary => {
+                self.skipped.binary += 1;
+                if open_command {
+                    self.record_open_command(path, bytes);
+                }
+            }
+            Kind::Minified => {
+                self.skipped.minified += 1;
+                if open_command {
+                    self.record_open_command(path, bytes);
+                }
+            }
+            Kind::NotUtf8 => {
+                self.skipped.unreadable += 1;
+                if open_command {
+                    self.left_out.insert(path.to_string(), Err(NOT_UTF8_REASON));
+                }
+            }
         }
         Ok(())
     }
@@ -339,6 +435,17 @@ impl Scanner {
         }
 
         let opts = WalkOpts::default();
+        let gitmodules = archive
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.path == ".gitmodules")
+            .and_then(|entry| {
+                if entry.size > opts.max_file_bytes {
+                    return None;
+                }
+                String::from_utf8(entry.data(bytes).ok()?).ok()
+            });
         let mut ignores: Vec<(String, String)> = Vec::new();
         let mut ignore_bytes = 0u64;
         for entry in &archive.entries {
@@ -379,13 +486,15 @@ impl Scanner {
                 size: e.size,
             })
             .collect();
-        let selection = walk_rules::select(&listing, &ignores, &opts);
+        let selection = walk_rules::select(&listing, &ignores, gitmodules.as_deref(), &opts);
         self.skipped.too_large += selection.skipped.too_large;
         self.skipped.binary += selection.skipped.binary;
         self.skipped.minified += selection.skipped.minified;
         self.skipped.symlink += selection.skipped.symlink;
         self.skipped.duplicate += selection.skipped.duplicate;
         self.skipped.unreadable += selection.skipped.unreadable;
+        self.nested_repos
+            .extend(selection.nested_repos.iter().cloned());
 
         let mut by_path: BTreeMap<&str, Vec<&zip::Entry>> = BTreeMap::new();
         for entry in &archive.entries {
@@ -410,6 +519,7 @@ impl Scanner {
         self.bytes = total;
 
         for entry in selected {
+            let open_command = open_commands::OPEN_COMMAND_PATHS.contains(&entry.path.as_str());
             match entry.data(bytes) {
                 Ok(data) => {
                     if self.files.contains_key(&entry.path) {
@@ -419,16 +529,89 @@ impl Scanner {
                     match classify(&data) {
                         Kind::Text(text) => {
                             self.files.insert(entry.path.clone(), text);
+                            self.left_out.remove(&entry.path);
                         }
-                        Kind::Binary => self.skipped.binary += 1,
-                        Kind::Minified => self.skipped.minified += 1,
-                        Kind::NotUtf8 => self.skipped.unreadable += 1,
+                        Kind::Binary => {
+                            self.skipped.binary += 1;
+                            if open_command {
+                                self.record_open_command(&entry.path, &data);
+                            }
+                        }
+                        Kind::Minified => {
+                            self.skipped.minified += 1;
+                            if open_command {
+                                self.record_open_command(&entry.path, &data);
+                            }
+                        }
+                        Kind::NotUtf8 => {
+                            self.skipped.unreadable += 1;
+                            if open_command {
+                                self.left_out
+                                    .insert(entry.path.clone(), Err(NOT_UTF8_REASON));
+                            }
+                        }
                     }
                 }
-                Err(zip::ExtractError::TooLarge) => self.skipped.too_large += 1,
-                Err(zip::ExtractError::Bomb) => self.zip_skipped.bomb += 1,
-                Err(zip::ExtractError::Crc) => self.zip_skipped.crc += 1,
-                Err(zip::ExtractError::Corrupt) => self.zip_skipped.corrupt += 1,
+                Err(zip::ExtractError::TooLarge) => {
+                    self.skipped.too_large += 1;
+                    if open_command {
+                        self.left_out
+                            .insert(entry.path.clone(), Err(TOO_LARGE_REASON));
+                    }
+                }
+                Err(zip::ExtractError::Bomb) => {
+                    self.zip_skipped.bomb += 1;
+                    if open_command {
+                        self.left_out.insert(entry.path.clone(), Err("unreadable"));
+                    }
+                }
+                Err(zip::ExtractError::Crc) => {
+                    self.zip_skipped.crc += 1;
+                    if open_command {
+                        self.left_out.insert(entry.path.clone(), Err("unreadable"));
+                    }
+                }
+                Err(zip::ExtractError::Corrupt) => {
+                    self.zip_skipped.corrupt += 1;
+                    if open_command {
+                        self.left_out.insert(entry.path.clone(), Err("unreadable"));
+                    }
+                }
+            }
+        }
+
+        for item in &selection.left_out {
+            let key = item.path.to_string_lossy().into_owned();
+            if self.files.contains_key(&key) {
+                continue;
+            }
+            if item.size > opts.max_file_bytes {
+                self.left_out.insert(key, Err(TOO_LARGE_REASON));
+                continue;
+            }
+            let Some(entry) = by_path.get_mut(key.as_str()).and_then(Vec::pop) else {
+                continue;
+            };
+            match entry.data(bytes) {
+                Ok(data) => {
+                    let read = String::from_utf8(data).map_err(|_| NOT_UTF8_REASON);
+                    self.left_out.insert(key, read);
+                }
+                Err(zip::ExtractError::TooLarge) => {
+                    self.left_out.insert(key, Err(TOO_LARGE_REASON));
+                }
+                Err(zip::ExtractError::Bomb) => {
+                    self.zip_skipped.bomb += 1;
+                    self.left_out.insert(key, Err("unreadable"));
+                }
+                Err(zip::ExtractError::Crc) => {
+                    self.zip_skipped.crc += 1;
+                    self.left_out.insert(key, Err("unreadable"));
+                }
+                Err(zip::ExtractError::Corrupt) => {
+                    self.zip_skipped.corrupt += 1;
+                    self.left_out.insert(key, Err("unreadable"));
+                }
             }
         }
         Ok(())
@@ -450,6 +633,8 @@ impl Scanner {
             lang,
             clock,
             files,
+            left_out,
+            nested_repos,
             context: context_input,
             ..
         } = self;
@@ -464,8 +649,12 @@ impl Scanner {
             clock,
             ..ScanOpts::default()
         };
-        let mut report = scan_files(
+        let left_out: Vec<LeftOut> = left_out.into_iter().collect();
+        let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
+        let mut report = scan_files_with(
             files,
+            left_out,
+            nested_repos,
             codebase(ROOT),
             zweiignore.as_deref(),
             &opts,
