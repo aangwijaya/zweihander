@@ -324,7 +324,7 @@ impl Scanner {
                 }
                 Err(_) => {
                     self.context = Some(Err(ContextError::Read(
-                        zwei_core::safe_read::SafeReadError::Io(std::io::ErrorKind::InvalidData),
+                        std::io::ErrorKind::InvalidData.to_string(),
                     )));
                 }
             }

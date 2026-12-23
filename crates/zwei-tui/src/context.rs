@@ -30,7 +30,7 @@ pub fn load(root: &Path) -> Result<Context, ContextError> {
     let bytes = match safe_read(&root.join("zwei.toml"), &opts) {
         Ok(bytes) => bytes,
         Err(SafeReadError::Io(ErrorKind::NotFound)) => return Ok(Context::default()),
-        Err(e) => return Err(ContextError::Read(e)),
+        Err(e) => return Err(ContextError::Read(e.to_string())),
     };
     parse(&bytes)
 }

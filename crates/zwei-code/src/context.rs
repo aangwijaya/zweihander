@@ -16,12 +16,11 @@
 //! `zwei.toml` comes from the scanned repo, which is untrusted.
 //!
 //! This module has no filesystem access and is built without the `fs` feature.
-//! The CLI reads `zwei.toml` through [`zwei_core::safe_read`] before calling
+//! The CLI reads `zwei.toml` through `zwei_core::safe_read` before calling
 //! [`parse`]; both sides enforce the same 64 KiB limit and UTF-8 check.
 
 use std::fmt;
 
-use zwei_core::safe_read::SafeReadError;
 use zwei_core::{Confidence, Exposure, Report, Severity};
 
 /// Largest `zwei.toml` read; a `[context]` section needs a few lines.
@@ -84,7 +83,7 @@ impl Context {
 #[derive(Debug)]
 pub enum ContextError {
     /// The file exists but was refused or could not be read.
-    Read(SafeReadError),
+    Read(String),
     /// The bytes are larger than [`MAX_BYTES`].
     TooLarge,
     /// The file is not UTF-8.
