@@ -614,6 +614,16 @@ impl Scanner {
                 }
             }
         }
+
+        for dropped in &archive.open_commands_skipped {
+            if self.files.contains_key(&dropped.path)
+                || matches!(self.left_out.get(&dropped.path), Some(Ok(_)))
+            {
+                continue;
+            }
+            self.left_out
+                .insert(dropped.path.clone(), Err(dropped.reason.reason()));
+        }
         Ok(())
     }
 

@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::ops::AddAssign;
 
+use zwei_code::open_commands::OPEN_COMMAND_PATHS;
 use zwei_code::select::is_pruned_dir;
 
 /// Most files the web build scans; also the most entries after `select`.
@@ -208,6 +209,53 @@ pub struct Archive {
     /// Why a root `zwei.toml` entry was left out by [`read`]. A context file
     /// the reader dropped is refused, not treated as absent.
     pub context_skipped: Option<ContextSkip>,
+    /// Root open-command entries left out by [`read`], sorted by path. They
+    /// never reach `select`, so the scanner is told about them here instead
+    /// of treating the repo as clean.
+    pub open_commands_skipped: Vec<DroppedOpenCommand>,
+}
+
+/// A root open-command entry that [`read`] left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedOpenCommand {
+    /// Path relative to the archive root, one of `OPEN_COMMAND_PATHS`.
+    pub path: String,
+    /// Why the entry was left out.
+    pub reason: OpenCommandSkip,
+}
+
+/// Why [`read`] left out a root open-command entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCommandSkip {
+    /// The entry is larger than [`MAX_FILE_BYTES`].
+    TooLarge,
+    /// A Unix symlink entry; the CLI reports a symlink as not a regular file.
+    NotRegularFile,
+    /// General-purpose bit 0 was set.
+    Encrypted,
+    /// A zip64 sentinel or extra field was present.
+    Zip64,
+    /// A compression method other than stored or deflate.
+    Unsupported,
+    /// A deflate entry with a ratio over [`MAX_RATIO`] to 1.
+    Bomb,
+    /// A malformed local header, stored size mismatch, overlap, or bad size.
+    Corrupt,
+}
+
+impl OpenCommandSkip {
+    /// The fixed reason, as shown to the user. Never file contents.
+    pub fn reason(self) -> &'static str {
+        match self {
+            OpenCommandSkip::TooLarge => zwei_code::TOO_LARGE_REASON,
+            OpenCommandSkip::NotRegularFile => "not a regular file",
+            OpenCommandSkip::Encrypted => "entry is encrypted",
+            OpenCommandSkip::Zip64 => "zip64 entry",
+            OpenCommandSkip::Unsupported => "unsupported compression method",
+            OpenCommandSkip::Bomb => "compression ratio over 100:1",
+            OpenCommandSkip::Corrupt => "corrupt entry",
+        }
+    }
 }
 
 /// Why [`read`] left out a root `zwei.toml` entry.
@@ -270,6 +318,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             entries: Vec::new(),
             skipped,
             context_skipped: None,
+            open_commands_skipped: Vec::new(),
         });
     }
     if disk != 0 || cd_disk != 0 || entries_disk != total {
@@ -278,6 +327,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             entries: Vec::new(),
             skipped,
             context_skipped: None,
+            open_commands_skipped: Vec::new(),
         });
     }
 
@@ -294,6 +344,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 
     let mut entries = Vec::new();
     let mut dropped_context: Vec<(String, ContextSkip)> = Vec::new();
+    let mut dropped_open: Vec<(String, OpenCommandSkip)> = Vec::new();
     let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pos = cd_start;
     for _ in 0..total {
@@ -334,6 +385,12 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         if flags & 1 != 0 {
             skipped.encrypted += 1;
             note_dropped_name(&mut dropped_context, name, ContextSkip::Encrypted);
+            note_dropped_open_name(
+                &mut dropped_open,
+                name,
+                uncomp_size,
+                OpenCommandSkip::Encrypted,
+            );
             continue;
         }
         if comp_size == u32::MAX as u64
@@ -344,6 +401,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         {
             skipped.zip64 += 1;
             note_dropped_name(&mut dropped_context, name, ContextSkip::Zip64);
+            note_dropped_open_name(&mut dropped_open, name, uncomp_size, OpenCommandSkip::Zip64);
             continue;
         }
         let method = match method {
@@ -352,6 +410,12 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             _ => {
                 skipped.unsupported += 1;
                 note_dropped_name(&mut dropped_context, name, ContextSkip::Unsupported);
+                note_dropped_open_name(
+                    &mut dropped_open,
+                    name,
+                    uncomp_size,
+                    OpenCommandSkip::Unsupported,
+                );
                 continue;
             }
         };
@@ -361,11 +425,23 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             continue;
         };
         if is_dir {
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::NotRegularFile,
+            );
             continue;
         }
         if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
             skipped.symlink += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Symlink);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::NotRegularFile,
+            );
             continue;
         }
         if method == Method::Deflate {
@@ -377,6 +453,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             if over_ratio {
                 skipped.bomb += 1;
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Bomb);
+                note_dropped_open(&mut dropped_open, &path, uncomp_size, OpenCommandSkip::Bomb);
                 continue;
             }
         }
@@ -385,6 +462,12 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             Err(_) => {
                 skipped.corrupt += 1;
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+                note_dropped_open(
+                    &mut dropped_open,
+                    &path,
+                    uncomp_size,
+                    OpenCommandSkip::Corrupt,
+                );
                 continue;
             }
         };
@@ -394,11 +477,23 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         };
         if u32::from_le_bytes([local[0], local[1], local[2], local[3]]) != LOCAL_SIG {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         }
         let local_name_len = u16::from_le_bytes([local[26], local[27]]) as usize;
@@ -411,6 +506,12 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let (Some(data_start), Some(compressed)) = (data_start, compressed) else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         };
         let Some(end) = data_start
@@ -419,16 +520,34 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         else {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         };
         if method == Method::Stored && comp_size != uncomp_size {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         }
         if overlaps(&ranges, offset, end) {
             skipped.corrupt += 1;
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
+            note_dropped_open(
+                &mut dropped_open,
+                &path,
+                uncomp_size,
+                OpenCommandSkip::Corrupt,
+            );
             continue;
         }
         ranges.insert(offset, end);
@@ -449,10 +568,72 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         };
         is_root.then_some(reason)
     });
+    let mut open_commands_skipped: Vec<DroppedOpenCommand> = dropped_open
+        .into_iter()
+        .filter_map(|(path, reason)| {
+            root_open_command_path(&path, stripped_top.as_deref()).map(|special| {
+                DroppedOpenCommand {
+                    path: special.to_string(),
+                    reason,
+                }
+            })
+        })
+        .collect();
+    open_commands_skipped.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Archive {
         entries,
         skipped,
         context_skipped,
+        open_commands_skipped,
+    })
+}
+
+/// Records a skipped entry only when its path could be a root open-command
+/// file, directly or under one common top folder.
+fn note_dropped_open(
+    dropped: &mut Vec<(String, OpenCommandSkip)>,
+    path: &str,
+    size: u64,
+    reason: OpenCommandSkip,
+) {
+    let candidate = OPEN_COMMAND_PATHS.iter().any(|special| {
+        path == *special
+            || path
+                .strip_suffix(special)
+                .and_then(|prefix| prefix.strip_suffix('/'))
+                .is_some_and(|top| !top.is_empty() && !top.contains('/'))
+    });
+    if !candidate {
+        return;
+    }
+    let reason = match reason {
+        OpenCommandSkip::Bomb if size > MAX_FILE_BYTES => OpenCommandSkip::TooLarge,
+        other => other,
+    };
+    dropped.push((path.to_string(), reason));
+}
+
+/// Like [`note_dropped_open`] for an entry whose path was not normalised yet;
+/// directory names never count as an open-command file.
+fn note_dropped_open_name(
+    dropped: &mut Vec<(String, OpenCommandSkip)>,
+    name: &[u8],
+    size: u64,
+    reason: OpenCommandSkip,
+) {
+    if matches!(name.last(), Some(b'/') | Some(b'\\')) {
+        return;
+    }
+    if let Some(path) = normalize_path(name) {
+        note_dropped_open(dropped, &path, size, reason);
+    }
+}
+
+/// The root open-command path a dropped name maps to after the common top
+/// directory is stripped, if any.
+fn root_open_command_path(path: &str, stripped_top: Option<&str>) -> Option<&'static str> {
+    OPEN_COMMAND_PATHS.iter().copied().find(|special| {
+        path == *special || stripped_top.is_some_and(|top| path == format!("{top}/{special}"))
     })
 }
 
