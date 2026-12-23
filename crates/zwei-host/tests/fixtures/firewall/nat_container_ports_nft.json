@@ -1,0 +1,72 @@
+{
+  "nftables": [
+    {"table": {"family": "ip", "name": "nat"}},
+    {"chain": {"family": "ip", "table": "nat", "name": "DOCKER"}},
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "tcp"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 2375}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"dnat": {"addr": "172.17.0.2", "port": 80}}
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "tcp"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 23}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"dnat": {"addr": "172.17.0.3", "port": 8080}}
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "tcp"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 8080}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"dnat": {"addr": "172.17.0.4", "port": 6379}}
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "tcp"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 5432}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"dnat": {"addr": "172.17.0.5", "port": 5432}}
+        ]
+      }
+    },
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "tcp"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 8081}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": "127.0.0.1"}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"dnat": {"addr": "172.17.0.6", "port": 6379}}
+        ]
+      }
+    }
+  ]
+}
