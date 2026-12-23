@@ -471,15 +471,16 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 | `fs.world_writable_etc` | High | tidak | `local` | Tidak ada file world-writable di `/etc` | walk `/etc` |
 | `fs.tmp_sticky` | Medium | tidak | `local` | `/tmp`, `/var/tmp`, `/dev/shm` punya sticky bit | `stat` |
 | `network.listeners` | Info | sebagian | — | (informasi) semua socket listen + proses pemiliknya | `/proc/net/{tcp,tcp6,udp,udp6}`, `/proc/*/fd` |
-| `network.exposed_services` | High / Critical | sebagian | `internet`** | Tidak ada port sensitif yang listen di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama |
+| `network.exposed_services` | Medium / High / Critical*** | sebagian | `internet`** | Tidak ada layanan sensitif yang listen di port default-nya di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama + `/proc/<pid>/{exe,cmdline}`, `/etc/docker/daemon.json` |
 | `kernel.sysctl` (±14 aturan) | Low–High | tidak | `local` | Nilai sesuai baseline: `randomize_va_space = 2`, `kptr_restrict ≥ 1`, `dmesg_restrict = 1`, `yama.ptrace_scope ≥ 1`, `protected_symlinks/hardlinks = 1`, `suid_dumpable = 0`, `tcp_syncookies = 1`, `accept_redirects = 0`, `send_redirects = 0`, `accept_source_route = 0`, `rp_filter ≥ 1`, `ip_forward = 0`, `unprivileged_bpf_disabled ≥ 1` | `/proc/sys/*` |
 | `firewall.active` | High | ya | `internet`** | Ada chain nftables dengan `hook input` yang berisi rule atau `policy drop`; fallback `iptables -S INPUT`, lalu `ufw status` | `nft -j list ruleset` |
-| `firewall.docker_bypass` | High / Critical | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft -j list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
+| `firewall.docker_bypass` | High | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft -j list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
 | `deploy.app_root` | High | sebagian | `internet`** | Tidak ada proses aplikasi (Node, Python, Bun, Deno, Java, PHP-FPM) yang listen di port non-loopback dan jalan sebagai root (kecuali master proses web server yang dikenal) | `/proc/*/status`, `/proc/net/*` |
 | `deploy.env_readable` | High | ya | `local` | File `.env*` dan secret di direktori aplikasi (`/var/www`, `/srv`, `/opt`, home user layanan) tidak bisa dibaca other | walk terbatas + `stat` |
 
 \* Jadi `internet` kalau `PermitEmptyPasswords yes` dan sshd listen di non-loopback.
 \*\* Dengan Assumption "no cloud firewall"; jadi `network` kalau `[context.host."<nama>"] cloud_firewall = true`.
+\*\*\* Nomor port hanya petunjuk, bukan identitas layanan. High kalau proses pemilik socket memang layanan itu. Critical hanya untuk Docker API, kalau prosesnya `dockerd` dan flag serta `daemon.json`-nya membuktikan sertifikat client tidak diverifikasi. Kalau pemiliknya tidak diketahui (tanpa root, atau lewat `docker-proxy`): Medium dengan Assumption "service identified by its default port only" dan confidence Low. Kalau port itu dipakai program lain yang dikenal: bukan Finding, dan tetap terlihat di `network.listeners`.
 
 **Detail implementasi penting**
 
