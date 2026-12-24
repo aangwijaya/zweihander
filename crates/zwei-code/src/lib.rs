@@ -228,6 +228,9 @@ pub type LeftOut = (String, Result<String, &'static str>);
 /// nested git repositories below the root, so their Findings are suppressed
 /// and emitted like any other, before `Finished`. Left-out files and nested
 /// repositories are not counted in `files_scanned`.
+///
+/// Every file text, left-out text, and `zweiignore` text has `\r\n` normalized
+/// to `\n` before any Rule, check, or suppression sees it; a lone `\r` stays.
 pub fn scan_files_with(
     files: impl IntoIterator<Item = (String, String)>,
     left_out: impl IntoIterator<Item = LeftOut>,
@@ -243,8 +246,16 @@ pub fn scan_files_with(
     rules.extend(opts.extra_rules.iter().cloned());
     ensure_unique_ids(&rules).map_err(ScanError::Rules)?;
 
-    let files: Vec<(String, String)> = files.into_iter().collect();
-    let left_out: Vec<LeftOut> = left_out.into_iter().collect();
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, text)| (path, normalize_crlf(text)))
+        .collect();
+    let left_out: Vec<LeftOut> = left_out
+        .into_iter()
+        .map(|(path, read)| (path, read.map(normalize_crlf)))
+        .collect();
+    let zweiignore = zweiignore.map(|text| normalize_crlf(text.to_string()));
+    let zweiignore = zweiignore.as_deref();
     let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
     let target = match target {
         Target::Codebase {
@@ -424,6 +435,15 @@ pub fn scan_files_with(
         applied_context: Vec::new(),
         suppressed,
     })
+}
+
+/// Replaces every `\r\n` with `\n`; a lone `\r` stays.
+fn normalize_crlf(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    }
 }
 
 /// Skipped notice for a nested git repository left out of the walk.
