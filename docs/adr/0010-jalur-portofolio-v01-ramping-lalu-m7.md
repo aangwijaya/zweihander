@@ -12,3 +12,4 @@ Zweihander dibangun sebagai proyek portofolio dengan biaya sekecil mungkin. Kare
 - Tanpa Area Web, Cloud Account, dan jalur serangan, Zweihander hanya menyimpulkan Exposure secara statis. Ia tidak membuktikan apa pun terhadap Target yang berjalan. README harus menyebut batasan ini.
 - Batas v0.1 tetap berlaku: M7 baru dimulai setelah v0.1 dijalankan di 3–5 repo atau mesin developer lain.
 - [ADR 0011](0011-versi-web-berjalan-di-browser-tanpa-upload.md) menambahkan versi web (M6W) di antara M6 dan M7.
+- [ADR 0012](0012-windows-native-hanya-area-code.md) menambahkan versi Windows native (M7W) setelah M7.
