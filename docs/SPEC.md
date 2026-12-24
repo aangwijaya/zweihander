@@ -367,7 +367,7 @@ Zweihander memeriksa **Coding Agent** yang dipakai developer di sebuah mesin, la
 2. Coding Agent terpapar konten tidak tepercaya: web fetch, issue/PR, dokumen, MCP yang membaca email atau tiket.
 3. Coding Agent bisa mengirim data keluar atau menjalankan perintah: shell, HTTP, `git push`, MCP yang bisa menulis.
 
-Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah). Persetujuan manusia dan sandbox masing-masing menurunkan dua tingkat; peninjau otomatis (mis. mode `auto` Claude Code) bukan persetujuan manusia dan menurunkan satu tingkat. Severity paling rendah Low. Syarat 2 selalu dianggap terpenuhi dan dicatat sebagai Assumption, karena README atau issue saja sudah bisa memuat instruksi tersembunyi.
+Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah). Persetujuan manusia dan sandbox masing-masing menurunkan dua tingkat; peninjau otomatis (mis. mode `auto` Claude Code) bukan persetujuan manusia dan menurunkan satu tingkat. Critical hanya kalau sandbox dan persetujuan **terbukti** mati: kalau salah satunya tidak diketahui (config rusak, tidak terbaca, atau memakai nilai yang belum dikenal), severity paling tinggi High, keadaan itu dicatat sebagai Assumption, dan confidence menjadi Low. Default tool yang sudah diverifikasi dihitung sebagai diketahui. Severity paling rendah Low. Syarat 2 selalu dianggap terpenuhi dan dicatat sebagai Assumption, karena README atau issue saja sudah bisa memuat instruksi tersembunyi.
 
 **Cakupan dan izin**
 
@@ -853,7 +853,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 - [ ] `zwei coding-agents` menginventaris Claude Code, Codex CLI, Gemini CLI, OpenCode, Jcode, Cursor, dan extension VS Code untuk user saat ini; setiap key config diverifikasi ke dokumentasi resmi dan disimpan di `rules/coding-agents.toml`.
 - [ ] Rule Sandbox, Permissions, MCP, Hooks, dan Credentials aktif, dengan fixture home palsu.
-- [ ] Lethal Trifecta per Coding Agent: tiga syarat tanpa sandbox = Critical; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
+- [ ] Lethal Trifecta per Coding Agent: tiga syarat dengan sandbox dan persetujuan terbukti mati = Critical; yang tidak diketahui paling tinggi High; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
 - [ ] Isi file kredensial tidak pernah dibaca (test membuktikannya); setting di SQLite dilaporkan `skipped`.
 - [ ] Jalan di Linux, macOS, dan WSL; di WSL, config sisi Windows dilaporkan `skipped` dengan alasannya.
 - [ ] `--shell-history` hanya melaporkan jumlah, bukan isi perintah.
