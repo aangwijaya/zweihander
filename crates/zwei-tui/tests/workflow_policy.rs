@@ -269,6 +269,24 @@ fn macos_job_skips_pull_requests() {
 
 // ---- M6.5: release.yml ----
 
+#[test]
+fn windows_job_tests_the_scan_core_outside_pull_requests() {
+    let text = ci();
+    let js = jobs(&text);
+    let (_, body) = js
+        .iter()
+        .find(|(_, b)| b.contains("runs-on: windows-"))
+        .expect("windows job");
+    let has = |want: &str| body.lines().any(|l| code(l).trim() == want);
+    assert!(
+        has("if: github.event_name != 'pull_request'"),
+        "the Windows job must skip pull requests"
+    );
+    assert!(has("- run: cargo test --locked -p zwei-core -p zwei-code"));
+    assert!(has("run: git config --global core.autocrlf false"));
+    assert!(has("rustup toolchain install 1.98.1 --profile minimal"));
+}
+
 fn release() -> String {
     fs::read_to_string(root().join(".github/workflows/release.yml")).expect("release.yml")
 }

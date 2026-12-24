@@ -448,7 +448,7 @@ fn normalize_crlf(text: String) -> String {
 
 /// Skipped notice for a nested git repository left out of the walk.
 fn nested_repository_finding(rel: &Path, lang: Lang) -> Finding {
-    let path = rel.to_string_lossy().into_owned();
+    let path = select::report_path(rel);
     let (title, description, remediation) = match lang {
         Lang::En => (
             "Nested git repository not scanned",

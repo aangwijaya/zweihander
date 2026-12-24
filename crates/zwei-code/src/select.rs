@@ -335,6 +335,21 @@ fn has_ancestor(components: &[&OsStr], dirs: &HashSet<PathBuf>) -> bool {
     false
 }
 
+/// A path as Reports, Rules, suppressions and Fingerprints use it: with `/` on
+/// every platform.
+pub(crate) fn report_path(path: &Path) -> String {
+    with_slashes(&path.to_string_lossy(), std::path::MAIN_SEPARATOR)
+}
+
+fn with_slashes(path: &str, separator: char) -> String {
+    if separator == '/' {
+        // On Unix a backslash is an ordinary character of a name.
+        path.to_string()
+    } else {
+        path.replace(separator, "/")
+    }
+}
+
 /// Classifies a file by its bytes: the same 8 KiB NUL sniff and 1000-char
 /// line rule as the filesystem walk.
 pub fn classify(bytes: &[u8]) -> Kind {
