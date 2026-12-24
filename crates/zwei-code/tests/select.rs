@@ -616,6 +616,29 @@ fn select_returns_left_out_open_command_files_with_sizes() {
 }
 
 #[test]
+fn directory_entries_match_directory_ignore_rules() {
+    let ignores = vec![(String::new(), "data/\n".to_string())];
+    let entries = vec![
+        entry("ok.txt", 1),
+        entry("data/", 0),
+        entry("node_modules/", 0),
+        entry("data.txt", 1),
+    ];
+    let selection = select(&entries, &ignores, None, &WalkOpts::default());
+    assert_eq!(
+        selected(&selection),
+        ["data.txt", "ok.txt"],
+        "a directory-only pattern ignores the folder entry itself"
+    );
+    assert!(selection.dirs.is_empty(), "{selection:#?}");
+    assert!(selection.too_large.is_empty());
+
+    let selection = select(&entries[..2], &[], None, &WalkOpts::default());
+    assert_eq!(selected(&selection), ["ok.txt"]);
+    assert_eq!(selection.dirs, vec![PathBuf::from("data")]);
+}
+
+#[test]
 fn too_large_lists_only_selected_files_and_depth_limit_only_reachable_files() {
     use zwei_code::select::{BINARY_SNIFF_BYTES, is_binary};
 

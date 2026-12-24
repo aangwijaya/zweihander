@@ -64,6 +64,11 @@ impl Scanner {
         self.0.add_context(bytes).map_err(js_err)
     }
 
+    /// See [`api::Scanner::refuse_context`].
+    pub fn refuse_context(&mut self, reason: &str) -> Result<(), JsValue> {
+        self.0.refuse_context(reason).map_err(js_err)
+    }
+
     /// See [`api::Scanner::add_zip`].
     pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.0.add_zip(bytes).map_err(js_err)

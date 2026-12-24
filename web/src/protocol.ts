@@ -122,6 +122,7 @@ export type MainToWorker =
   | { type: "scan-left-out"; files: LeftOutScanFile[] }
   | { type: "scan-nested"; paths: string[] }
   | { type: "scan-context"; bytes: ArrayBuffer }
+  | { type: "scan-context-unread"; reason: string }
   | { type: "scan-finish" }
   | { type: "scan-zip"; lang: Lang; bytes: ArrayBuffer };
 

@@ -2331,6 +2331,59 @@ fn page_sends_the_context_file_and_shows_applied_context_and_suppressed() {
 }
 
 #[test]
+fn page_refuses_unreadable_context_and_marks_unlistable_folders_as_directories() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    assert!(
+        folder.contains("type: \"scan-context-unread\""),
+        "startFolderScan must refuse the scan when the root zwei.toml is unreadable:\n{folder}"
+    );
+    assert!(
+        folder.contains("if (contextFile.file === null) {")
+            && folder.contains("contextUnread = true;"),
+        "a selected or ignored zwei.toml with no File must refuse the context:\n{folder}"
+    );
+    assert!(
+        folder.contains("if (path === \"zwei.toml\")")
+            && folder.contains("if (item.path === \"zwei.toml\")"),
+        "a selected zwei.toml with no readable File or a rejected read must refuse the context:\n{folder}"
+    );
+    assert!(
+        !folder.contains("scan goes on"),
+        "an unreadable zwei.toml must not continue as if it were absent:\n{folder}"
+    );
+    assert!(
+        worker.contains("case \"scan-context-unread\":")
+            && worker.contains("scanner.refuse_context(reason)"),
+        "worker.ts must call Scanner.refuse_context for scan-context-unread:\n{worker}"
+    );
+    assert!(
+        protocol.contains("type: \"scan-context-unread\"; reason: string"),
+        "protocol.ts must carry scan-context-unread"
+    );
+    assert!(
+        dts.contains("refuse_context(reason: string): void;"),
+        "zwei_wasm.d.ts must declare Scanner.refuse_context"
+    );
+
+    let walk = without_comments(function_body(&main, "walkEntry"));
+    assert!(
+        walk.contains("out.push({ path: `${path}/`, file: null });"),
+        "an unlistable dropped folder must be listed as a directory entry:\n{walk}"
+    );
+    let drop = without_comments(function_body(&main, "handleDrop"));
+    assert!(
+        drop.contains("picked.push({ path: `${normalizePath(entry.name)}/`, file: null });"),
+        "a top-level unlistable dropped folder must be listed as a directory entry:\n{drop}"
+    );
+}
+
+#[test]
 fn page_sends_gitmodules_left_out_and_nested_repositories() {
     let root = web_root();
     let main = read(&root.join("src/main.ts"));

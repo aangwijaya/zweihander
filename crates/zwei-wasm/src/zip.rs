@@ -510,6 +510,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         };
         let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
         let Some(path) = normalize_path(name) else {
+            if is_dir {
+                continue;
+            }
             skipped.unsafe_path += 1;
             dropped_entries.push((String::from_utf8_lossy(name).into_owned(), false, true));
             continue;
@@ -747,12 +750,13 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 }
 
 /// Records a dropped file entry from its raw name: the safe path, or the
-/// unsafe name (which always counts). A normal directory entry is not listed.
+/// unsafe name (which always counts). A directory entry is not listed.
 fn push_dropped_name(dropped: &mut Vec<(String, bool, bool)>, name: &[u8], symlink: bool) {
-    let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
+    if matches!(name.last(), Some(b'/') | Some(b'\\')) {
+        return;
+    }
     match normalize_path(name) {
-        Some(path) if !is_dir => dropped.push((path, symlink, false)),
-        Some(_) => {}
+        Some(path) => dropped.push((path, symlink, false)),
         None => dropped.push((String::from_utf8_lossy(name).into_owned(), symlink, true)),
     }
 }
@@ -969,34 +973,38 @@ fn normalize_path(name: &[u8]) -> Option<String> {
 
 /// Strips one common top-level directory and returns its name.
 ///
-/// The directory is chosen from all safe file entries, kept or dropped, so an
+/// The directory is chosen from all safe file entries, kept first, so an
 /// archive whose files were all dropped still gets the same path treatment and
-/// nested-repository markers as one with files kept. Unsafe names are not
-/// considered and are never stripped.
+/// nested-repository markers as one with files kept. When any file is kept,
+/// only kept entries decide the top folder: a dropped root-level entry (a
+/// symlink or an unreadable file) must not stop stripping the folder that
+/// holds all the files. Unsafe names are not considered and are never
+/// stripped.
 fn strip_common_top_directory(
     entries: &mut [Entry],
     dropped: &[(String, bool, bool)],
 ) -> Option<String> {
-    let first = entries
-        .first()
-        .map(|entry| entry.path.as_str())
-        .or_else(|| {
-            dropped
-                .iter()
-                .find(|(_, _, always)| !*always)
-                .map(|(path, _, _)| path.as_str())
-        })?;
+    let kept_first = entries.first().map(|entry| entry.path.as_str());
+    let first = kept_first.or_else(|| {
+        dropped
+            .iter()
+            .find(|(_, _, always)| !*always)
+            .map(|(path, _, _)| path.as_str())
+    })?;
     let (top, _) = first.split_once('/')?;
     if top.is_empty() || is_pruned_dir(OsStr::new(top)) || OPEN_COMMAND_FOLDERS.contains(&top) {
         return None;
     }
     let top = top.to_string();
     let under_top = |path: &str| matches!(path.split_once('/'), Some((dir, rest)) if dir == top.as_str() && !rest.is_empty());
-    let common = entries.iter().all(|entry| under_top(&entry.path))
-        && dropped
+    let common = if kept_first.is_some() {
+        entries.iter().all(|entry| under_top(&entry.path))
+    } else {
+        dropped
             .iter()
             .filter(|(_, _, always)| !*always)
-            .all(|(path, _, _)| under_top(path));
+            .all(|(path, _, _)| under_top(path))
+    };
     if !common {
         return None;
     }

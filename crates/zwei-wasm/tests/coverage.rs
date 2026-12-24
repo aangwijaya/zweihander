@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Value, json};
+use zwei_code::context::APPLIED_PRIVATE;
 use zwei_code::open_commands::OPEN_COMMAND_RULE_IDS;
 use zwei_core::coverage::{
     ARCHIVE_DUPLICATE_NAME, ARCHIVE_UNREADABLE, NOT_UTF8, TOO_LARGE, UNREADABLE,
@@ -597,6 +598,14 @@ fn corrupt_entry(path: &str) -> ZipSpec {
     }
 }
 
+fn stored_size_mismatch_entry(path: &str) -> ZipSpec {
+    let data = b"secret\n".to_vec();
+    ZipSpec {
+        comp_size: Some((data.len() - 1) as u32),
+        ..ZipSpec::stored(path, data)
+    }
+}
+
 fn symlink_entry(path: &str) -> ZipSpec {
     ZipSpec {
         made_by: (3 << 8) | 30,
@@ -623,6 +632,7 @@ fn each_zip_unreadable_reason_counts_only_where_the_walk_goes() {
         ("ratio over 100:1", bomb_entry),
         ("bad CRC", bad_crc_entry),
         ("corrupt entry", corrupt_entry),
+        ("stored size mismatch", stored_size_mismatch_entry),
     ];
     for (name, make) in reasons {
         for prefix in ["", "demo-main/"] {
@@ -674,6 +684,36 @@ fn each_zip_unreadable_reason_counts_only_where_the_walk_goes() {
             }
         }
     }
+}
+
+#[test]
+fn stored_entry_with_differing_sizes_is_dropped_before_scanning() {
+    let bytes = build_zip_specs(&[
+        stored_entry("ok.txt", b"hello\n"),
+        stored_size_mismatch_entry("bad.txt"),
+    ]);
+    let archive = zip::read(&bytes).expect("read zip");
+    let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["ok.txt"]);
+    assert_eq!(archive.skipped.corrupt, 1);
+    assert!(
+        archive
+            .dropped
+            .iter()
+            .any(|d| d.path == "bad.txt" && !d.symlink && !d.always),
+        "{:#?}",
+        archive.dropped
+    );
+
+    let report = zip_from_specs_bytes(&bytes);
+    assert_cover(
+        &report,
+        1,
+        CoverageState::Partial,
+        &[("archive", 1)],
+        false,
+        &[("bad.txt", ARCHIVE_UNREADABLE)],
+    );
 }
 
 #[test]
@@ -1176,4 +1216,277 @@ fn to_markdown_shows_coverage_for_web_reports() {
     let md = to_markdown(&report, Lang::Id);
     assert!(md.contains("tidak diperiksa"), "{md}");
     assert!(md.contains("big.txt"), "{md}");
+}
+
+#[test]
+fn unsafe_name_with_an_escape_sequence_is_kept_raw_and_escaped_in_markdown() {
+    let name = "../\x1b[2Jescape.txt";
+    let report = zip_from_specs(&[
+        stored_entry("ok.txt", b"hello\n"),
+        stored_entry(name, b"secret\n"),
+    ]);
+    assert_cover(
+        &report,
+        1,
+        CoverageState::Partial,
+        &[("archive", 1)],
+        false,
+        &[(name, ARCHIVE_UNREADABLE)],
+    );
+    let json_text = serde_json::to_string(&report).expect("report JSON");
+    let en: Value =
+        serde_json::from_str(&coverage(&json_text, "en").expect("coverage")).expect("JSON");
+    assert_eq!(en["missed"][0]["path"], json!(name));
+    let md = markdown(&json_text, "en").expect("markdown");
+    assert!(md.contains("`../\\u{1B}[2Jescape.txt`"), "{md}");
+    assert!(!md.contains('\x1b'), "raw ESC leaked into Markdown: {md:?}");
+}
+
+#[test]
+fn zip_directory_entries_are_not_counted() {
+    let dirs: Vec<fn(&str) -> ZipSpec> = vec![
+        |path| ZipSpec::stored(path, b""),
+        encrypted_entry,
+        zip64_entry,
+        unsupported_entry,
+    ];
+    for make in dirs {
+        for dir in ["dir/", "./", "a/./"] {
+            let report = zip_from_specs(&[stored_entry("ok.txt", b"hello\n"), make(dir)]);
+            assert_cover(&report, 1, CoverageState::Complete, &[], false, &[]);
+        }
+    }
+}
+
+#[test]
+fn dropped_root_level_zip_entry_leaves_top_folder_and_findings_unchanged() {
+    let context = b"[context]\nrepo_visibility = \"private\"\n".to_vec();
+    let base = vec![
+        stored_entry("demo/zwei.toml", context.clone()),
+        stored_entry("demo/src/app.js", b"console.log('hello');\n"),
+        stored_entry("demo/.vscode/tasks.json", folder_open_tasks()),
+    ];
+    let baseline = zip_from_specs(&base);
+    let (base_files, base_cov) = codebase_target(&baseline);
+    assert_eq!(base_files, 3);
+    assert_eq!(base_cov.state, CoverageState::Complete);
+    assert_eq!(baseline.applied_context, vec![APPLIED_PRIVATE.to_string()]);
+    let base_findings: Vec<(String, String, String)> = baseline
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.rule_id.clone(),
+                f.location
+                    .as_ref()
+                    .map(|l| l.file.clone())
+                    .unwrap_or_default(),
+                f.fingerprint.clone(),
+            )
+        })
+        .collect();
+    assert!(!base_findings.is_empty(), "{:#?}", baseline.findings);
+    assert!(
+        base_findings
+            .iter()
+            .any(|(_, file, _)| file == ".vscode/tasks.json"),
+        "{base_findings:#?}"
+    );
+    assert!(
+        base_findings
+            .iter()
+            .all(|(_, file, _)| !file.starts_with("demo/"))
+    );
+
+    for (label, extra, state, counts, missed) in [
+        (
+            "root symlink",
+            symlink_entry("link.txt"),
+            CoverageState::Complete,
+            vec![("symlink", 1)],
+            vec![],
+        ),
+        (
+            "root encrypted",
+            encrypted_entry("secret.txt"),
+            CoverageState::Partial,
+            vec![("archive", 1)],
+            vec![("secret.txt", ARCHIVE_UNREADABLE)],
+        ),
+    ] {
+        let mut specs = base.clone();
+        specs.push(extra);
+        let report = zip_from_specs(&specs);
+        let (files, cov) = codebase_target(&report);
+        assert_eq!(files, base_files, "{label}");
+        assert_eq!(cov.state, state, "{label}: {cov:#?}");
+        assert_eq!(cov.skipped, expected_skipped(&counts), "{label}");
+        let got_missed: Vec<(String, String)> = cov
+            .missed
+            .iter()
+            .map(|m| (m.path.clone(), m.reason.clone()))
+            .collect();
+        let want_missed: Vec<(String, String)> = missed
+            .iter()
+            .map(|(p, r)| ((*p).to_string(), (*r).to_string()))
+            .collect();
+        assert_eq!(got_missed, want_missed, "{label}");
+        assert_eq!(report.applied_context, baseline.applied_context, "{label}");
+        let findings: Vec<(String, String, String)> = report
+            .findings
+            .iter()
+            .map(|f| {
+                (
+                    f.rule_id.clone(),
+                    f.location
+                        .as_ref()
+                        .map(|l| l.file.clone())
+                        .unwrap_or_default(),
+                    f.fingerprint.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(findings, base_findings, "{label}");
+    }
+}
+
+#[test]
+fn unreadable_root_zwei_toml_refuses_the_folder_scan_selected_or_ignored() {
+    for ignored in [false, true] {
+        let ignore = if ignored { "zwei.toml\n" } else { "other\n" };
+        let files = [
+            (".gitignore".to_string(), ignore.as_bytes().to_vec()),
+            ("ok.txt".to_string(), b"hello\n".to_vec()),
+            (
+                "zwei.toml".to_string(),
+                b"[context]\nrepo_visibility = \"private\"\n".to_vec(),
+            ),
+        ];
+        let listing: Vec<Value> = files
+            .iter()
+            .map(|(path, bytes)| json!({ "path": path, "size": bytes.len() }))
+            .collect();
+        let ignores = vec![json!({ "dir": "", "text": ignore })];
+        let selected: Value = serde_json::from_str(
+            &api::select(&json!(listing).to_string(), &json!(ignores).to_string(), "")
+                .expect("select"),
+        )
+        .expect("select JSON");
+        let selected_files: Vec<&str> = selected["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|p| p.as_str().expect("path"))
+            .collect();
+        assert_eq!(
+            selected_files.contains(&"zwei.toml"),
+            !ignored,
+            "ignored={ignored}: {selected_files:?}"
+        );
+
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_file("ok.txt", b"hello\n").expect("add_file");
+        // The browser could not read the root zwei.toml, selected or ignored.
+        scanner
+            .refuse_context("unreadable")
+            .expect("refuse_context");
+        let err = scanner
+            .finish()
+            .expect_err("unreadable zwei.toml is refused");
+        assert_eq!(err.code(), "bad_input", "ignored={ignored}");
+        assert!(
+            err.to_string().contains("zwei.toml"),
+            "ignored={ignored}: {err}"
+        );
+    }
+}
+
+#[test]
+fn dropped_unlistable_folder_follows_directory_ignore_rules() {
+    let listing = json!([
+        { "path": ".gitignore", "size": 6 },
+        { "path": "ok.txt", "size": 6 },
+        { "path": "data/", "size": 0 },
+    ]);
+    let ignored = json!([{ "dir": "", "text": "data/\n" }]);
+    let ignored_selection: Value = serde_json::from_str(
+        &api::select(&listing.to_string(), &ignored.to_string(), "").expect("select"),
+    )
+    .expect("select JSON");
+    assert_eq!(
+        ignored_selection["files"],
+        json!([".gitignore", "ok.txt"]),
+        "a directory-only pattern ignores the dropped folder itself"
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".gitignore", b"data/\n")
+        .expect("add_file");
+    scanner.add_file("ok.txt", b"hello\n").expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert_cover(&report, 2, CoverageState::Complete, &[], false, &[]);
+
+    let not_ignored = json!([{ "dir": "", "text": "other/\n" }]);
+    let reachable_selection: Value = serde_json::from_str(
+        &api::select(&listing.to_string(), &not_ignored.to_string(), "").expect("select"),
+    )
+    .expect("select JSON");
+    assert_eq!(
+        reachable_selection["files"],
+        json!([".gitignore", "data", "ok.txt"]),
+        "a reachable unlistable folder is listed by its own path"
+    );
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".gitignore", b"other/\n")
+        .expect("add_file");
+    scanner.add_file("ok.txt", b"hello\n").expect("add_file");
+    scanner.add_unread_file("data").expect("add_unread_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert_cover(
+        &report,
+        2,
+        CoverageState::Partial,
+        &[("unreadable", 1)],
+        false,
+        &[("data", UNREADABLE)],
+    );
+}
+
+#[test]
+fn large_unread_open_command_keeps_too_large_reason_and_counts_once() {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", MIB as u64 + 1, &[])
+        .expect("add_left_out_file");
+    scanner
+        .add_unread_file(".vscode/tasks.json")
+        .expect("add_unread_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert_cover(
+        &report,
+        0,
+        CoverageState::Partial,
+        &[("unreadable", 1)],
+        false,
+        &[(".vscode/tasks.json", UNREADABLE)],
+    );
+    let found: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| OPEN_COMMAND_RULE_IDS.contains(&f.rule_id.as_str()))
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert_eq!(found[0].status, Status::Skipped);
+    assert!(
+        found[0].evidence.iter().any(|e| e.contains("too large")),
+        "{:#?}",
+        found[0]
+    );
+    assert!(
+        !found[0].evidence.iter().any(|e| e.contains("unreadable")),
+        "{:#?}",
+        found[0]
+    );
 }

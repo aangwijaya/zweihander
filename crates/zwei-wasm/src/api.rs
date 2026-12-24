@@ -189,11 +189,18 @@ pub fn select(
         (!gitmodules.is_empty()).then_some(gitmodules),
         &WalkOpts::default(),
     );
-    let files: Vec<String> = selection
+    let mut files: Vec<String> = selection
         .files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
+    files.extend(
+        selection
+            .dirs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned()),
+    );
+    files.sort();
     let total_bytes = files
         .iter()
         .map(|p| sizes.get(p.as_str()).copied().unwrap_or(0))
@@ -286,6 +293,15 @@ impl Scanner {
     /// [`Scanner::finish`] return [`ApiError::BadInput`].
     pub fn add_context(&mut self, bytes: &[u8]) -> Result<(), ApiError> {
         self.set_context(bytes);
+        Ok(())
+    }
+
+    /// Marks the root `zwei.toml` as unreadable, like
+    /// [`Scanner::add_unreadable_file`] for an open-command file. [`Scanner::finish`]
+    /// refuses the scan with the CLI's message instead of treating the file as
+    /// absent.
+    pub fn refuse_context(&mut self, reason: &str) -> Result<(), ApiError> {
+        self.context = Some(Err(ContextError::Read(reason.to_string())));
         Ok(())
     }
 
@@ -384,7 +400,8 @@ impl Scanner {
         });
         if open_commands::OPEN_COMMAND_PATHS.contains(&path) {
             self.left_out
-                .insert(path.to_string(), Err(UNREADABLE_REASON));
+                .entry(path.to_string())
+                .or_insert(Err(UNREADABLE_REASON));
         }
         Ok(())
     }

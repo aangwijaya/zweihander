@@ -22,6 +22,7 @@ export class Scanner {
   constructor(lang: string);
   add_file(path: string, bytes: Uint8Array): void;
   add_context(bytes: Uint8Array): void;
+  refuse_context(reason: string): void;
   add_zip(bytes: Uint8Array): void;
   add_nested_repo(path: string): void;
   add_unreadable_file(path: string): void;

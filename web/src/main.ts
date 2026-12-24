@@ -725,12 +725,18 @@ function startFolderScan(
         byPath.set(item.path, item.file);
       }
     }
+    const contextFile = picked.find((item) => item.path === "zwei.toml");
+    let contextUnread = false;
     const chosen: PickedFile[] = [];
     const unreadPaths: string[] = [];
     for (const path of selected.files) {
       const file = byPath.get(path);
       if (file === undefined) {
-        unreadPaths.push(path);
+        if (path === "zwei.toml") {
+          contextUnread = true;
+        } else {
+          unreadPaths.push(path);
+        }
       } else {
         chosen.push({ path, file });
       }
@@ -802,16 +808,17 @@ function startFolderScan(
         large.map((file) => file.buffer),
       );
     }
-    if (!selected.files.includes("zwei.toml")) {
-      const contextFile = picked.find((item) => item.path === "zwei.toml");
-      if (contextFile !== undefined && contextFile.file !== null) {
+    if (!selected.files.includes("zwei.toml") && contextFile !== undefined) {
+      if (contextFile.file === null) {
+        contextUnread = true;
+      } else {
         try {
           const bytes = await contextFile.file
             .slice(0, MAX_CONTEXT_READ_BYTES)
             .arrayBuffer();
           session.send({ type: "scan-context", bytes }, [bytes]);
         } catch {
-          // An unreadable context file is not a selected file; the scan goes on.
+          contextUnread = true;
         }
       }
     }
@@ -821,14 +828,22 @@ function startFolderScan(
       const files: ScanFile[] = [];
       for (const item of batch) {
         if (item.file === null) {
-          unreadPaths.push(item.path);
+          if (item.path === "zwei.toml") {
+            contextUnread = true;
+          } else {
+            unreadPaths.push(item.path);
+          }
           continue;
         }
         try {
           const buffer = await item.file.arrayBuffer();
           files.push({ path: item.path, buffer });
         } catch {
-          unreadPaths.push(item.path);
+          if (item.path === "zwei.toml") {
+            contextUnread = true;
+          } else {
+            unreadPaths.push(item.path);
+          }
         }
       }
       if (files.length > 0) {
@@ -841,6 +856,9 @@ function startFolderScan(
     }
     if (unreadPaths.length > 0) {
       session.send({ type: "scan-unread", paths: unreadPaths });
+    }
+    if (contextUnread) {
+      session.send({ type: "scan-context-unread", reason: "unreadable" });
     }
     session.send({ type: "scan-finish" });
     const report: ReportMessage = await session.wait("report");
@@ -955,7 +973,7 @@ async function walkEntry(
         await walkEntry(child, path, out);
       }
     } catch {
-      out.push({ path, file: null });
+      out.push({ path: `${path}/`, file: null });
     }
   }
 }
@@ -1006,7 +1024,7 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
             await walkEntry(child, "", picked);
           }
         } catch {
-          picked.push({ path: normalizePath(entry.name), file: null });
+          picked.push({ path: `${normalizePath(entry.name)}/`, file: null });
         }
       } else if (entry.isFile) {
         try {

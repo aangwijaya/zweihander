@@ -137,6 +137,13 @@ function handleContext(bytes: ArrayBuffer): void {
   scanner.add_context(new Uint8Array(bytes));
 }
 
+function handleContextUnread(reason: string): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.refuse_context(reason);
+}
+
 function handleNested(paths: string[]): void {
   if (scanner === null) {
     throw new Error("scan has not started");
@@ -260,6 +267,9 @@ async function handle(message: MainToWorker): Promise<void> {
         break;
       case "scan-context":
         handleContext(message.bytes);
+        break;
+      case "scan-context-unread":
+        handleContextUnread(message.reason);
         break;
       case "scan-finish":
         handleFinish();
