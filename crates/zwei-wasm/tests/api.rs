@@ -107,6 +107,22 @@ fn opts(lang: Lang) -> ScanOpts {
     }
 }
 
+fn without_coverage(mut report: Report) -> Report {
+    for target in &mut report.targets {
+        if let Target::Codebase { coverage, .. } = target {
+            *coverage = zwei_core::Coverage::default();
+        }
+    }
+    report
+}
+
+fn report_coverage(report: &Report) -> zwei_core::Coverage {
+    match &report.targets[0] {
+        Target::Codebase { coverage, .. } => coverage.clone(),
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
 #[test]
 fn scanner_equals_scan_files_on_the_same_files() {
     let (report, texts) = scan_fixture_repo("en");
@@ -117,7 +133,11 @@ fn scanner_equals_scan_files_on_the_same_files() {
         coverage: zwei_core::Coverage::default(),
     };
     let expected = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(report, expected);
+    assert_eq!(
+        report_coverage(&report).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(report.clone()), expected);
 
     let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
     for id in [
@@ -159,7 +179,11 @@ fn scanner_uses_zweiignore_like_scan_files() {
     };
     let expected =
         scan_files(texts, target, Some(ignore), &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(report, expected);
+    assert_eq!(
+        report_coverage(&report).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(report.clone()), expected);
     assert!(
         report
             .findings
@@ -185,15 +209,26 @@ fn scanner_counts_skipped_files() {
     scanner.add_file("ok.txt", b"hello\n").expect("add");
     scanner.add_file("ok.txt", b"hello again\n").expect("add");
 
-    let skipped: Value = serde_json::from_str(&scanner.skipped()).expect("skipped JSON");
-    assert_eq!(skipped["binary"], 1);
-    assert_eq!(skipped["minified"], 1);
-    assert_eq!(skipped["unreadable"], 1);
-    assert_eq!(skipped["too_large"], 1);
-    assert_eq!(skipped["duplicate"], 1);
-    assert_eq!(skipped["total"], 5);
-
     let report = parse_report(&scanner.finish().expect("finish"));
+    let coverage = report_coverage(&report);
+    assert_eq!(coverage.skipped.binary, 1);
+    assert_eq!(coverage.skipped.minified, 1);
+    assert_eq!(coverage.skipped.unreadable, 1);
+    assert_eq!(coverage.skipped.too_large, 1);
+    assert_eq!(coverage.skipped.duplicate, 1);
+    assert_eq!(coverage.state, zwei_core::CoverageState::Partial);
+    let missed: Vec<(&str, &str)> = coverage
+        .missed
+        .iter()
+        .map(|m| (m.path.as_str(), m.reason.as_str()))
+        .collect();
+    assert_eq!(
+        missed,
+        vec![
+            ("big.txt", zwei_core::coverage::TOO_LARGE),
+            ("latin1.txt", zwei_core::coverage::NOT_UTF8)
+        ]
+    );
     match &report.targets[0] {
         Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 1),
         other => panic!("unexpected target {other:?}"),
@@ -377,7 +412,11 @@ fn rls_findings_match_between_folder_and_scan_files() {
         coverage: zwei_core::Coverage::default(),
     };
     let direct = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(folder, direct);
+    assert_eq!(
+        report_coverage(&folder).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(folder.clone()), direct);
     let found = rls_findings(&folder);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert!(found.iter().any(|f| {
@@ -596,7 +635,9 @@ fn cap_counts_only_the_selection() {
         serde_json::from_str(&api::select(&json!(entries).to_string(), &ignores, "").unwrap())
             .unwrap();
     assert_eq!(ok["files"].as_array().unwrap().len(), MAX_FILES);
-    assert_eq!(ok["skipped"]["too_large"], 1);
+    assert_eq!(ok["too_large"].as_array().unwrap().len(), 1);
+    assert_eq!(ok["too_large"][0]["path"], "huge.bin");
+    assert!(ok.get("skipped").is_none(), "{ok}");
 }
 
 #[test]
@@ -605,6 +646,9 @@ fn scanner_caps_files_and_bytes() {
     for i in 0..MAX_FILES {
         scanner.add_file(&format!("f{i}.txt"), b"x").unwrap();
     }
+    scanner.add_large_file("large.txt", b"text").unwrap();
+    scanner.add_unread_file("unread.txt").unwrap();
+    scanner.set_depth_limit();
     let err = scanner.add_file("one-more.txt", b"x").unwrap_err();
     assert_eq!(err.code(), "use_cli");
 
@@ -613,6 +657,9 @@ fn scanner_caps_files_and_bytes() {
     for i in 0..200 {
         scanner.add_file(&format!("f{i}.bin"), &mib).unwrap();
     }
+    scanner.add_large_file("large.txt", b"text").unwrap();
+    scanner.add_unread_file("unread.txt").unwrap();
+    scanner.set_depth_limit();
     let err = scanner.add_file("one-more.bin", b"\0").unwrap_err();
     assert_eq!(err.code(), "use_cli");
 }

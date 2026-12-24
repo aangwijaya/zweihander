@@ -10,29 +10,19 @@ export interface IgnoreFile {
   text: string;
 }
 
-export interface Skipped {
-  binary: number;
-  too_large: number;
-  minified: number;
-  symlink: number;
-  duplicate: number;
-  unreadable: number;
-  encrypted: number;
-  zip64: number;
-  unsupported: number;
-  unsafe_path: number;
-  bomb: number;
-  crc: number;
-  corrupt: number;
-  total: number;
-}
-
 export interface Selection {
   files: string[];
   total_bytes: number;
-  skipped: Skipped;
+  too_large: ListingEntry[];
+  depth_limit: boolean;
   nested_repos: string[];
   left_out: ListingEntry[];
+}
+
+export interface CoverageInfo {
+  state: string;
+  text: string;
+  missed: Array<{ path: string; reason: string }>;
 }
 
 export interface ApiErrorBody {
@@ -126,9 +116,13 @@ export type MainToWorker =
     }
   | { type: "scan-begin"; lang: Lang; total: number }
   | { type: "scan-add"; files: ScanFile[] }
+  | { type: "scan-large"; files: ScanFile[] }
+  | { type: "scan-unread"; paths: string[] }
+  | { type: "scan-depth-limit" }
   | { type: "scan-left-out"; files: LeftOutScanFile[] }
   | { type: "scan-nested"; paths: string[] }
   | { type: "scan-context"; bytes: ArrayBuffer }
+  | { type: "scan-context-unread"; reason: string }
   | { type: "scan-finish" }
   | { type: "scan-zip"; lang: Lang; bytes: ArrayBuffer };
 
@@ -147,7 +141,8 @@ export type WorkerToMain =
       type: "selected";
       files: string[];
       total_bytes: number;
-      skipped: Skipped;
+      too_large: ListingEntry[];
+      depth_limit: boolean;
       nested_repos: string[];
       left_out: ListingEntry[];
     }
@@ -158,6 +153,6 @@ export type WorkerToMain =
       report: string;
       summary: string;
       markdown: string;
-      skipped: Skipped;
+      coverage: CoverageInfo;
     }
   | { type: "error"; error: ApiErrorBody };

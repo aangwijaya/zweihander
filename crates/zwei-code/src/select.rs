@@ -24,7 +24,7 @@ pub const DEFAULT_MAX_ENTRIES: u64 = 300_000;
 /// Default maximum directory depth below the root: 64.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 /// First bytes inspected to classify a file as binary.
-pub(crate) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// A single line longer than this many characters marks a file as minified.
 const MINIFIED_LINE_CHARS: usize = 1000;
 /// Directories always skipped at any depth.
@@ -110,8 +110,15 @@ pub struct Entry {
 pub struct Selection {
     /// Files to scan, relative to the root and sorted.
     pub files: Vec<PathBuf>,
-    /// Files skipped, grouped by reason; [`select`] only knows `too_large`.
-    pub skipped: Skipped,
+    /// Reachable directory entries (a path with a trailing separator, e.g. a
+    /// folder the page could not list), relative to the root without the
+    /// separator and sorted. Never selected as files.
+    pub dirs: Vec<PathBuf>,
+    /// Selected files over the size limit, with their sizes and sorted by path.
+    pub too_large: Vec<Entry>,
+    /// True when a file that is not ignored, pruned or nested lies below the
+    /// depth limit.
+    pub depth_limit: bool,
     /// Nested git repositories below the root that were left out, relative to
     /// the root and sorted.
     pub nested_repos: Vec<PathBuf>,
@@ -143,11 +150,15 @@ pub enum Kind {
 /// nested checkout at `lib`, as in the CLI walk). An ignore file's patterns apply to paths under its
 /// directory; nested files override shallower ones; a path under an ignored
 /// directory is never re-included. `gitmodules` is the text of the root
-/// `.gitmodules`, if any: a folder it lists is walked as today. The `.git`,
-/// `node_modules`, `vendor`, `dist`, and `build` directories are skipped at
-/// any depth below the root, files larger than [`WalkOpts::max_file_bytes`]
-/// are skipped and counted in [`Selection::skipped`], and entries deeper than
-/// [`WalkOpts::max_depth`] are left out.
+/// `.gitmodules`, if any: a folder it lists is walked as today. A directory
+/// entry (a trailing separator on the path) is matched against ignore rules as
+/// a directory, skipped when pruned or ignored, and otherwise listed in
+/// [`Selection::dirs`] without the separator. The `.git`, `node_modules`,
+/// `vendor`, `dist`, and `build` directories are skipped at any depth below
+/// the root, files larger than [`WalkOpts::max_file_bytes`] are skipped and
+/// listed in [`Selection::too_large`], and entries deeper than
+/// [`WalkOpts::max_depth`] are left out and set [`Selection::depth_limit`]
+/// when a reachable file lies below it.
 ///
 /// A folder below the root with an entry named `.git` (a file `sub/.git`,
 /// a path below `sub/.git/`, or a directory entry `sub/.git/`) is a nested
@@ -180,20 +191,43 @@ pub fn select(
         let path = entry.path.as_path();
         let directory = is_directory_entry(path);
         let components = path_components(path);
-        if components.is_empty() || directory {
+        if components.is_empty() {
             continue;
         }
-        let open_command = is_open_command_path(path);
-        let selected = components.len() <= opts.max_depth
-            && !components[..components.len() - 1]
+        let mut normalized = PathBuf::new();
+        for part in &components {
+            normalized.push(part);
+        }
+        let open_command = !directory && is_open_command_path(path);
+        let pruned = if directory {
+            components.iter().any(|part| is_pruned_dir(part))
+        } else {
+            components[..components.len() - 1]
                 .iter()
                 .any(|part| is_pruned_dir(part))
-            && !ignored_by_ancestor(&ignores, &components, &mut dirs)
-            && matches_ignores(&ignores, path, false) != Some(true)
-            && !has_ancestor(&components, &nested_set);
+        };
+        let nested = has_ancestor(&components, &nested_set);
+        let ignore_path = if directory {
+            normalized.as_path()
+        } else {
+            path
+        };
+        let ignored = !pruned
+            && !nested
+            && (ignored_by_ancestor(&ignores, &components, &mut dirs)
+                || matches_ignores(&ignores, ignore_path, directory) == Some(true));
+        let reachable = !pruned && !nested && !ignored;
+        if reachable && components.len() > opts.max_depth {
+            selection.depth_limit = true;
+        }
+        let selected = reachable && components.len() <= opts.max_depth;
         if selected {
+            if directory {
+                selection.dirs.push(normalized);
+                continue;
+            }
             if entry.size > opts.max_file_bytes {
-                selection.skipped.too_large += 1;
+                selection.too_large.push(entry.clone());
                 if open_command && left_out_seen.insert(entry.path.clone()) {
                     selection.left_out.push(entry.clone());
                 }
@@ -210,6 +244,8 @@ pub fn select(
         }
     }
     selection.files.sort();
+    selection.dirs.sort();
+    selection.too_large.sort_by(|a, b| a.path.cmp(&b.path));
     selection.left_out.sort_by(|a, b| a.path.cmp(&b.path));
     selection
 }
@@ -313,7 +349,7 @@ pub fn classify(bytes: &[u8]) -> Kind {
 }
 
 /// First bytes inspected to classify a file as binary.
-pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+pub fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
 }
 
@@ -339,8 +375,7 @@ fn path_components(path: &Path) -> Vec<&OsStr> {
         .collect()
 }
 
-/// A trailing separator marks a directory entry in a listing; only files are
-/// selected.
+/// A trailing separator marks a directory entry in a listing.
 fn is_directory_entry(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     bytes.ends_with(b"/") || (cfg!(windows) && bytes.ends_with(b"\\"))

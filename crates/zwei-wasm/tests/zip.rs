@@ -29,18 +29,38 @@ fn parse_report(json: &str) -> Report {
     serde_json::from_str(json).expect("report JSON")
 }
 
-fn skipped_of(scanner: &Scanner) -> Value {
-    serde_json::from_str(&scanner.skipped()).expect("skipped JSON")
+fn coverage_of(report: &Report) -> Value {
+    match &report.targets[0] {
+        Target::Codebase { coverage, .. } => serde_json::to_value(coverage).expect("coverage JSON"),
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+fn assert_complete(coverage: &Value) {
+    assert_eq!(coverage["state"], "complete", "{coverage}");
+    for name in [
+        "binary",
+        "minified",
+        "symlink",
+        "too_large",
+        "unreadable",
+        "duplicate",
+        "archive",
+    ] {
+        assert_eq!(coverage["skipped"][name], 0, "{name}: {coverage}");
+    }
+    assert_eq!(coverage["missed"], serde_json::json!([]), "{coverage}");
+    assert_eq!(coverage["entry_limit"], false, "{coverage}");
+    assert_eq!(coverage["depth_limit"], false, "{coverage}");
 }
 
 fn scan_zip(name: &str) -> (Report, Value) {
     let bytes = fixture(name);
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
     scanner.add_zip(&bytes).expect("add_zip");
-    let skipped = skipped_of(&scanner);
-    let report: Report =
-        serde_json::from_str(&scanner.finish().expect("finish")).expect("report JSON");
-    (report, skipped)
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let coverage = coverage_of(&report);
+    (report, coverage)
 }
 
 fn secret_locations(report: &Report) -> Vec<String> {
@@ -97,8 +117,8 @@ fn rls_summary(report: &Report) -> Vec<(String, String, String, String, u32, Vec
 
 #[test]
 fn rls_findings_match_between_zip_and_scan_files() {
-    let (report, skipped) = scan_zip("rls.zip");
-    assert_eq!(skipped["total"], 0);
+    let (report, coverage) = scan_zip("rls.zip");
+    assert_complete(&coverage);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rls_repo");
     let files: Vec<(String, String)> = [
         "supabase/migrations/01_x.sql",
@@ -162,10 +182,10 @@ fn normal_archive_is_scanned_like_a_folder() {
     let data = app.data(&bytes).expect("inflate app.js");
     assert!(String::from_utf8(data).unwrap().contains("ghp_FAKE"));
 
-    let (report, skipped) = scan_zip("normal.zip");
+    let (report, coverage) = scan_zip("normal.zip");
     assert_eq!(secret_locations(&report), ["src/app.js", "win/src/util.js"]);
     assert!(!all_locations(&report).contains(&"ignored.txt".to_string()));
-    assert_eq!(skipped["total"], 0);
+    assert_complete(&coverage);
     match &report.targets[0] {
         zwei_core::Target::Codebase { files_scanned, .. } => {
             assert_eq!(
@@ -184,7 +204,7 @@ fn github_style_top_directory_is_stripped() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["README.md", "src/app.js"]);
 
-    let (report, skipped) = scan_zip("github.zip");
+    let (report, coverage) = scan_zip("github.zip");
     assert_eq!(secret_locations(&report), ["src/app.js"]);
     assert!(
         all_locations(&report)
@@ -193,7 +213,7 @@ fn github_style_top_directory_is_stripped() {
         "{:?}",
         all_locations(&report)
     );
-    assert_eq!(skipped["total"], 0);
+    assert_complete(&coverage);
 }
 
 #[test]
@@ -204,8 +224,14 @@ fn traversal_paths_are_skipped() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["ok.txt"]);
 
-    let (report, skipped) = scan_zip("traversal.zip");
-    assert_eq!(skipped["unsafe_path"], 3);
+    let (report, coverage) = scan_zip("traversal.zip");
+    assert_eq!(coverage["skipped"]["archive"], 3, "{coverage}");
+    assert_eq!(coverage["state"], "partial", "{coverage}");
+    assert_eq!(
+        coverage["missed"].as_array().unwrap().len(),
+        3,
+        "{coverage}"
+    );
     assert_eq!(secret_locations(&report), ["ok.txt"]);
     assert!(
         all_locations(&report)
@@ -222,8 +248,14 @@ fn absolute_paths_and_nul_are_skipped() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["ok.txt"]);
 
-    let (report, skipped) = scan_zip("absolute.zip");
-    assert_eq!(skipped["unsafe_path"], 4);
+    let (report, coverage) = scan_zip("absolute.zip");
+    assert_eq!(coverage["skipped"]["archive"], 4, "{coverage}");
+    assert_eq!(coverage["state"], "partial", "{coverage}");
+    assert_eq!(
+        coverage["missed"].as_array().unwrap().len(),
+        4,
+        "{coverage}"
+    );
     assert_eq!(secret_locations(&report), ["ok.txt"]);
 }
 
@@ -235,9 +267,10 @@ fn bomb_is_rejected_before_scanning() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["ok.txt"]);
 
-    let (report, skipped) = scan_zip("bomb.zip");
-    assert_eq!(skipped["bomb"], 1);
-    assert_eq!(skipped["too_large"], 0);
+    let (report, coverage) = scan_zip("bomb.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["skipped"]["too_large"], 0, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "zeros.txt");
     assert_eq!(secret_locations(&report), ["ok.txt"]);
 }
 
@@ -252,9 +285,10 @@ fn inflate_stops_at_the_one_mib_cap() {
         .expect("liar.txt listed after central directory parse");
     assert_eq!(liar.data(&bytes), Err(zip::ExtractError::TooLarge));
 
-    let (report, skipped) = scan_zip("too_large.zip");
-    assert_eq!(skipped["too_large"], 1);
-    assert_eq!(skipped["bomb"], 0);
+    let (report, coverage) = scan_zip("too_large.zip");
+    assert_eq!(coverage["skipped"]["too_large"], 1, "{coverage}");
+    assert_eq!(coverage["skipped"]["archive"], 0, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "liar.txt");
     assert_eq!(secret_locations(&report), ["ok.txt"]);
 }
 
@@ -269,8 +303,9 @@ fn bad_crc_entry_is_skipped() {
         .expect("bad.txt listed after central directory parse");
     assert_eq!(bad.data(&bytes), Err(zip::ExtractError::Crc));
 
-    let (report, skipped) = scan_zip("bad_crc.zip");
-    assert_eq!(skipped["crc"], 1);
+    let (report, coverage) = scan_zip("bad_crc.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "bad.txt");
     assert_eq!(secret_locations(&report), Vec::<String>::new());
     assert!(!all_locations(&report).contains(&"bad.txt".to_string()));
 }
@@ -282,9 +317,9 @@ fn encrypted_entry_is_skipped_not_an_error() {
     assert_eq!(archive.skipped.encrypted, 1);
     assert!(archive.entries.is_empty());
 
-    let (report, skipped) = scan_zip("encrypted.zip");
-    assert_eq!(skipped["encrypted"], 1);
-    assert_eq!(skipped["total"], 1);
+    let (report, coverage) = scan_zip("encrypted.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "secret.txt");
     assert_eq!(secret_locations(&report), Vec::<String>::new());
     assert!(all_locations(&report).is_empty());
     match &report.targets[0] {
@@ -301,8 +336,9 @@ fn zip64_marker_is_skipped_not_an_error() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["ok.txt"]);
 
-    let (report, skipped) = scan_zip("zip64.zip");
-    assert_eq!(skipped["zip64"], 1);
+    let (report, coverage) = scan_zip("zip64.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "marked.txt");
     assert_eq!(secret_locations(&report), ["ok.txt"]);
 }
 
@@ -313,8 +349,9 @@ fn unsupported_method_is_skipped_not_an_error() {
     assert_eq!(archive.skipped.unsupported, 1);
     assert!(archive.entries.is_empty());
 
-    let (report, skipped) = scan_zip("unsupported.zip");
-    assert_eq!(skipped["unsupported"], 1);
+    let (report, coverage) = scan_zip("unsupported.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "bzip.txt");
     assert_eq!(secret_locations(&report), Vec::<String>::new());
     assert!(all_locations(&report).is_empty());
     match &report.targets[0] {
@@ -325,7 +362,7 @@ fn unsupported_method_is_skipped_not_an_error() {
 
 #[test]
 fn node_modules_inside_zip_is_pruned() {
-    let (report, skipped) = scan_zip("node_modules.zip");
+    let (report, coverage) = scan_zip("node_modules.zip");
     assert_eq!(secret_locations(&report), ["src/app.js"]);
     assert!(
         all_locations(&report)
@@ -334,7 +371,7 @@ fn node_modules_inside_zip_is_pruned() {
         "{:?}",
         all_locations(&report)
     );
-    assert_eq!(skipped["total"], 0);
+    assert_complete(&coverage);
 }
 
 #[test]
@@ -363,8 +400,8 @@ fn pruned_top_directory_is_not_stripped() {
         ["node_modules/pkg/package.json", "node_modules/pkg/index.js"]
     );
 
-    let (report, skipped) = scan_zip("pruned_top.zip");
-    assert_eq!(skipped["total"], 0);
+    let (report, coverage) = scan_zip("pruned_top.zip");
+    assert_complete(&coverage);
     assert_eq!(secret_locations(&report), Vec::<String>::new());
     assert!(all_locations(&report).is_empty());
     match &report.targets[0] {
@@ -381,8 +418,9 @@ fn overlapping_entries_are_skipped_as_corrupt() {
     let paths: Vec<&str> = archive.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["a.txt"]);
 
-    let (report, skipped) = scan_zip("overlapping.zip");
-    assert_eq!(skipped["corrupt"], 1);
+    let (report, coverage) = scan_zip("overlapping.zip");
+    assert_eq!(coverage["skipped"]["archive"], 1, "{coverage}");
+    assert_eq!(coverage["missed"][0]["path"], "b.txt");
     assert_eq!(secret_locations(&report), ["a.txt"]);
 }
 
@@ -408,10 +446,11 @@ fn non_zip_input_is_bad_input_not_a_panic() {
 
 #[test]
 fn symlink_entries_are_skipped_like_the_walk() {
-    let (report, skipped) = scan_zip("symlink.zip");
+    let (report, coverage) = scan_zip("symlink.zip");
     assert_eq!(secret_locations(&report), ["ok.txt"]);
-    assert_eq!(skipped["symlink"], 1);
-    assert_eq!(skipped["total"], 1);
+    assert_eq!(coverage["skipped"]["symlink"], 1, "{coverage}");
+    assert_eq!(coverage["state"], "complete", "{coverage}");
+    assert_eq!(coverage["missed"], serde_json::json!([]), "{coverage}");
 }
 
 #[test]
@@ -1387,10 +1426,10 @@ fn ignored_open_command_with_bad_crc_does_not_change_skipped_counters() {
     ]);
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
     scanner.add_zip(&bytes).expect("add_zip");
-    let skipped = skipped_of(&scanner);
     let report = parse_report(&scanner.finish().expect("finish"));
-    assert_eq!(skipped["crc"], 0, "{skipped}");
-    assert_eq!(skipped["total"], 0, "{skipped}");
+    let coverage = coverage_of(&report);
+    assert_eq!(coverage["skipped"]["archive"], 0, "{coverage}");
+    assert_complete(&coverage);
     let found: Vec<_> = report
         .findings
         .iter()

@@ -18,6 +18,10 @@ pub const NOT_UTF8: &str = "not UTF-8";
 pub const TOO_LARGE: &str = "larger than 1 MiB";
 /// [`MissedFile::reason`]: a hard-link name over the limit of 100.
 pub const TOO_MANY_NAMES: &str = "over 100 names for one file";
+/// [`MissedFile::reason`]: an archive entry that could not be read.
+pub const ARCHIVE_UNREADABLE: &str = "unreadable in the archive";
+/// [`MissedFile::reason`]: an archive entry hidden by another with the same name.
+pub const ARCHIVE_DUPLICATE_NAME: &str = "another entry has the same name";
 
 /// Whether a Code scan checked all text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -70,6 +74,8 @@ impl MissedFile {
             (Lang::Id, NOT_UTF8) => "bukan UTF-8",
             (Lang::Id, TOO_LARGE) => "lebih dari 1 MiB",
             (Lang::Id, TOO_MANY_NAMES) => "lebih dari 100 nama untuk satu file",
+            (Lang::Id, ARCHIVE_UNREADABLE) => "tidak bisa dibaca di dalam arsip",
+            (Lang::Id, ARCHIVE_DUPLICATE_NAME) => "entri lain memiliki nama yang sama",
             (_, reason) => reason,
         }
     }

@@ -1,6 +1,7 @@
-import init, { Scanner, markdown, select, summary } from "./zwei_wasm.js";
+import init, { Scanner, coverage, markdown, select, summary } from "./zwei_wasm.js";
 import type {
   ApiErrorBody,
+  CoverageInfo,
   IgnoreFile,
   Lang,
   LeftOutScanFile,
@@ -10,7 +11,6 @@ import type {
   ProgressMessage,
   ScanFile,
   Selection,
-  Skipped,
   WorkerToMain,
 } from "./protocol.js";
 
@@ -67,7 +67,8 @@ async function handleSelect(
     type: "selected",
     files: parsed.files,
     total_bytes: parsed.total_bytes,
-    skipped: parsed.skipped,
+    too_large: parsed.too_large,
+    depth_limit: parsed.depth_limit,
     nested_repos: parsed.nested_repos,
     left_out: parsed.left_out,
   });
@@ -104,11 +105,43 @@ function handleAdd(files: ScanFile[]): void {
   post({ type: "added", done: scanDone });
 }
 
+function handleLarge(files: ScanFile[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const file of files) {
+    scanner.add_large_file(file.path, new Uint8Array(file.buffer));
+  }
+}
+
+function handleUnread(paths: string[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const path of paths) {
+    scanner.add_unread_file(path);
+  }
+}
+
+function handleDepthLimit(): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.set_depth_limit();
+}
+
 function handleContext(bytes: ArrayBuffer): void {
   if (scanner === null) {
     throw new Error("scan has not started");
   }
   scanner.add_context(new Uint8Array(bytes));
+}
+
+function handleContextUnread(reason: string): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.refuse_context(reason);
 }
 
 function handleNested(paths: string[]): void {
@@ -140,17 +173,16 @@ function handleLeftOut(files: LeftOutScanFile[]): void {
 
 function emitReport(scan: Scanner, lang: Lang): void {
   progress("finishing", 0, 1);
-  const skippedJson = scan.skipped();
   const report = scan.finish();
   const summaryJson = summary(report);
   const markdownText = markdown(report, lang);
-  const skipped = JSON.parse(skippedJson) as Skipped;
+  const coverageInfo = JSON.parse(coverage(report, lang)) as CoverageInfo;
   post({
     type: "report",
     report,
     summary: summaryJson,
     markdown: markdownText,
-    skipped,
+    coverage: coverageInfo,
   });
 }
 
@@ -218,6 +250,15 @@ async function handle(message: MainToWorker): Promise<void> {
       case "scan-add":
         handleAdd(message.files);
         break;
+      case "scan-large":
+        handleLarge(message.files);
+        break;
+      case "scan-unread":
+        handleUnread(message.paths);
+        break;
+      case "scan-depth-limit":
+        handleDepthLimit();
+        break;
       case "scan-left-out":
         handleLeftOut(message.files);
         break;
@@ -226,6 +267,9 @@ async function handle(message: MainToWorker): Promise<void> {
         break;
       case "scan-context":
         handleContext(message.bytes);
+        break;
+      case "scan-context-unread":
+        handleContextUnread(message.reason);
         break;
       case "scan-finish":
         handleFinish();

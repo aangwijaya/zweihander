@@ -1,4 +1,5 @@
 import init, {
+  coverage as reportCoverage,
   jwt_inspect,
   markdown as reportMarkdown,
   paste,
@@ -8,6 +9,7 @@ import init, {
 import { loadLang, saveLang, translate } from "./i18n.js";
 import type {
   ApiErrorBody,
+  CoverageInfo,
   FindingSummary,
   IgnoreFile,
   Lang,
@@ -16,14 +18,14 @@ import type {
   MainToWorker,
   ProgressMessage,
   Report,
-  Skipped,
+  ScanFile,
   Summary,
   WorkerToMain,
 } from "./protocol.js";
 
 interface PickedFile {
   path: string;
-  file: File;
+  file: File | null;
 }
 
 type ReportSource =
@@ -36,7 +38,6 @@ interface ReportState {
   reportJson: string;
   markdown: string;
   findings: FindingSummary[];
-  skipped: Skipped;
   source: ReportSource;
 }
 
@@ -191,6 +192,10 @@ const baasCheckButton = byId<HTMLButtonElement>("baas-check");
 const reportSection = byId<HTMLElement>("report");
 const reportTitle = byId<HTMLHeadingElement>("report-title");
 const reportMeta = byId<HTMLParagraphElement>("report-meta");
+const reportCoverageBox = byId<HTMLDivElement>("report-coverage");
+const reportCoverageText = byId<HTMLParagraphElement>("report-coverage-text");
+const reportMissedWrap = byId<HTMLDivElement>("report-missed-wrap");
+const reportMissedList = byId<HTMLUListElement>("report-missed");
 const reportContext = byId<HTMLDivElement>("report-context");
 const reportAppliedWrap = byId<HTMLDivElement>("report-applied-wrap");
 const reportAppliedContext = byId<HTMLUListElement>("report-applied-context");
@@ -448,6 +453,8 @@ const PRUNED_DIRS = [".git", "node_modules", "vendor", "dist", "build"];
 const MAX_ZIP_BYTES = 512 * 1024 * 1024;
 /** Largest file the walk reads, ignore files included: 1 MiB. */
 const MAX_FILE_BYTES = 1024 * 1024;
+/** Bytes read of a large file to decide binary versus text: 8 KiB. */
+const BINARY_SNIFF_BYTES = 8 * 1024;
 /**
  * Raw bytes read of a root `zwei.toml`: one more than the CLI's 64 KiB
  * limit, so an oversized file is refused instead of loaded whole.
@@ -469,33 +476,6 @@ function ignoreUnderPrunedDir(path: string): boolean {
   const slash = base.lastIndexOf("/");
   const dir = slash === -1 ? "" : base.slice(0, slash);
   return dir.split("/").some(isPrunedDir);
-}
-
-function addSkipped(a: Skipped, b: Skipped): Skipped {
-  const sum = { ...a };
-  for (const key of Object.keys(b) as (keyof Skipped)[]) {
-    sum[key] = (a[key] ?? 0) + (b[key] ?? 0);
-  }
-  return sum;
-}
-
-function zeroSkipped(): Skipped {
-  return {
-    binary: 0,
-    too_large: 0,
-    minified: 0,
-    symlink: 0,
-    duplicate: 0,
-    unreadable: 0,
-    encrypted: 0,
-    zip64: 0,
-    unsupported: 0,
-    unsafe_path: 0,
-    bomb: 0,
-    crc: 0,
-    corrupt: 0,
-    total: 0,
-  };
 }
 
 function ignoreDir(path: string): string | null {
@@ -679,6 +659,7 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
     .filter(
       (entry): entry is { item: PickedFile; dir: string } =>
         entry.dir !== null &&
+        entry.item.file !== null &&
         entry.item.file.size <= MAX_FILE_BYTES &&
         !ignoreUnderPrunedDir(entry.item.path),
     )
@@ -686,7 +667,9 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
   const ignores: IgnoreFile[] = [];
   for (const entry of found) {
     try {
-      ignores.push({ dir: entry.dir, text: await entry.item.file.text() });
+      if (entry.item.file !== null) {
+        ignores.push({ dir: entry.dir, text: await entry.item.file.text() });
+      }
     } catch {
       // An unreadable ignore file does not stop the scan.
     }
@@ -696,7 +679,11 @@ async function readIgnores(picked: PickedFile[]): Promise<IgnoreFile[]> {
 
 async function readGitmodules(picked: PickedFile[]): Promise<string> {
   const item = picked.find((entry) => entry.path === ".gitmodules");
-  if (item === undefined || item.file.size > MAX_FILE_BYTES) {
+  if (
+    item === undefined ||
+    item.file === null ||
+    item.file.size > MAX_FILE_BYTES
+  ) {
     return "";
   }
   try {
@@ -725,7 +712,7 @@ function startFolderScan(
     const gitmodules = await readGitmodules(picked);
     const listing: ListingEntry[] = picked.map((item) => ({
       path: item.path,
-      size: item.file.size,
+      size: item.file === null ? 0 : item.file.size,
     }));
     session.send({ type: "select", listing, ignores, gitmodules });
     const selected: SelectedMessage = await session.wait("selected");
@@ -734,22 +721,36 @@ function startFolderScan(
     }
     const byPath = new Map<string, File>();
     for (const item of picked) {
-      byPath.set(item.path, item.file);
+      if (item.file !== null) {
+        byPath.set(item.path, item.file);
+      }
     }
+    const contextFile = picked.find((item) => item.path === "zwei.toml");
+    let contextUnread = false;
     const chosen: PickedFile[] = [];
+    const unreadPaths: string[] = [];
     for (const path of selected.files) {
       const file = byPath.get(path);
-      if (file !== undefined) {
+      if (file === undefined) {
+        if (path === "zwei.toml") {
+          contextUnread = true;
+        } else {
+          unreadPaths.push(path);
+        }
+      } else {
         chosen.push({ path, file });
       }
     }
     statusLine.textContent = t("status.scanningCount", {
-      count: formatNumber(chosen.length),
+      count: formatNumber(chosen.length + selected.too_large.length),
     });
     progressBar.hidden = false;
     progressBar.max = 100;
     progressBar.value = 0;
     session.send({ type: "scan-begin", lang: currentLang, total: chosen.length });
+    if (selected.depth_limit) {
+      session.send({ type: "scan-depth-limit" });
+    }
     if (selected.nested_repos.length > 0) {
       session.send({ type: "scan-nested", paths: selected.nested_repos });
     }
@@ -787,38 +788,85 @@ function startFolderScan(
         .filter((buffer): buffer is ArrayBuffer => buffer !== null);
       session.send({ type: "scan-left-out", files: leftOut }, transfer);
     }
-    if (!selected.files.includes("zwei.toml")) {
-      const contextFile = picked.find((item) => item.path === "zwei.toml");
-      if (contextFile !== undefined) {
-        const bytes = await contextFile.file
-          .slice(0, MAX_CONTEXT_READ_BYTES)
-          .arrayBuffer();
-        session.send({ type: "scan-context", bytes }, [bytes]);
+    const large: ScanFile[] = [];
+    for (const item of selected.too_large) {
+      const file = byPath.get(item.path);
+      if (file === undefined) {
+        unreadPaths.push(item.path);
+        continue;
+      }
+      try {
+        const buffer = await file.slice(0, BINARY_SNIFF_BYTES).arrayBuffer();
+        large.push({ path: item.path, buffer });
+      } catch {
+        unreadPaths.push(item.path);
+      }
+    }
+    if (large.length > 0) {
+      session.send(
+        { type: "scan-large", files: large },
+        large.map((file) => file.buffer),
+      );
+    }
+    if (!selected.files.includes("zwei.toml") && contextFile !== undefined) {
+      if (contextFile.file === null) {
+        contextUnread = true;
+      } else {
+        try {
+          const bytes = await contextFile.file
+            .slice(0, MAX_CONTEXT_READ_BYTES)
+            .arrayBuffer();
+          session.send({ type: "scan-context", bytes }, [bytes]);
+        } catch {
+          contextUnread = true;
+        }
       }
     }
     const batchSize = 25;
     for (let offset = 0; offset < chosen.length; offset += batchSize) {
       const batch = chosen.slice(offset, offset + batchSize);
-      const files = await Promise.all(
-        batch.map(async (item) => ({
-          path: item.path,
-          buffer: await item.file.arrayBuffer(),
-        })),
-      );
-      session.send(
-        { type: "scan-add", files },
-        files.map((file) => file.buffer),
-      );
-      await session.wait("added");
+      const files: ScanFile[] = [];
+      for (const item of batch) {
+        if (item.file === null) {
+          if (item.path === "zwei.toml") {
+            contextUnread = true;
+          } else {
+            unreadPaths.push(item.path);
+          }
+          continue;
+        }
+        try {
+          const buffer = await item.file.arrayBuffer();
+          files.push({ path: item.path, buffer });
+        } catch {
+          if (item.path === "zwei.toml") {
+            contextUnread = true;
+          } else {
+            unreadPaths.push(item.path);
+          }
+        }
+      }
+      if (files.length > 0) {
+        session.send(
+          { type: "scan-add", files },
+          files.map((file) => file.buffer),
+        );
+        await session.wait("added");
+      }
+    }
+    if (unreadPaths.length > 0) {
+      session.send({ type: "scan-unread", paths: unreadPaths });
+    }
+    if (contextUnread) {
+      session.send({ type: "scan-context-unread", reason: "unreadable" });
     }
     session.send({ type: "scan-finish" });
     const report: ReportMessage = await session.wait("report");
-    // Files `select` left out count too, as `add_zip` counts them.
     displayReport(
       report.report,
       report.summary,
       report.markdown,
-      addSkipped(report.skipped, selected.skipped),
+      report.coverage,
       { kind: "folder", name: folderName },
     );
   });
@@ -848,7 +896,7 @@ function startZipScan(file: File): Promise<void> {
       report.report,
       report.summary,
       report.markdown,
-      report.skipped,
+      report.coverage,
       { kind: "zip", name: file.name },
     );
   });
@@ -902,7 +950,11 @@ async function walkEntry(
 ): Promise<void> {
   const path = normalizePath(parent === "" ? entry.name : `${parent}/${entry.name}`);
   if (entry.isFile) {
-    out.push({ path, file: await entryFile(entry as FileSystemFileEntry) });
+    try {
+      out.push({ path, file: await entryFile(entry as FileSystemFileEntry) });
+    } catch {
+      out.push({ path, file: null });
+    }
   } else if (entry.isDirectory && isPrunedDir(entry.name)) {
     // Like the CLI walk: never enter it, but `.git/info/exclude` still
     // applies to the files around it. A nested repository without that file
@@ -915,9 +967,13 @@ async function walkEntry(
       }
     }
   } else if (entry.isDirectory) {
-    const children = await readAllEntries(entry as FileSystemDirectoryEntry);
-    for (const child of children) {
-      await walkEntry(child, path, out);
+    try {
+      const children = await readAllEntries(entry as FileSystemDirectoryEntry);
+      for (const child of children) {
+        await walkEntry(child, path, out);
+      }
+    } catch {
+      out.push({ path: `${path}/`, file: null });
     }
   }
 }
@@ -960,15 +1016,23 @@ async function handleDrop(transfer: DataTransfer): Promise<void> {
   try {
     for (const entry of entries) {
       if (entry.isDirectory) {
-        const children = await readAllEntries(
-          entry as FileSystemDirectoryEntry,
-        );
-        for (const child of children) {
-          await walkEntry(child, "", picked);
+        try {
+          const children = await readAllEntries(
+            entry as FileSystemDirectoryEntry,
+          );
+          for (const child of children) {
+            await walkEntry(child, "", picked);
+          }
+        } catch {
+          picked.push({ path: `${normalizePath(entry.name)}/`, file: null });
         }
       } else if (entry.isFile) {
-        const file = await entryFile(entry as FileSystemFileEntry);
-        picked.push({ path: entry.name, file });
+        try {
+          const file = await entryFile(entry as FileSystemFileEntry);
+          picked.push({ path: entry.name, file });
+        } catch {
+          picked.push({ path: entry.name, file: null });
+        }
       }
     }
   } catch (error) {
@@ -1019,7 +1083,7 @@ function severityBadge(severity: string): HTMLElement {
   );
 }
 
-function renderMeta(summary: Summary, skipped: Skipped): void {
+function renderMeta(summary: Summary): void {
   const counts = summary.counts;
   const parts = [
     t("meta.failing", { count: formatNumber(counts.fail) }),
@@ -1027,9 +1091,6 @@ function renderMeta(summary: Summary, skipped: Skipped): void {
     t("meta.outside", { count: formatNumber(counts.outside) }),
     t("meta.inside", { count: formatNumber(counts.inside) }),
   ];
-  if (skipped.total > 0) {
-    parts.push(t("meta.skipped", { count: formatNumber(skipped.total) }));
-  }
   reportMeta.textContent = parts.join(" · ");
 }
 
@@ -1215,11 +1276,32 @@ function renderReportContext(report: Report): void {
   reportContext.hidden = applied.length === 0 && suppressed === 0;
 }
 
+function renderCoverage(info: CoverageInfo, source: ReportSource): void {
+  if (isToolSource(source)) {
+    reportCoverageBox.hidden = true;
+    reportCoverageText.textContent = "";
+    reportMissedList.replaceChildren();
+    reportMissedWrap.hidden = true;
+    return;
+  }
+  reportCoverageBox.hidden = false;
+  reportCoverageText.textContent = t("report.coverage", { text: info.text });
+  reportMissedList.replaceChildren();
+  for (const missed of info.missed) {
+    const item = makeElement("li");
+    const path = makeElement("span", "missed-path", missed.path);
+    const reason = makeElement("span", "missed-reason", missed.reason);
+    item.append(path, document.createTextNode(" — "), reason);
+    reportMissedList.append(item);
+  }
+  reportMissedWrap.hidden = info.missed.length === 0;
+}
+
 function displayReport(
   reportJson: string,
   summaryJson: string,
   markdownText: string,
-  skipped: Skipped,
+  coverageInfo: CoverageInfo,
   source: ReportSource,
 ): void {
   const report = JSON.parse(reportJson) as Report;
@@ -1229,7 +1311,6 @@ function displayReport(
     reportJson,
     markdown: markdownText,
     findings: report.findings,
-    skipped,
     source,
   };
   reportSection.hidden = false;
@@ -1242,7 +1323,8 @@ function displayReport(
     source: sourceLabel(source),
   });
   statusLine.textContent = fromTool ? t("tool.done") : t("report.complete");
-  renderMeta(summary, skipped);
+  renderMeta(summary);
+  renderCoverage(coverageInfo, source);
   renderReportContext(report);
   renderMatrix(summary);
   renderTopOutside(summary);
@@ -1278,13 +1360,10 @@ function ensureWasm(): Promise<unknown> {
 function showToolReport(reportJson: string, source: ReportSource): void {
   const summaryJson = reportSummary(reportJson);
   const markdownText = reportMarkdown(reportJson, currentLang);
-  displayReport(
-    reportJson,
-    summaryJson,
-    markdownText,
-    zeroSkipped(),
-    source,
-  );
+  const coverageInfo = JSON.parse(
+    reportCoverage(reportJson, currentLang),
+  ) as CoverageInfo;
+  displayReport(reportJson, summaryJson, markdownText, coverageInfo, source);
 }
 
 async function checkPaste(): Promise<void> {
@@ -1447,11 +1526,14 @@ async function setLang(next: Lang): Promise<void> {
       const relabeled = relabel(open.reportJson, currentLang);
       const summaryJson = reportSummary(relabeled);
       const markdownText = reportMarkdown(relabeled, currentLang);
+      const coverageInfo = JSON.parse(
+        reportCoverage(relabeled, currentLang),
+      ) as CoverageInfo;
       displayReport(
         relabeled,
         summaryJson,
         markdownText,
-        open.skipped,
+        coverageInfo,
         open.source,
       );
     } catch (error) {
