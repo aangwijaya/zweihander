@@ -99,10 +99,10 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 
 ## Model data (`zwei-core`)
 
-Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`.
+Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`. Laporan versi lama tetap bisa dibaca (`--report`, `--baseline`); laporan dari versi yang lebih baru ditolak dengan exit code 3.
 
 ```rust
-pub const REPORT_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 2;   // 2: Coverage di Target::Codebase
 
 #[serde(rename_all = "lowercase")]
 pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
@@ -172,11 +172,22 @@ pub struct HostInfo { pub hostname: String, pub os: String, pub kernel: String, 
 
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    Codebase { path: String, git_commit: Option<String>, files_scanned: usize },
+    Codebase { path: String, git_commit: Option<String>, files_scanned: usize,
+               #[serde(default)] coverage: Coverage },
     CodingAgents { users: Vec<String>, platform: String },   // platform: linux | macos | wsl
     Host(HostInfo),
     Web { targets: Vec<String>, mode: String },
     CloudAccount { provider: String, account: String },      // account termask
+}
+
+#[serde(rename_all = "lowercase")]
+pub enum CoverageState { Complete, Partial, Unknown }      // default Unknown: laporan versi 1
+
+pub struct Coverage {
+    pub state: CoverageState,
+    pub skipped: SkippedFiles,       // jumlah per alasan: binary, minified, symlink, too_large, unreadable, duplicate, archive
+    pub entry_limit: bool, pub depth_limit: bool,
+    pub missed: Vec<MissedFile>,     // maks 20 file yang membuat scan Partial: path + alasan tetap
 }
 
 pub struct AttackStep {
@@ -286,6 +297,7 @@ Host Scanner berjalan sebagai root, dan semua Area membaca secret, jadi setiap b
 4. **Menjalankan Host Scanner lewat sudo.** Hanya dari path tetap (lihat Arsitektur). Binary dan setiap direktori induknya sampai `/` harus dimiliki root dan tidak bisa ditulis group/other; kalau tidak, `zwei` menolak. Tidak ada flag atau environment variable untuk melewati pengecekan ini. Untuk development: pasang dulu dengan `sudo install -o root -m 0755 target/release/zwei-host /usr/local/bin/`, atau jalankan `sudo ./target/release/zwei-host scan --format json > r.json` lalu `zwei --report r.json`.
 5. **Membaca file milik user lain (`safe_read`).** Saat jalan sebagai root dan membaca file di home user lain: `lstat` (harus file biasa, bukan symlink), `open`, `fstat` dari handle yang terbuka, bandingkan `(dev, ino)` dengan hasil `lstat`, dan pastikan pemiliknya user tersebut atau root. Kalau salah satu gagal, Rule berstatus `skipped` dengan alasannya. Tanpa `libc`, cukup `std::fs` dan `MetadataExt`.
 6. **Walk filesystem:** jangan ikuti symlink, tetap di device yang sama dengan root walk, dan batasi jumlah entri (±300 ribu per root). Setiap nama hard link diperiksa sebagai file sendiri, karena banyak Rule bergantung pada nama dan lokasi file; di Area Code maksimal 100 nama per `(dev, ino)`.
+   **Coverage:** setiap scan Code mencatat apa yang tidak diperiksa. *Partial* kalau ada teks yang terlewat: file teks di atas 1 MiB, file yang tidak bisa dibaca atau bukan UTF-8, entri ZIP yang tidak bisa dibaca, atau batas entri, kedalaman, atau nama tercapai. File biner (juga yang di atas 1 MiB), minified, dan symlink hanya dihitung. Yang dikecualikan sejak awal (`.gitignore`, `.git`, `node_modules`, `vendor`, `dist`, `build`) tidak dihitung, dan repo git bersarang punya Finding `skipped` sendiri. *Unknown* kalau laporan tidak mencatatnya. Coverage tidak mengubah Finding, Fingerprint, atau `--fail-on`.
 7. **Batasi sumber daya:** batas kedalaman dan jumlah entri saat walk; potong evidence panjang (maks. ±50 baris + "… and N more").
 8. **Tanpa `unsafe`.** `#![forbid(unsafe_code)]` di semua crate. Baca euid dari `/proc/self/status`, bukan lewat `libc`.
 9. **Dependency minimal di Host Scanner:** hanya `zwei-core`, `zwei-coding-agent`, `serde`, `serde_json`, dan `toml` (untuk config Coding Agent seperti `~/.codex/config.toml`). Crate baru harus disetujui. CI menjalankan `cargo audit` dan `cargo deny`.
@@ -597,6 +609,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 - **Popup detail (Enter):** modal 80% × 85% di atas `Clear`, menampilkan evidence lengkap, scroll dengan ↑↓/PgUp/PgDn, `n`/`N` untuk Finding berikutnya/sebelumnya.
 - **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
 - **Konteks dan supresi:** kalau ada `applied_context` atau `suppressed`, header menampilkan penanda kecil, dan `?` menampilkan daftarnya.
+- **Coverage:** kalau scan Code Partial, header menampilkan `partial`, dan `?` menampilkan jumlah dan daftar file yang terlewat. Teks dan Markdown selalu menampilkan Coverage.
 - **Attack paths (v0.3):** tab baru, lihat Jalur serangan.
 
 **Keybindings**

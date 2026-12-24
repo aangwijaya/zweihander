@@ -56,6 +56,10 @@ _Avoid_: allowlist, target list
 **Report**:
 Catatan hasil satu atau beberapa scan, berisi **Target** yang dicakup dan semua **Finding**-nya.
 
+**Coverage**:
+Catatan di **Report** tentang file mana yang diperiksa dan mana yang terlewat dalam satu scan Code: Complete, Partial, atau Unknown.
+_Avoid_: completeness, kelengkapan
+
 **Finding**:
 Hasil satu **Rule** di satu tempat pada satu **Target**, yang bisa lulus atau gagal.
 _Avoid_: issue, alert, vulnerability (tidak semua Finding adalah kerentanan)
