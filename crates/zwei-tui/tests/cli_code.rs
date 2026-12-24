@@ -381,6 +381,7 @@ fn context_private_never_raises_confidence_above_high() {
 
 /// `zwei.toml` comes from the untrusted repo: a symlink to a file outside the
 /// repo is refused (exit 3), never followed and applied.
+#[cfg(unix)]
 #[test]
 fn context_symlinked_zwei_toml_is_refused() {
     let dir = temp_dir("symlink");
@@ -402,6 +403,7 @@ fn context_symlinked_zwei_toml_is_refused() {
 }
 
 /// A FIFO named `zwei.toml` is refused at once instead of blocking the scan.
+#[cfg(unix)]
 #[test]
 fn context_fifo_zwei_toml_does_not_hang() {
     let dir = temp_dir("fifo");

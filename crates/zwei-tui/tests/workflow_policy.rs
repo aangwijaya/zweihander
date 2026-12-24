@@ -270,7 +270,7 @@ fn macos_job_skips_pull_requests() {
 // ---- M6.5: release.yml ----
 
 #[test]
-fn windows_job_tests_the_scan_core_outside_pull_requests() {
+fn windows_job_runs_the_tests_outside_pull_requests() {
     let text = ci();
     let js = jobs(&text);
     let (_, body) = js
@@ -282,7 +282,9 @@ fn windows_job_tests_the_scan_core_outside_pull_requests() {
         has("if: github.event_name != 'pull_request'"),
         "the Windows job must skip pull requests"
     );
-    assert!(has("- run: cargo test --locked -p zwei-core -p zwei-code"));
+    assert!(has(
+        "- run: cargo test --locked -p zwei-core -p zwei-code -p zwei-tui"
+    ));
     assert!(has("run: git config --global core.autocrlf false"));
     assert!(has("rustup toolchain install 1.98.1 --profile minimal"));
 }

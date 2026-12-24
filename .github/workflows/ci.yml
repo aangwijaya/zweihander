@@ -206,7 +206,7 @@ jobs:
         run: |
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
-      - run: cargo test --locked -p zwei-core -p zwei-code
+      - run: cargo test --locked -p zwei-core -p zwei-code -p zwei-tui
   # AGENTS.md: commit titles stay around 60 characters. 72 is the hard limit here.
   commit-titles:
     if: github.event_name == 'pull_request'

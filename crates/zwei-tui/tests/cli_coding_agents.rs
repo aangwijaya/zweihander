@@ -1,6 +1,9 @@
 //! Acceptance tests for M4.8: `zwei coding-agents`, run as a binary with
 //! `HOME` pointing at a fake home made under `std::env::temp_dir()`.
 
+// Coding Agents are not available on Windows.
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
