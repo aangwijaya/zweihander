@@ -1122,6 +1122,68 @@ fn docker_bypass_keeps_native_nft_destinations_unchanged() {
 }
 
 #[test]
+fn docker_bypass_mixed_ruleset_fills_only_xt_destination() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_mixed.json"),
+        0,
+    );
+    let baseline_fails: Vec<&Finding> = baseline
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(baseline_fails.len(), 2, "{baseline:#?}");
+    let baseline_ev = evidence(&baseline);
+    assert!(
+        baseline_ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:80"),
+        "{baseline_ev}"
+    );
+    assert!(
+        baseline_ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:9090 -> DNAT ?"),
+        "{baseline_ev}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner("ubuntu2404_docker_mixed.json", "iptables_xt_mixed.txt"),
+        0,
+    );
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    for f in &fails {
+        assert_eq!(f.severity, Severity::High, "{f:#?}");
+        assert!(
+            baseline_fails
+                .iter()
+                .any(|b| b.fingerprint == f.fingerprint),
+            "fingerprint changed: {f:#?}"
+        );
+    }
+
+    let native = fail_by_host_port(&fails, "8080");
+    let ev = evidence(std::slice::from_ref(native));
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:80"),
+        "{ev}"
+    );
+    assert!(!ev.contains("172.17.0.9"), "{ev}");
+
+    let xt = fail_by_host_port(&fails, "9090");
+    let ev = evidence(std::slice::from_ref(xt));
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:9090 -> DNAT 172.17.0.3:6379"),
+        "{ev}"
+    );
+    assert!(
+        ev.contains("container port 6379 is the default port of Redis"),
+        "{ev}"
+    );
+}
+
+#[test]
 fn docker_bypass_filled_xt_destination_hint_is_bilingual() {
     let runner = nft_and_nat_runner("ubuntu2404_docker_xt.json", "iptables_xt_redis.txt");
     let en = run_with("firewall.docker_bypass", &runner, 0, Lang::En);
