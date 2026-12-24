@@ -2,6 +2,14 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.5
+2026-12-25
+- Windows: `zwei.exe` untuk x86\_64 di halaman Release, tanpa instalasi dan tanpa Visual C++ Runtime. Cakupannya `zwei code`, TUI, semua format laporan, `--report`, `--baseline`, dan `--fail-on`; `zwei coding-agents` dan `zwei host` tetap lewat WSL. Finding dan Fingerprint sama dengan di Linux, jadi satu baseline berlaku di keduanya. `zwei.exe` belum bertanda tangan digital, jadi SmartScreen bisa memberi peringatan
+- `zwei code` dan web: file dengan akhir baris CRLF kini memberi hasil yang sama dengan LF. Sebelumnya sebagian Finding terlewat, misalnya port database di `docker-compose.yml`
+- Baseline: Fingerprint untuk isi lebih dari satu baris (private key, `USER` yang disambung di Dockerfile) di file CRLF berubah satu kali, jadi baseline untuk file seperti itu perlu dibuat ulang
+- Host: di Ubuntu 24.04, `firewall.docker_bypass` kini menampilkan alamat dan port tujuan container, dan menyebut layanan yang biasa memakai port itu
+- TUI: progres scan Host dihitung untuk Host, bukan untuk Coding Agents
+
 ## 0.2.4
 2026-12-24
 - Report: setiap scan kode kini mencatat Coverage (`complete`, `partial`, atau `unknown`) dengan jumlah file yang dilewati per alasan dan paling banyak 20 nama file; tampil di teks, JSON, Markdown, TUI, dan web. File teks di atas 1 MiB, tidak terbaca, atau bukan UTF-8 membuat scan `partial`; exit code tidak berubah

@@ -207,6 +207,7 @@ impl Dir {
         &self.0
     }
 
+    #[cfg(unix)]
     fn sub(&self, name: &str) -> PathBuf {
         let p = self.0.join(name);
         std::fs::create_dir_all(&p).unwrap();
@@ -224,7 +225,7 @@ fn zwei(list: &[&str], home: &Path, cwd: &Path) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_zwei"))
         .args(list)
         .arg("--allow-root")
-        .env("HOME", home)
+        .env(zwei_tui::os::HOME, home)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -250,6 +251,7 @@ fn fixture_repo() -> PathBuf {
         .collect()
 }
 
+#[cfg(unix)]
 fn kinds(report: &Report) -> Vec<&'static str> {
     report
         .targets
@@ -262,11 +264,13 @@ fn kinds(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
+#[cfg(unix)]
 fn json_report(out: &Output) -> Report {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     serde_json::from_slice(&out.stdout).expect("stdout is a Report")
 }
 
+#[cfg(unix)]
 #[test]
 fn default_scans_code_only_inside_a_git_repo() {
     let tmp = Dir::new();
@@ -510,16 +514,20 @@ fn report_errors_exit_three_without_leaking_contents() {
     std::fs::write(&wrong_shape, format!("{{\"version\": \"{secret}\"}}")).unwrap();
     check(&wrong_shape, "wrong shape");
 
-    let target = tmp.path().join("target.json");
-    std::fs::write(&target, secret).unwrap();
-    let link = tmp.path().join("link.json");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    check(&link, "symlink");
+    #[cfg(unix)]
+    {
+        let target = tmp.path().join("target.json");
+        std::fs::write(&target, secret).unwrap();
+        let link = tmp.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        check(&link, "symlink");
 
-    let fifo = tmp.path().join("fifo.json");
-    let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
-    assert!(made.success());
-    check(&fifo, "fifo");
+        let fifo = tmp.path().join("fifo.json");
+        let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+        assert!(made.success());
+        check(&fifo, "fifo");
+    }
+    check(tmp.path(), "folder");
 
     check(&tmp.path().join("missing.json"), "missing");
 
@@ -543,7 +551,7 @@ fn closed_stdout_does_not_panic() {
     let repo = fixture_repo();
     let mut child = Command::new(env!("CARGO_BIN_EXE_zwei"))
         .args(["code", repo.to_str().unwrap(), "--allow-root"])
-        .env("HOME", tmp.path())
+        .env(zwei_tui::os::HOME, tmp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

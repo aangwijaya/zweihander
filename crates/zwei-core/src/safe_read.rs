@@ -5,10 +5,16 @@
 //! `symlink_metadata` (lstat) → `File::open` → `file.metadata()` (fstat on the
 //! open handle) → compare `(dev, ino)` → check the owner → read at most
 //! `max_bytes + 1` bytes. Only `std::fs` and `MetadataExt`; no `unsafe`.
+//!
+//! Windows has no uid and no `(dev, ino)`: the file is opened without
+//! following links, its times and size are compared instead, and there is no
+//! owner check (ADR 0012).
 
 use std::fmt;
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -16,6 +22,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOpts {
     /// Expected owner uid. Files owned by this uid or by root (uid 0) pass.
+    /// Not used on Windows.
     pub owner: u32,
     /// Maximum size in bytes. Larger files are rejected with
     /// [`SafeReadError::TooLarge`].
@@ -36,6 +43,8 @@ pub enum SafeReadError {
     Swapped,
     /// The file is owned by `uid`, which is neither the expected owner nor root.
     WrongOwner { uid: u32 },
+    /// Windows: the content is not on this disk; reading would download it.
+    CloudOnly,
     /// The file is larger than `max_bytes`.
     TooLarge,
     /// Any other I/O error.
@@ -51,6 +60,7 @@ impl fmt::Display for SafeReadError {
             SafeReadError::WrongOwner { uid } => {
                 write!(f, "file is owned by unexpected uid {uid}")
             }
+            SafeReadError::CloudOnly => f.write_str("file is only stored online"),
             SafeReadError::TooLarge => f.write_str("file is larger than the read limit"),
             SafeReadError::Io(kind) => write!(f, "I/O error: {kind}"),
         }
@@ -80,16 +90,19 @@ impl From<io::Error> for SafeReadError {
     )
 ))]
 const OPEN_FLAGS: i32 = 0o4000;
-#[cfg(not(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "riscv64"
-    )
-)))]
+#[cfg(all(
+    unix,
+    not(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))
+))]
 const OPEN_FLAGS: i32 = 0;
 
 /// Read `path` safely. See the module docs for the checks.
@@ -116,21 +129,38 @@ pub fn safe_read_with_hook(
 
     between();
 
-    let file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_FLAGS)
-        .open(path)?;
-    let after = file.metadata()?;
-    if (after.dev(), after.ino()) != (before.dev(), before.ino()) {
-        return Err(SafeReadError::Swapped);
-    }
-    if !after.file_type().is_file() {
-        return Err(SafeReadError::NotRegular);
-    }
-    let uid = after.uid();
-    if uid != opts.owner && uid != 0 {
-        return Err(SafeReadError::WrongOwner { uid });
-    }
+    #[cfg(unix)]
+    let (file, after) = {
+        let file: File = OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_FLAGS)
+            .open(path)?;
+        let after = file.metadata()?;
+        if (after.dev(), after.ino()) != (before.dev(), before.ino()) {
+            return Err(SafeReadError::Swapped);
+        }
+        if !after.file_type().is_file() {
+            return Err(SafeReadError::NotRegular);
+        }
+        let uid = after.uid();
+        if uid != opts.owner && uid != 0 {
+            return Err(SafeReadError::WrongOwner { uid });
+        }
+        (file, after)
+    };
+    #[cfg(windows)]
+    let (file, after) = {
+        use crate::windows;
+        if windows::is_cloud_only(&before) {
+            return Err(SafeReadError::CloudOnly);
+        }
+        let file = windows::open_file(path)?.ok_or(SafeReadError::Swapped)?;
+        let after = file.metadata()?;
+        if windows::stamp(&after) != windows::stamp(&before) {
+            return Err(SafeReadError::Swapped);
+        }
+        (file, after)
+    };
     if after.len() > opts.max_bytes {
         return Err(SafeReadError::TooLarge);
     }

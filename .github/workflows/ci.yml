@@ -190,6 +190,23 @@ jobs:
           fi
           python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' out.json
       - run: cargo test -p zwei-core -p zwei-code
+  # Like macos: not on pull requests, every push to dev and main (ADR 0012).
+  windows:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      # The stored Findings are for LF files; git would check them out with CRLF here.
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain (same as the sandbox image)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - run: cargo test --locked -p zwei-core -p zwei-code -p zwei-tui
   # AGENTS.md: commit titles stay around 60 characters. 72 is the hard limit here.
   commit-titles:
     if: github.event_name == 'pull_request'

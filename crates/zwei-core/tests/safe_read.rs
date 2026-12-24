@@ -1,7 +1,6 @@
 //! Acceptance tests for M1.4 `safe_read` (SPEC, Prinsip keamanan no. 5).
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -41,9 +40,35 @@ impl Drop for Scratch {
     }
 }
 
+/// The owner of `path`; Windows has none.
+fn uid_of(path: &Path) -> u32 {
+    let meta = fs::metadata(path).expect("metadata");
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::uid(&meta);
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// False when this Windows user may not create symlinks (no Developer Mode).
+fn symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test");
+        eprintln!("skipping: creating a symlink needs a privilege");
+        return false;
+    }
+    true
+}
+
 fn write(path: &Path, data: &[u8]) -> u32 {
     fs::write(path, data).expect("write fixture file");
-    fs::metadata(path).expect("metadata").uid()
+    uid_of(path)
 }
 
 fn opts(owner: u32, max_bytes: u64) -> ReadOpts {
@@ -88,7 +113,9 @@ fn symlink_is_rejected() {
     let target = s.path().join("real");
     let uid = write(&target, b"secret-ish");
     let link = s.path().join("link");
-    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    if !symlink(&target, &link) {
+        return;
+    }
 
     let err = safe_read(&link, &opts(uid, 1024)).unwrap_err();
     assert_eq!(err, SafeReadError::Symlink);
@@ -98,8 +125,10 @@ fn symlink_is_rejected() {
 fn dangling_symlink_is_rejected_as_symlink() {
     let s = Scratch::new("dangling");
     let link = s.path().join("link");
-    std::os::unix::fs::symlink(s.path().join("missing"), &link).expect("symlink");
-    let uid = fs::metadata(s.path()).expect("meta").uid();
+    if !symlink(&s.path().join("missing"), &link) {
+        return;
+    }
+    let uid = uid_of(s.path());
 
     assert_eq!(
         safe_read(&link, &opts(uid, 1024)).unwrap_err(),
@@ -112,7 +141,7 @@ fn directory_is_not_regular() {
     let s = Scratch::new("dir");
     let dir = s.path().join("sub");
     fs::create_dir(&dir).expect("mkdir");
-    let uid = fs::metadata(&dir).expect("meta").uid();
+    let uid = uid_of(&dir);
 
     assert_eq!(
         safe_read(&dir, &opts(uid, 1024)).unwrap_err(),
@@ -123,7 +152,7 @@ fn directory_is_not_regular() {
 #[test]
 fn missing_file_is_io_not_found() {
     let s = Scratch::new("missing");
-    let uid = fs::metadata(s.path()).expect("meta").uid();
+    let uid = uid_of(s.path());
 
     assert_eq!(
         safe_read(&s.path().join("nope"), &opts(uid, 1024)).unwrap_err(),
@@ -137,7 +166,9 @@ fn file_swapped_between_lstat_and_open_is_detected() {
     let file = s.path().join("config");
     let uid = write(&file, b"original");
     let other = s.path().join("other");
-    write(&other, b"attacker");
+    // Another size: on Windows, two files of the same size written in the same
+    // clock tick look the same. Links are what matters there (see below).
+    write(&other, b"put there by an attacker");
 
     let mut called = false;
     let err = safe_read_with_hook(&file, &opts(uid, 1024), || {
@@ -162,6 +193,7 @@ fn hook_without_change_still_reads() {
     assert_eq!(data, b"same");
 }
 
+#[cfg(unix)]
 #[test]
 fn wrong_owner_is_rejected() {
     let s = Scratch::new("owner");
@@ -209,6 +241,7 @@ fn display_never_contains_file_contents() {
         SafeReadError::NotRegular,
         SafeReadError::Swapped,
         SafeReadError::WrongOwner { uid: 1234 },
+        SafeReadError::CloudOnly,
         SafeReadError::TooLarge,
         SafeReadError::Io(std::io::ErrorKind::PermissionDenied),
     ] {
@@ -236,4 +269,79 @@ fn zwei_core_has_no_libc() {
     let src = fs::read_to_string(root.join("src/safe_read.rs")).expect("safe_read.rs");
     assert!(!src.contains("libc::"), "safe_read must not use libc");
     assert!(!src.contains("extern crate libc"));
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use zwei_core::windows::open_file;
+
+    /// Junctions need no privilege, unlike symlinks.
+    fn junction(target: &Path, link: &Path) {
+        let done = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .expect("mklink");
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    #[test]
+    fn a_junction_is_a_link() {
+        let s = Scratch::new("junction");
+        let real = s.path().join("real");
+        fs::create_dir(&real).expect("mkdir");
+        let link = s.path().join("link");
+        junction(&real, &link);
+        assert_eq!(
+            safe_read(&link, &opts(0, 1024)).unwrap_err(),
+            SafeReadError::Symlink
+        );
+    }
+
+    #[test]
+    fn a_link_put_in_place_of_the_file_is_not_followed() {
+        let s = Scratch::new("swap-link");
+        let secret = s.path().join("secret");
+        write(&secret, b"original");
+        let file = s.path().join("config");
+        write(&file, b"original");
+
+        let mut linked = false;
+        let result = safe_read_with_hook(&file, &opts(0, 1024), || {
+            fs::remove_file(&file).expect("remove");
+            linked = symlink(&secret, &file);
+        });
+        if linked {
+            assert_eq!(result.unwrap_err(), SafeReadError::Swapped);
+        }
+    }
+
+    #[test]
+    fn open_file_refuses_links_and_folders_and_reads_files() {
+        let s = Scratch::new("open-file");
+        let file = s.path().join("f");
+        write(&file, b"x");
+        assert!(open_file(&file).expect("open").is_some());
+        assert!(open_file(&s.path().join("missing")).is_err());
+        let link = s.path().join("link");
+        if symlink(&file, &link) {
+            assert!(open_file(&link).expect("open").is_none());
+        }
+        // A folder cannot be opened as a file at all.
+        assert!(!matches!(open_file(s.path()), Ok(Some(_))));
+    }
+
+    #[test]
+    fn a_file_that_others_write_or_read_can_still_be_opened() {
+        let s = Scratch::new("shared");
+        let file = s.path().join("log");
+        write(&file, b"x");
+        let _writer = fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .expect("writer");
+        let _reader = fs::File::open(&file).expect("reader");
+        assert_eq!(safe_read(&file, &opts(0, 1024)).expect("read"), b"x");
+    }
 }

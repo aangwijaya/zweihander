@@ -612,17 +612,21 @@ fn normalize_protocol(value: &str) -> String {
     }
 }
 
-fn iptables_raw_port(raw: &str) -> Option<u16> {
+fn split_destination(raw: &str) -> (String, Option<u16>) {
     let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix('[') {
-        let end = rest.find(']')?;
-        return rest[end + 1..].strip_prefix(':').and_then(parse_port_text);
+    if let Some(rest) = raw.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let addr = rest[..end].to_string();
+        let port = rest[end + 1..].strip_prefix(':').and_then(parse_port_text);
+        return (addr, port);
     }
-    let (addr, port) = raw.rsplit_once(':')?;
-    if addr.contains(':') {
-        return None;
+    if let Some((addr, port)) = raw.rsplit_once(':')
+        && !addr.contains(':')
+    {
+        return (addr.to_string(), parse_port_text(port));
     }
-    parse_port_text(port)
+    (raw.to_string(), None)
 }
 
 fn iptables_destination_allows_all(positive: &[String], negative: &[String]) -> bool {
@@ -722,7 +726,7 @@ fn parse_docker_dnat_line(line: &str) -> Option<DockerExposure> {
         return None;
     }
     let target = target_raw.unwrap_or_default();
-    let target_port = iptables_raw_port(&target);
+    let (_, target_port) = split_destination(&target);
     let bind = positive_dest
         .iter()
         .find(|v| !is_loopback_destination(v))
@@ -766,6 +770,57 @@ fn iptables_exposures_from_docker(output: &str) -> Result<Vec<DockerExposure>, S
     }
 }
 
+fn normalize_address(value: &str) -> String {
+    let value = value.trim().trim_matches('"');
+    if let Some((addr, prefix)) = value.split_once('/')
+        && matches!(prefix.trim(), "32" | "128")
+    {
+        return addr.trim().to_ascii_lowercase();
+    }
+    value.to_ascii_lowercase()
+}
+
+fn same_docker_route(exposure: &DockerExposure, rule: &DockerExposure) -> bool {
+    if normalize_protocol(&exposure.protocol) != normalize_protocol(&rule.protocol) {
+        return false;
+    }
+    match (exposure.host_port, rule.host_port) {
+        (Some(a), Some(b)) if a == b => {}
+        _ => return false,
+    }
+    normalize_address(&exposure.bind) == normalize_address(&rule.bind)
+}
+
+fn fill_missing_destinations(ctx: &Ctx<'_>, exposures: &mut [DockerExposure]) {
+    if !exposures.iter().any(|e| e.target.is_empty()) {
+        return;
+    }
+    let Ok(out) = run_cmd(ctx, IPTABLES, &NAT_DOCKER_ARGS) else {
+        return;
+    };
+    if out.status != Some(0) {
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Ok(rules) = iptables_exposures_from_docker(&text) else {
+        return;
+    };
+    for exposure in exposures.iter_mut().filter(|e| e.target.is_empty()) {
+        let mut destinations = rules
+            .iter()
+            .filter(|rule| same_docker_route(exposure, rule))
+            .map(|rule| split_destination(&rule.target));
+        let Some(first) = destinations.next() else {
+            continue;
+        };
+        if first.0.is_empty() || !destinations.all(|dest| dest == first) {
+            continue;
+        }
+        exposure.target = format_target(&first.0, first.1);
+        exposure.target_port = first.1;
+    }
+}
+
 fn chain_missing(out: &CmdOutput) -> bool {
     if out.status == Some(0) {
         return false;
@@ -791,8 +846,9 @@ fn detect_docker(ctx: &Ctx<'_>) -> Result<DockerOutcome, Vec<CmdFailure>> {
     match run_cmd(ctx, NFT, &NFT_ARGS) {
         Ok(out) if out.status == Some(0) => match parse_nft_json(&out.stdout) {
             Ok(ruleset) => {
-                let exposures = docker_exposures_from_nft(&ruleset);
+                let mut exposures = docker_exposures_from_nft(&ruleset);
                 if !exposures.is_empty() {
+                    fill_missing_destinations(ctx, &mut exposures);
                     return Ok(DockerOutcome::Exposed(exposures));
                 }
                 nft_clean = Some(vec![

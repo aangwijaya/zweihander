@@ -9,7 +9,9 @@ pub mod app;
 pub mod ci;
 pub mod cli;
 pub mod context;
+#[cfg_attr(windows, path = "host_windows.rs")]
 pub mod host;
+pub mod os;
 pub mod scan;
 pub mod text;
 pub mod theme;
@@ -35,7 +37,10 @@ pub const EXIT_ERROR: u8 = 3;
 pub fn run(args: &[String]) -> u8 {
     let command = match cli::parse(args) {
         Ok(Parsed::Run(command)) => command,
-        Ok(Parsed::Help) => return print_stdout(cli::HELP),
+        Ok(Parsed::Help) => {
+            let more = if cfg!(windows) { os::WINDOWS_HELP } else { "" };
+            return print_stdout(&format!("{}{more}", cli::HELP));
+        }
         Ok(Parsed::Version) => {
             return print_stdout(&format!("zwei {}\n", env!("CARGO_PKG_VERSION")));
         }
@@ -44,6 +49,11 @@ pub fn run(args: &[String]) -> u8 {
             return EXIT_ARG;
         }
     };
+
+    if let Some(why) = os::unavailable(&command) {
+        eprintln!("{why}");
+        return EXIT_ARG;
+    }
 
     let interactive =
         command.wants_tui() && io::stdout().is_terminal() && io::stdin().is_terminal();
@@ -74,11 +84,14 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
         }
         Mode::Host => scan::scan_host(command, io::stdin().is_terminal())?,
         Mode::Default => {
-            let mut reports = vec![scan::scan_coding_agents(
-                command.lang,
-                command.shell_history,
-                command.allow_root,
-            )?];
+            let mut reports = Vec::new();
+            if cfg!(unix) {
+                reports.push(scan::scan_coding_agents(
+                    command.lang,
+                    command.shell_history,
+                    command.allow_root,
+                )?);
+            }
             let here = Path::new(".");
             if scan::in_git_repo(here) {
                 reports.push(scan::scan_code(

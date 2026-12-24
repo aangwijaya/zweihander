@@ -267,7 +267,7 @@ pub fn home_relative(path: &std::path::Path, home: Option<&std::path::Path>) -> 
         return if rest.as_os_str().is_empty() {
             "~".to_string()
         } else {
-            format!("~/{}", rest.display())
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
         };
     }
     path.display().to_string()

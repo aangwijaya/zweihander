@@ -238,7 +238,18 @@ impl App {
     pub fn on_events(&mut self, events: impl IntoIterator<Item = ScanEvent>) {
         let before = self.items.len();
         for event in events {
-            self.take(event);
+            self.take(None, event);
+        }
+        if self.items.len() != before {
+            self.refresh();
+        }
+    }
+
+    /// Take events tagged with the Area of the scan that sent them.
+    pub fn on_area_events(&mut self, events: impl IntoIterator<Item = (Area, ScanEvent)>) {
+        let before = self.items.len();
+        for (area, event) in events {
+            self.take(Some(area), event);
         }
         if self.items.len() != before {
             self.refresh();
@@ -253,14 +264,14 @@ impl App {
         }
     }
 
-    fn take(&mut self, event: ScanEvent) {
+    fn take(&mut self, area: Option<Area>, event: ScanEvent) {
         match event {
             ScanEvent::Started {
                 target,
                 total_rules,
                 ..
             } => {
-                let area = target_area(&target);
+                let area = area.unwrap_or_else(|| target_area(&target));
                 self.scanning = true;
                 if self.scan_started.is_none() {
                     self.scan_started = Some(Instant::now());
@@ -274,11 +285,13 @@ impl App {
                 rule_id,
                 rule_name,
             } => {
-                let area = if rule_id == CODE_PROGRESS_ID {
-                    Area::Code
-                } else {
-                    Area::CodingAgents
-                };
+                let area = area.unwrap_or_else(|| {
+                    if rule_id == CODE_PROGRESS_ID {
+                        Area::Code
+                    } else {
+                        Area::CodingAgents
+                    }
+                });
                 self.done.insert(area, index);
                 self.label = display_text(if rule_name.is_empty() {
                     &rule_id

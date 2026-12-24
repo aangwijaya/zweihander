@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, Lang, Location, Report, ScanEvent, Severity,
-    Status, Target,
+    Area, Category, Confidence, Exposure, Finding, HostInfo, Lang, Location, Report, ScanEvent,
+    Severity, Status, Target,
 };
 use zwei_tui::app::{App, ExportFormat};
 use zwei_tui::context::{APPLIED_CRYPTO_LONG, Context, REPO_IS_PUBLIC};
@@ -31,7 +32,7 @@ impl Dir {
         let root = std::env::temp_dir().join(format!("zwei-tui-{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Dir(std::fs::canonicalize(root).unwrap())
+        Dir(zwei_tui::os::plain(std::fs::canonicalize(root).unwrap()))
     }
 
     fn write(&self, rel: &str, contents: &str) -> PathBuf {
@@ -44,6 +45,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -113,12 +115,25 @@ fn agents_target() -> Target {
 }
 
 fn started(target: Target) -> ScanEvent {
+    started_total(target, 1)
+}
+
+fn started_total(target: Target, total_rules: usize) -> ScanEvent {
     ScanEvent::Started {
         target,
-        total_rules: 1,
+        total_rules,
         started_at: 1,
         zwei_version: "0".into(),
     }
+}
+
+fn host_target() -> Target {
+    Target::Host(HostInfo {
+        hostname: "EXAMPLE-host".into(),
+        os: "linux".into(),
+        kernel: "6.0".into(),
+        euid: 1000,
+    })
 }
 
 // ------------------------------------------------------------------ export
@@ -140,8 +155,11 @@ fn export_json_equals_report_and_markdown_equals_to_markdown() {
     assert_eq!(json, dir.0.join("zwei-toko-1764655260.json"));
     let back: Report = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
     assert_eq!(back, r);
-    let mode = std::fs::metadata(&json).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&json).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     let md = export(
         &dir.0,
@@ -157,8 +175,11 @@ fn export_json_equals_report_and_markdown_equals_to_markdown() {
         std::fs::read_to_string(&md).unwrap(),
         to_markdown(&r, Lang::Id)
     );
-    let mode = std::fs::metadata(&md).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&md).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -169,6 +190,7 @@ fn export_path_is_in_dir() {
     assert_eq!(p, PathBuf::from("/w/zwei-toko-7.json"));
 }
 
+#[cfg(unix)]
 #[test]
 fn export_never_overwrites_files_or_symlinks() {
     let dir = Dir::new("export-exist");
@@ -230,11 +252,14 @@ fn export_to_unwritable_dir_is_an_error() {
     let missing = dir.0.join("does-not-exist");
     assert!(export(&missing, "a", 1, &r, ExportFormat::Json, Lang::En).is_err());
 
-    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
-    // root can write anyway; then only the missing-dir case above applies.
-    let probe = std::fs::File::create(dir.0.join("probe"));
-    if probe.is_err() {
-        assert!(export(&dir.0, "a", 1, &r, ExportFormat::Markdown, Lang::En).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // root can write anyway; then only the missing-dir case above applies.
+        let probe = std::fs::File::create(dir.0.join("probe"));
+        if probe.is_err() {
+            assert!(export(&dir.0, "a", 1, &r, ExportFormat::Markdown, Lang::En).is_err());
+        }
     }
 }
 
@@ -254,7 +279,7 @@ fn os(args: &[String]) -> Vec<OsString> {
 #[test]
 fn editor_table() {
     let (home, root) = editor_repo();
-    let file = root.0.join("src/app.ts");
+    let file = root.0.join("src").join("app.ts");
     let f = file.display().to_string();
     for (ed, args) in [
         ("code", vec!["-g".to_string(), format!("{f}:12")]),
@@ -281,7 +306,7 @@ fn editor_table() {
 #[test]
 fn visual_wins_and_editor_args_are_kept() {
     let (home, root) = editor_repo();
-    let f = root.0.join("src/app.ts").display().to_string();
+    let f = root.0.join("src").join("app.ts").display().to_string();
     let cmd = editor_command(
         Some("code -w"),
         Some("vim"),
@@ -306,7 +331,7 @@ fn visual_wins_and_editor_args_are_kept() {
 #[test]
 fn no_shell_args_are_literal() {
     let (home, root) = editor_repo();
-    let f = root.0.join("src/app.ts").display().to_string();
+    let f = root.0.join("src").join("app.ts").display().to_string();
     let cmd = editor_command(
         None,
         Some("vim; rm -rf x"),
@@ -324,6 +349,7 @@ fn no_shell_args_are_literal() {
     assert_eq!(cmd.cwd, home.0);
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_outside_symlink_fifo_missing() {
     let (home, root) = editor_repo();
@@ -362,6 +388,9 @@ fn refuses_outside_symlink_fifo_missing() {
 fn odd_file_names_are_safe_absolute_paths() {
     let (home, root) = editor_repo();
     for name in ["-rf", "+1", "with space.ts", "new\nline.ts"] {
+        if cfg!(windows) && name.contains('\n') {
+            continue; // not a valid name there
+        }
         root.write(name, "x");
         let cmd = editor_command(None, Some("vim"), &home.0, &root.0, name, 9).unwrap();
         let path = root.0.join(name);
@@ -371,7 +400,7 @@ fn odd_file_names_are_safe_absolute_paths() {
         let mut joined = path.into_os_string();
         joined.push(":9");
         assert_eq!(cmd.args, vec![OsString::from("-g"), joined]);
-        assert!(cmd.args[1].to_string_lossy().starts_with('/'));
+        assert!(Path::new(&cmd.args[1]).is_absolute());
     }
 }
 
@@ -401,6 +430,145 @@ fn job(area: Area, ids: Vec<usize>) -> Job {
         }
         Ok(report(fs, target))
     })
+}
+
+#[test]
+fn host_progress_counts_for_the_host_area() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (sent_tx, sent_rx) = mpsc::channel::<()>();
+    let (end_tx, end_rx) = mpsc::channel::<()>();
+    let host = Job::new(Area::Host, Context::default(), move |emit| {
+        emit(started_total(host_target(), 40));
+        emit(ScanEvent::Progress {
+            index: 10,
+            rule_id: "host.ssh_config".into(),
+            rule_name: "SSH".into(),
+        });
+        sent_tx.send(()).unwrap();
+        end_rx.recv().unwrap();
+        Ok(report(vec![], host_target()))
+    });
+    app.start_scan();
+    scans.start(vec![host]);
+    sent_rx.recv().unwrap();
+    scans.poll(&mut app);
+    assert_eq!(app.area_progress(Area::Host), (10, 40));
+    assert_eq!(app.area_progress(Area::CodingAgents), (0, 0));
+    assert_eq!(app.progress(), (10, 40));
+    assert_eq!(app.progress_label(), "SSH");
+    end_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    assert!(!app.is_scanning());
+}
+
+#[test]
+fn host_and_coding_agents_progress_keep_their_areas() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (host_go_tx, host_go_rx) = mpsc::channel::<()>();
+    let (host_sent_tx, host_sent_rx) = mpsc::channel::<()>();
+    let (host_end_tx, host_end_rx) = mpsc::channel::<()>();
+    let (agents_sent_tx, agents_sent_rx) = mpsc::channel::<()>();
+    let (agents_end_tx, agents_end_rx) = mpsc::channel::<()>();
+    let host = Job::new(Area::Host, Context::default(), move |emit| {
+        emit(started_total(host_target(), 40));
+        host_go_rx.recv().unwrap();
+        emit(ScanEvent::Progress {
+            index: 30,
+            rule_id: "host.ssh_config".into(),
+            rule_name: "SSH".into(),
+        });
+        host_sent_tx.send(()).unwrap();
+        host_end_rx.recv().unwrap();
+        Ok(report(vec![], host_target()))
+    });
+    let agents = Job::new(Area::CodingAgents, Context::default(), move |emit| {
+        emit(started_total(agents_target(), 18));
+        emit(ScanEvent::Progress {
+            index: 5,
+            rule_id: "claude_code".into(),
+            rule_name: "Claude Code".into(),
+        });
+        agents_sent_tx.send(()).unwrap();
+        agents_end_rx.recv().unwrap();
+        Ok(report(vec![], agents_target()))
+    });
+    app.start_scan();
+    scans.start(vec![host, agents]);
+    agents_sent_rx.recv().unwrap();
+    host_go_tx.send(()).unwrap();
+    host_sent_rx.recv().unwrap();
+    scans.poll(&mut app);
+    assert_eq!(app.area_progress(Area::Host), (30, 40));
+    assert_eq!(app.area_progress(Area::CodingAgents), (5, 18));
+    assert_eq!(app.progress(), (35, 58));
+    let (host_done, host_total) = app.area_progress(Area::Host);
+    let (agents_done, agents_total) = app.area_progress(Area::CodingAgents);
+    assert!(host_done <= host_total && agents_done <= agents_total);
+    host_end_tx.send(()).unwrap();
+    agents_end_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+}
+
+#[test]
+fn rescan_drops_old_host_progress_when_it_arrives_late() {
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    let (old_ready_tx, old_ready_rx) = mpsc::channel::<()>();
+    let (old_go_tx, old_go_rx) = mpsc::channel::<()>();
+    let (old_late_tx, old_late_rx) = mpsc::channel::<()>();
+    let (old_end_tx, old_end_rx) = mpsc::channel::<()>();
+    let old = Job::new(Area::Host, Context::default(), move |emit| {
+        emit(started_total(host_target(), 40));
+        emit(ScanEvent::Progress {
+            index: 10,
+            rule_id: "host.ssh_config".into(),
+            rule_name: "SSH".into(),
+        });
+        old_ready_tx.send(()).unwrap();
+        old_go_rx.recv().unwrap();
+        emit(ScanEvent::Progress {
+            index: 30,
+            rule_id: "host.ssh_config".into(),
+            rule_name: "SSH".into(),
+        });
+        old_late_tx.send(()).unwrap();
+        old_end_rx.recv().unwrap();
+        Ok(report(vec![], host_target()))
+    });
+    app.start_scan();
+    scans.start(vec![old]);
+    old_ready_rx.recv().unwrap();
+    scans.poll(&mut app);
+    assert_eq!(app.area_progress(Area::Host), (10, 40));
+
+    let (new_sent_tx, new_sent_rx) = mpsc::channel::<()>();
+    let (new_end_tx, new_end_rx) = mpsc::channel::<()>();
+    let new = Job::new(Area::Code, Context::default(), move |emit| {
+        emit(started_total(code_target(), 60));
+        emit(ScanEvent::Progress {
+            index: 1,
+            rule_id: "code.file".into(),
+            rule_name: "src/a.ts".into(),
+        });
+        new_sent_tx.send(()).unwrap();
+        new_end_rx.recv().unwrap();
+        Ok(report(vec![], code_target()))
+    });
+    app.start_scan();
+    scans.start(vec![new]);
+    old_go_tx.send(()).unwrap();
+    old_late_rx.recv().unwrap();
+    new_sent_rx.recv().unwrap();
+    scans.poll(&mut app);
+    assert_eq!(app.area_progress(Area::Host), (0, 0));
+    assert_eq!(app.area_progress(Area::Code), (1, 60));
+    assert_eq!(app.progress(), (1, 60));
+    old_end_tx.send(()).unwrap();
+    new_end_tx.send(()).unwrap();
+    wait(&mut scans, &mut app);
+    assert_eq!(app.report().unwrap().targets.len(), 1);
 }
 
 #[test]
@@ -671,7 +839,7 @@ fn piped_stdout_is_text_without_escape_codes() {
     let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
         .arg("--allow-root")
         .current_dir(&repo.0)
-        .env("HOME", &home.0)
+        .env(zwei_tui::os::HOME, &home.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -705,7 +873,7 @@ fn run_in_pty(extra: &str) -> Option<(Option<i32>, String)> {
     let mut child = Command::new(script)
         .args(["-q", "-e", "-c", &cmd, "/dev/null"])
         .current_dir(&repo.0)
-        .env("HOME", &home.0)
+        .env(zwei_tui::os::HOME, &home.0)
         .env("SHELL", "/bin/sh")
         .env("TERM", "xterm-256color")
         .stdin(Stdio::piped())

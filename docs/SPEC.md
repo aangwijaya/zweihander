@@ -31,7 +31,7 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 - Eksploitasi sungguhan: menjalankan payload, reverse shell, cracking password, mengambil data, atau persistence. Sisi menyerang dibatasi pada verifikasi aman dan **Probe** non-destruktif ke **Verified Target**.
 - Web dashboard dan mode multi-server (fleet).
 - Auto-fix: Zweihander hanya menyarankan perbaikan, tidak pernah menjalankannya.
-- Host Scanner di luar Linux. `zwei` mendukung Linux, macOS, dan WSL; Windows native belum direncanakan.
+- Host Scanner di luar Linux, dan Coding Agents di Windows native. `zwei` mendukung Linux, macOS, dan WSL; di Windows native hanya Area Code ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)).
 - LLM di dalam Zweihander ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).
 - Telemetri, statistik pemakaian, atau koneksi apa pun yang tidak diminta user ([ADR 0007](adr/0007-tidak-ada-jaringan-kecuali-diminta.md)).
 
@@ -81,6 +81,7 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 2. `zwei-code` dan `zwei-coding-agent` dijalankan di thread terpisah. Setiap `ScanEvent` dikirim ke UI lewat `mpsc::channel`.
 3. Sebelum ditampilkan, `zwei` menerapkan `[context]` dari `zwei.toml` (koreksi **Assumption**) dan supresi.
 4. UI merakit `Report` secara bertahap, sehingga temuan muncul live selama scan.
+5. Di Windows native hanya Area Code yang jalan. Di luar repo git, `zwei` berhenti dengan exit code 2 dan menampilkan cara memindai folder.
 
 **Alur `zwei host` (v0.2)**
 
@@ -245,7 +246,7 @@ pub enum ScanEvent {
 | `kernel.kptr_restrict = 0`, SUID tak dikenal | `local` | — |
 | Key exchange TLS/SSH tanpa algoritma post-quantum hybrid | `network` | — |
 
-**Fingerprint.** Identitas Finding yang stabil antar-scan, dipakai untuk referensi jalur serangan, supresi, dan baseline CI. Nilainya SHA-256 (hex) dari gabungan berlabel berikut, dengan awalan versi `zwei-fp-v1`:
+**Fingerprint.** Identitas Finding yang stabil antar-scan, dipakai untuk referensi jalur serangan, supresi, dan baseline CI. Nilainya SHA-256 (hex) dari gabungan berlabel berikut, dengan awalan versi `zwei-fp-v1`. Teks file dipindai dengan akhir baris LF (CRLF diubah dulu), supaya nilainya sama di semua platform:
 
 - **Code:** `rule_id` + path file + isi yang cocok (dinormalkan: spasi di ujung dibuang). Nomor baris tidak ikut. Rename file atau secret yang dirotasi menghasilkan Finding baru. Kalau isi yang cocok adalah secret berentropi rendah (< 4.0 bit/karakter atau panjang < 20), yang dipakai adalah versi termask + panjangnya, supaya password lemah tidak bisa ditebak dari hash; rotasi secret seperti itu tidak terdeteksi sebagai Finding baru ([ADR 0009](adr/0009-fingerprint-secret-lemah-memakai-versi-termask.md)).
 - **Coding Agents dan Host:** `rule_id` + user (kalau ada) + key atau path config.
@@ -298,6 +299,7 @@ Host Scanner berjalan sebagai root, dan semua Area membaca secret, jadi setiap b
 5. **Membaca file milik user lain (`safe_read`).** Saat jalan sebagai root dan membaca file di home user lain: `lstat` (harus file biasa, bukan symlink), `open`, `fstat` dari handle yang terbuka, bandingkan `(dev, ino)` dengan hasil `lstat`, dan pastikan pemiliknya user tersebut atau root. Kalau salah satu gagal, Rule berstatus `skipped` dengan alasannya. Tanpa `libc`, cukup `std::fs` dan `MetadataExt`.
 6. **Walk filesystem:** jangan ikuti symlink, tetap di device yang sama dengan root walk, dan batasi jumlah entri (±300 ribu per root). Setiap nama hard link diperiksa sebagai file sendiri, karena banyak Rule bergantung pada nama dan lokasi file; di Area Code maksimal 100 nama per `(dev, ino)`.
    **Coverage:** setiap scan Code mencatat apa yang tidak diperiksa. *Partial* kalau ada teks yang terlewat: file teks di atas 1 MiB, file yang tidak bisa dibaca atau bukan UTF-8, entri ZIP yang tidak bisa dibaca, atau batas entri, kedalaman, atau nama tercapai. File biner (juga yang di atas 1 MiB), minified, dan symlink hanya dihitung. Yang dikecualikan sejak awal (`.gitignore`, `.git`, `node_modules`, `vendor`, `dist`, `build`) tidak dihitung, dan repo git bersarang punya Finding `skipped` sendiri. *Unknown* kalau laporan tidak mencatatnya. Coverage tidak mengubah Finding, Fingerprint, atau `--fail-on`.
+   **Windows native ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)):** file dibuka tanpa mengikuti link (`FILE_FLAG_OPEN_REPARSE_POINT`), lalu dipastikan file biasa, untuk walk maupun `safe_read`. Junction diperlakukan seperti symlink. Pengecekan pemilik, penolakan root, dan batas 100 nama tidak berlaku, karena Windows tidak punya uid dan `(dev, ino)`. File yang isinya hanya ada di cloud tidak dibaca dan dihitung `unreadable`. Path di laporan selalu memakai `/`, supaya Rule, supresi, dan Fingerprint sama di semua platform.
 7. **Batasi sumber daya:** batas kedalaman dan jumlah entri saat walk; potong evidence panjang (maks. ±50 baris + "… and N more").
 8. **Tanpa `unsafe`.** `#![forbid(unsafe_code)]` di semua crate. Baca euid dari `/proc/self/status`, bukan lewat `libc`.
 9. **Dependency minimal di Host Scanner:** hanya `zwei-core`, `zwei-coding-agent`, `serde`, `serde_json`, dan `toml` (untuk config Coding Agent seperti `~/.codex/config.toml`). Crate baru harus disetujui. CI menjalankan `cargo audit` dan `cargo deny`.
@@ -626,7 +628,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 | `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo). Tanpa shell, dijalankan dari folder home supaya config editor di repo tidak ikut termuat, dan hanya untuk file biasa di dalam repo |
 | `r` | Scan ulang dengan mode yang sama |
 | `R` | Hanya di `zwei host`: scan ulang dengan sudo (suspend TUI → `sudo -v` → kembali) |
-| `e` | Menu ekspor: Markdown atau JSON, di direktori kerja (file baru bermode 0600, tidak pernah menimpa) |
+| `e` | Menu ekspor: Markdown atau JSON, di direktori kerja (file baru bermode 0600, tidak pernah menimpa; di Windows memakai izin foldernya) |
 | `?` | Popup bantuan, konteks yang diterapkan, dan supresi |
 | `q`, `Ctrl+C` | Keluar |
 
@@ -657,6 +659,8 @@ zwei --report FILE                      # buka laporan tanpa scan
 ```
 
 **Opsi umum:** `--format text|json|md|sarif|html` dan `-o FILE` (tanpa `--format`, `zwei` membuka TUI; kalau stdout bukan terminal, atau ada `-o`, `--fail-on`, atau `--baseline`, hasilnya teks), `--fail-on <severity>`, `--baseline FILE`, `--lang en|id` (default `en`), `--no-mouse`, `-h`, `-V`.
+
+**Windows native:** `zwei coding-agents` dan `zwei host` berhenti dengan exit code 2 dan pesan yang menyarankan WSL. Folder home berasal dari `%USERPROFILE%`.
 
 **Mode CI (setara TUI sejak v0.1)**
 
@@ -804,6 +808,9 @@ sudo install -o root -g root -m 0755 target/release/zwei-host /usr/local/bin/
 rustup target add x86_64-unknown-linux-musl
 cargo build --release -p zwei-host --target x86_64-unknown-linux-musl
 ./target/release/zwei host --ssh user@server     # zwei-host harus sudah terpasang di server
+
+# Windows (PowerShell, toolchain MSVC): CRT statis, supaya tidak butuh Visual C++ Redistributable
+$env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release --locked -p zwei-tui
 ```
 
 **Catatan WSL:** Host Scanner bisa jalan di WSL2, tetapi hasil SSH, firewall, dan sysctl di sana tidak mewakili server sungguhan. Uji di VM atau VPS Linux.
@@ -821,7 +828,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7. Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -831,6 +838,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M6 | Binary rilis Linux musl x86\_64 dan aarch64. macOS memakai `cargo install` dan diuji di CI. Rule Crypto post-quantum di Area Code ditarik dari v0.3 | Binary rilis macOS |
 | M6W | Semua item | URL repo GitHub sebagai input |
 | M7 | Semua item. `zwei host` hanya untuk host lokal. Binary `zwei-host` ikut di archive rilis Linux musl | `--ssh` (M8) |
+| M7W | Semua item | Coding Agents di Windows native, binary arm64, tanda tangan digital |
 
 ### v0.1
 
@@ -919,6 +927,15 @@ Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, aku
 - [ ] `R` dari mode tanpa root berhasil scan ulang dengan sudo dan kembali ke TUI tanpa artefak di layar.
 - [ ] `firewall.docker_bypass` terdeteksi di testbed dengan UFW aktif dan container yang mem-publish port.
 - [ ] `ssh.config` → `KexAlgorithms` dan `ssh.host_keys` diuji dengan contoh: OpenSSH < 9.0, `KexAlgorithms` tanpa algoritma PQ, dan default OpenSSH ≥ 10.0.
+
+**M7W — `zwei code` di Windows native ([ADR 0012](adr/0012-windows-native-hanya-area-code.md))**
+
+- [ ] Untuk repo yang sama, `zwei code` di Windows memberi Finding, Fingerprint, supresi, dan Coverage yang sama dengan Linux (test di CI Windows terhadap hasil yang tersimpan); baseline dari satu platform berlaku di platform lain.
+- [ ] Symlink, junction, dan link buatan WSL tidak pernah diikuti, juga kalau ditukar di antara pengecekan dan pembukaan file (test).
+- [ ] File yang isinya hanya ada di cloud tidak dibaca dan tercatat di Coverage.
+- [ ] TUI, ekspor, `x`, `--report`, `--baseline`, `-o`, dan `--fail-on` bekerja; `zwei coding-agents` dan `zwei host` berhenti dengan exit code 2 dan pesan yang jelas.
+- [ ] CI menjalankan test `zwei-core`, `zwei-code`, dan `zwei-tui` di Windows pada setiap push ke `dev` dan `main`.
+- [ ] Release berisi `zwei-<tag>-x86_64-pc-windows-msvc.zip` yang jalan tanpa Visual C++ Redistributable, tercantum di `SHA256SUMS`, dan punya attestation. README menyebut cakupan Windows dan peringatan SmartScreen.
 
 **M8 — Mode SSH**
 

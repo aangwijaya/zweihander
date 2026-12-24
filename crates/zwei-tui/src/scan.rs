@@ -1,12 +1,12 @@
 //! Running scans and reading saved Reports.
 
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zwei_code::rules::{Rule, load_rules};
 use zwei_code::{ScanError, ScanOpts, scan_codebase};
+#[cfg(unix)]
 use zwei_coding_agent::{ScanOpts as AgentOpts, platform, scan_home};
 use zwei_core::safe_read::{ReadOpts, safe_read};
 use zwei_core::summary::area_name;
@@ -104,7 +104,22 @@ pub fn scan_coding_agents(
     scan_coding_agents_with(lang, shell_history, allow_root, &mut |_| {})
 }
 
+/// Not available on Windows; `crate::run` refuses the modes that need it.
+#[cfg(not(unix))]
+fn scan_coding_agents_with(
+    _lang: Lang,
+    _shell_history: bool,
+    _allow_root: bool,
+    _emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, Failure> {
+    Err(Failure::new(
+        EXIT_ARG,
+        "Coding Agents cannot be scanned on this platform yet",
+    ))
+}
+
 /// Like [`scan_coding_agents`], sending [`ScanEvent`]s to `emit`.
+#[cfg(unix)]
 fn scan_coding_agents_with(
     lang: Lang,
     shell_history: bool,
@@ -116,15 +131,8 @@ fn scan_coding_agents_with(
         .and_then(|text| zwei_code::euid_from_status(&text));
     zwei_code::check_root(euid, allow_root).map_err(|e| scan_failure(&e))?;
 
-    let home = match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => home,
-        _ => {
-            return Err(Failure::new(
-                EXIT_ERROR,
-                "$HOME must be set to an absolute path",
-            ));
-        }
-    };
+    let home = crate::os::home()
+        .ok_or_else(|| Failure::new(EXIT_ERROR, "$HOME must be set to an absolute path"))?;
     let meta = match std::fs::metadata(&home) {
         Ok(meta) if meta.is_dir() => meta,
         _ => {
@@ -150,11 +158,18 @@ fn scan_coding_agents_with(
         lang,
         shell_history,
     };
-    Ok(scan_home(&home, meta.uid(), &opts, emit))
+    Ok(scan_home(&home, crate::os::uid(&meta), &opts, emit))
+}
+
+/// The Host Scanner is for Linux; `crate::run` refuses `zwei host` on Windows.
+#[cfg(not(unix))]
+pub fn find_host_scanner(_command: &Command) -> Result<PathBuf, Failure> {
+    Err(Failure::new(EXIT_ARG, "zwei host is not available here"))
 }
 
 /// Find and check the Host Scanner for `zwei host`: refuses root without
 /// `--allow-root`; a missing or unsafe binary is exit 3 with install steps.
+#[cfg(unix)]
 pub fn find_host_scanner(command: &Command) -> Result<PathBuf, Failure> {
     zwei_code::check_root(host::euid(), command.allow_root).map_err(|e| scan_failure(&e))?;
     host::find_scanner(command.host_scanner.as_deref(), host::Trust::system())
@@ -224,7 +239,7 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| Failure::new(EXIT_ERROR, format!("{shown}: {}", e.kind())))?;
     let opts = ReadOpts {
-        owner: meta.uid(),
+        owner: crate::os::uid(&meta),
         max_bytes: MAX_REPORT_BYTES,
     };
     let bytes = safe_read(path, &opts)
@@ -304,9 +319,9 @@ impl Job {
     }
 }
 
-/// What a scan thread sends back, tagged with its generation.
+/// What a scan thread sends back, tagged with its generation and Area.
 enum Msg {
-    Event(u64, Box<ScanEvent>),
+    Event(u64, Area, Box<ScanEvent>),
     Done(u64, Area, Result<Report, String>),
 }
 
@@ -363,7 +378,7 @@ impl Scans {
                         if let ScanEvent::Finding { finding } = &mut event {
                             apply_to_finding(finding, context);
                         }
-                        let _ = events.send(Msg::Event(generation, Box::new(event)));
+                        let _ = events.send(Msg::Event(generation, area, Box::new(event)));
                     };
                     let result = match catch_unwind(AssertUnwindSafe(|| run(&mut emit))) {
                         Ok(Ok(mut report)) => {
@@ -404,10 +419,10 @@ impl Scans {
         let mut batch = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Event(g, event) if g == self.generation => batch.push(*event),
+                Msg::Event(g, area, event) if g == self.generation => batch.push((area, *event)),
                 Msg::Done(g, area, result) if g == self.generation => {
                     if !batch.is_empty() {
-                        app.on_events(std::mem::take(&mut batch));
+                        app.on_area_events(std::mem::take(&mut batch));
                     }
                     self.done(app, area, result);
                     changed = true;
@@ -416,7 +431,7 @@ impl Scans {
             }
         }
         if !batch.is_empty() {
-            app.on_events(batch);
+            app.on_area_events(batch);
             changed = true;
         }
         changed

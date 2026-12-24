@@ -5,7 +5,8 @@
 //! on the root device, every hard-link name of a file is checked as its own
 //! file (up to 100 names per `(dev, ino)`), and the number of entries and the
 //! depth are bounded. The walk is read-only; nothing in the scanned repo is
-//! executed.
+//! executed. On Windows, which has no `(dev, ino)`, there is no limit on names
+//! and files are opened without following links (ADR 0012).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -20,7 +21,7 @@ use ignore::WalkBuilder;
 use zwei_core::coverage::{NOT_UTF8, TOO_LARGE, TOO_MANY_NAMES, UNREADABLE};
 use zwei_core::{Coverage, MissedFile};
 
-use crate::select::{BINARY_SNIFF_BYTES, is_binary, is_minified, is_pruned_dir};
+use crate::select::{BINARY_SNIFF_BYTES, is_binary, is_minified, is_pruned_dir, report_path};
 pub use crate::select::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES, Skipped, WalkOpts,
 };
@@ -68,7 +69,7 @@ impl Walked {
             .missed
             .iter()
             .map(|(path, reason)| MissedFile {
-                path: path.to_string_lossy().into_owned(),
+                path: report_path(path),
                 reason: (*reason).to_string(),
             })
             .collect();
@@ -153,6 +154,8 @@ pub(crate) fn walk_with_tracked(
     let tracked: HashSet<PathBuf> = tracked.iter().filter_map(|p| normalize_rel(p)).collect();
     let nested_repos = Arc::new(Mutex::new(Vec::new()));
     let nested_flag = Arc::clone(&nested_repos);
+    let cloud_dirs = Arc::new(Mutex::new(Vec::new()));
+    let cloud_flag = Arc::clone(&cloud_dirs);
     let root_for_filter = root.to_path_buf();
 
     let mut builder = WalkBuilder::new(root);
@@ -175,6 +178,18 @@ pub(crate) fn walk_with_tracked(
                 return true;
             }
             let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            // Listing a folder that is only stored online would download it.
+            if is_dir && !is_pruned_dir(entry.file_name()) && is_cloud_only_entry(entry) {
+                let rel = entry
+                    .path()
+                    .strip_prefix(&root_for_filter)
+                    .unwrap_or_else(|_| entry.path());
+                cloud_flag
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(rel.to_path_buf());
+                return false;
+            }
             // Prune directories we never scan. This comes before the depth
             // limit: a pruned directory below it is not a missed one.
             if is_dir && is_pruned_dir(entry.file_name()) {
@@ -319,6 +334,10 @@ pub(crate) fn walk_with_tracked(
     }
 
     walked.files.sort();
+    let cloud = std::mem::take(&mut *cloud_dirs.lock().unwrap_or_else(|e| e.into_inner()));
+    for rel in cloud {
+        walked.unreadable(rel, UNREADABLE);
+    }
     walked.missed.sort();
     let mut nested = nested_repos.lock().unwrap_or_else(|e| e.into_inner());
     walked.nested_repos = std::mem::take(&mut *nested);
@@ -341,15 +360,11 @@ fn normalize_rel(path: &Path) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Opens `path` once, checks that the open file is the one the walk saw
-/// (same `(dev, ino)`), and reads at most `limit` bytes. `None` when it cannot
-/// be read or was swapped, e.g. for a symlink.
+/// Opens `path` once, checks that the open file is the one the walk saw, and
+/// reads at most `limit` bytes. `None` when it cannot be read, was swapped,
+/// e.g. for a symlink, or is only stored online.
 fn read_start(path: &Path, seen: &std::fs::Metadata, limit: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let opened = file.metadata().ok()?;
-    if !opened.is_file() || file_id(&opened) != file_id(seen) {
-        return None;
-    }
+    let file = open_seen(path, seen)?;
     let mut content = Vec::new();
     file.take(limit).read_to_end(&mut content).ok()?;
     Some(content)
@@ -377,7 +392,7 @@ pub fn read_files(root: &Path, walked: &mut Walked, max: u64) -> Vec<(String, St
             Some(name) => read_file(&root.join(&rel), max)
                 .ok_or(UNREADABLE)
                 .and_then(|bytes| String::from_utf8(bytes).map_err(|_| NOT_UTF8))
-                .map(|text| (name.to_string(), text)),
+                .map(|text| (report_path(Path::new(name)), text)),
         };
         match text {
             Ok(file) => {
@@ -388,6 +403,38 @@ pub fn read_files(root: &Path, walked: &mut Walked, max: u64) -> Vec<(String, St
         }
     }
     files
+}
+
+/// Opens the regular file that `seen` describes: same `(dev, ino)`.
+#[cfg(not(windows))]
+fn open_seen(path: &Path, seen: &std::fs::Metadata) -> Option<File> {
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    (opened.is_file() && file_id(&opened) == file_id(seen)).then_some(file)
+}
+
+/// Opens the regular file that `seen` describes, never a link.
+#[cfg(windows)]
+fn open_seen(path: &Path, seen: &std::fs::Metadata) -> Option<File> {
+    use zwei_core::windows::{is_cloud_only, open_file, stamp};
+    if is_cloud_only(seen) {
+        return None;
+    }
+    let file = open_file(path).ok()??;
+    let opened = file.metadata().ok()?;
+    (stamp(&opened) == stamp(seen)).then_some(file)
+}
+
+#[cfg(windows)]
+fn is_cloud_only_entry(entry: &ignore::DirEntry) -> bool {
+    entry
+        .metadata()
+        .is_ok_and(|meta| zwei_core::windows::is_cloud_only(&meta))
+}
+
+#[cfg(not(windows))]
+fn is_cloud_only_entry(_entry: &ignore::DirEntry) -> bool {
+    false
 }
 
 /// Identity of a file for name counting and swap checks: `(dev, ino)` on Unix.

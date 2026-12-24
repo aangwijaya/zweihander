@@ -1,0 +1,20 @@
+{
+  "nftables": [
+    {"table": {"family": "ip", "name": "nat"}},
+    {"chain": {"family": "ip", "table": "nat", "name": "DOCKER"}},
+    {
+      "rule": {
+        "family": "ip",
+        "table": "nat",
+        "chain": "DOCKER",
+        "expr": [
+          {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": "10.97.0.7"}},
+          {"match": {"op": "!=", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}},
+          {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 8080}},
+          {"counter": {"packets": 0, "bytes": 0}},
+          {"xt": {"type": "target", "name": "DNAT"}}
+        ]
+      }
+    }
+  ]
+}

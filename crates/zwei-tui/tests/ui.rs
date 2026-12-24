@@ -1038,6 +1038,7 @@ fn detail_scrolls_to_the_last_wrapped_row() {
 
 // ---- Header shows the scanned repo, not the path as typed ----
 
+#[cfg(unix)]
 #[test]
 fn home_relative_shortens_only_paths_inside_home() {
     use std::path::Path;

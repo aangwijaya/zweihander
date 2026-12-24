@@ -286,6 +286,7 @@ fn scan_codebase_skips_unreadable_special_files() {
     );
 }
 
+#[cfg(unix)]
 /// Skipped open-command Findings of a scan, as `(file, evidence)`.
 fn skipped_of(report: &zwei_core::Report) -> Vec<(String, String)> {
     report

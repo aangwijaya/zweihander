@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +26,7 @@ use zwei_core::{Area, Lang, Report, Target};
 use crate::app::{Action, App, ExportFormat, Panel};
 use crate::cli::{Command, Mode};
 use crate::host;
+use crate::os;
 use crate::scan::{self, Job, Scans};
 use crate::ui::{self, Areas, Hit};
 use crate::{EXIT_ERROR, EXIT_OK};
@@ -81,7 +81,7 @@ pub fn export_path(dir: &Path, name: &str, unix: u64, format: ExportFormat) -> P
 
 /// Write `report` into a new file in `dir` and return its path.
 ///
-/// The file is created with `create_new` and mode `0600`, so an existing
+/// The file is created with `create_new` and, except on Windows, mode `0600`, so an existing
 /// file or symlink is never written through; when the name is taken,
 /// `-2` … `-9` is added. JSON is the Report as is; Markdown is
 /// [`to_markdown`].
@@ -106,12 +106,9 @@ pub fn export(
         } else {
             dir.join(format!("zwei-{}-{unix}-{n}.{ext}", safe_name(name)))
         };
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = match os::private(&mut options).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Export failed: {}: {e}", path.display())),
@@ -175,11 +172,7 @@ pub fn editor_command(
         s.push(format!(":{line}"));
         s
     };
-    let base = Path::new(&program)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    match base {
+    match os::program_name(&program).as_str() {
         "code" | "code-insiders" | "codium" | "cursor" => {
             args.push("-g".into());
             args.push(with_line());
@@ -222,7 +215,7 @@ fn checked_file(root: &Path, file: &str) -> Result<PathBuf, String> {
     if real != path || !real.starts_with(&root) {
         return Err(refuse("outside the scanned folder"));
     }
-    Ok(real)
+    Ok(os::plain(real))
 }
 
 // ---------------------------------------------------------------- terminal
@@ -254,7 +247,7 @@ pub fn run(command: &Command) -> Option<u8> {
     let mut host_run = None;
     let (saved, root) = match &command.mode {
         Mode::Report { file } => (Some(scan::read_report(file).ok()?), None),
-        Mode::Code { path } => (None, std::fs::canonicalize(path).ok()),
+        Mode::Code { path } => (None, std::fs::canonicalize(path).ok().map(os::plain)),
         Mode::CodingAgents => (None, None),
         Mode::Host => {
             // A missing or unsafe Host Scanner: the text path prints why.
@@ -272,7 +265,8 @@ pub fn run(command: &Command) -> Option<u8> {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
                 .then(|| std::fs::canonicalize(here).ok())
-                .flatten();
+                .flatten()
+                .map(os::plain);
             (None, root)
         }
     };
@@ -354,7 +348,7 @@ fn export_name(saved: Option<&Report>, root: Option<&Path>) -> String {
             _ => {}
         }
     }
-    std::env::var_os("HOME")
+    std::env::var_os(os::HOME)
         .and_then(|h| PathBuf::from(h).file_name().map(|n| n.to_owned()))
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -384,11 +378,13 @@ fn start_scans(app: &mut App, scans: &mut Scans, session: &Session<'_>) {
             command.allow_root,
         )),
         Mode::Default => {
-            jobs.push(Job::coding_agents(
-                command.lang,
-                command.shell_history,
-                command.allow_root,
-            ));
+            if cfg!(unix) {
+                jobs.push(Job::coding_agents(
+                    command.lang,
+                    command.shell_history,
+                    command.allow_root,
+                ));
+            }
             let here = Path::new(".");
             if scan::in_git_repo(here) {
                 match code(here, None) {
@@ -418,7 +414,7 @@ fn event_loop(
 ) -> io::Result<u8> {
     let mut app = App::new();
     if let Some(root) = &session.root {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = os::home();
         app.set_code_root(ui::home_relative(root, home.as_deref()));
     }
     let mut scans = Scans::new();
@@ -551,11 +547,8 @@ fn edit(
         app.notify("No scanned folder to open files from");
         return Ok(());
     };
-    let Some(home) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|h| h.is_absolute())
-    else {
-        app.notify("$HOME must be set to an absolute path");
+    let Some(home) = os::home() else {
+        app.notify(&format!("${} must be set to an absolute path", os::HOME));
         return Ok(());
     };
     let visual = std::env::var("VISUAL").ok();
