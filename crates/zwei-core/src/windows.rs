@@ -50,8 +50,8 @@ pub fn open_file(path: &Path) -> io::Result<Option<File>> {
     File::open(path).map(Some)
 }
 
-/// What stands in for `(dev, ino)`: a file that was replaced differs in at
-/// least one of these. [`open_file`] is what keeps links out.
+/// What stands in for `(dev, ino)`. A regular file of the same size written in
+/// the same clock tick is not noticed; [`open_file`] is what keeps links out.
 pub fn stamp(meta: &Metadata) -> (u64, u64, u64) {
     (
         meta.creation_time(),

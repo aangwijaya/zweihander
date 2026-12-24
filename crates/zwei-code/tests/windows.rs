@@ -62,6 +62,7 @@ fn a_file_replaced_after_the_walk_by_a_link_is_not_read() {
     let file = tmp.root().join("src").join("ok.txt");
     std::fs::remove_file(&file).expect("remove");
     if !mklink(&[], &file, &tmp.0.join("outside").join("secret.txt")) {
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test");
         eprintln!("skipping: creating a symlink needs a privilege");
         return;
     }

@@ -59,6 +59,7 @@ fn symlink(target: &Path, link: &Path) -> bool {
     #[cfg(windows)]
     if let Err(e) = std::os::windows::fs::symlink_file(target, link) {
         assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test");
         eprintln!("skipping: creating a symlink needs a privilege");
         return false;
     }
@@ -165,7 +166,9 @@ fn file_swapped_between_lstat_and_open_is_detected() {
     let file = s.path().join("config");
     let uid = write(&file, b"original");
     let other = s.path().join("other");
-    write(&other, b"attacker");
+    // Another size: on Windows, two files of the same size written in the same
+    // clock tick look the same. Links are what matters there (see below).
+    write(&other, b"put there by an attacker");
 
     let mut called = false;
     let err = safe_read_with_hook(&file, &opts(uid, 1024), || {
