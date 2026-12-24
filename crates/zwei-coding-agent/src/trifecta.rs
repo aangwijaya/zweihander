@@ -2,7 +2,7 @@
 //! the ability to act, in one Coding Agent. One Finding per installed Tool,
 //! always `fail`; the severity says how much stands in the way.
 
-use zwei_core::{Category, Exposure, Finding, Lang, Severity};
+use zwei_core::{Category, Confidence, Exposure, Finding, Lang, Severity};
 
 use crate::ScanOpts;
 use crate::profile::{AgentProfile, Approval, Sandbox};
@@ -21,8 +21,8 @@ pub const LETHAL_TRIFECTA: RuleDef = RuleDef {
         "Coding Agent menggabungkan data sensitif, konten tak tepercaya, dan kemampuan bertindak",
     ),
     description: (
-        "A prompt injection in content the Coding Agent reads can make it read sensitive files and act on them. Each missing condition, approval step, sandbox, or container isolation lowers the severity.",
-        "Prompt injection di konten yang dibaca Coding Agent dapat membuatnya membaca file sensitif lalu bertindak atasnya. Syarat yang hilang, langkah persetujuan, sandbox, atau isolasi container menurunkan severity.",
+        "A prompt injection in content the Coding Agent reads can make it read sensitive files and act on them. Each missing condition, approval step, sandbox, or container isolation lowers the severity. Critical needs both the approval and the sandbox to be known to be off; when either is unknown, the severity is at most High.",
+        "Prompt injection di konten yang dibaca Coding Agent dapat membuatnya membaca file sensitif lalu bertindak atasnya. Syarat yang hilang, langkah persetujuan, sandbox, atau isolasi container menurunkan severity. Critical hanya kalau persetujuan dan sandbox terbukti mati; kalau salah satunya tidak diketahui, severity paling tinggi High.",
     ),
     remediation: (
         "Turn on the sandbox, require approval for shell commands, or run the Coding Agent in a container or VM.",
@@ -33,7 +33,9 @@ pub const LETHAL_TRIFECTA: RuleDef = RuleDef {
 pub const RULES: &[RuleDef] = &[LETHAL_TRIFECTA];
 
 /// Severity from the conditions: starts at `Critical`, each reduction in the
-/// table lowers one level, never below `Low`.
+/// table lowers one level, never below `Low`. `Critical` needs both the
+/// approval and the sandbox known to be off; when one of them is `Unknown`,
+/// the result is `High`.
 pub fn severity(
     approval: Approval,
     sandbox: Sandbox,
@@ -59,11 +61,16 @@ pub fn severity(
     if container {
         drop += 1;
     }
-    match drop {
+    let sev = match drop {
         0 => Severity::Critical,
         1 => Severity::High,
         2 => Severity::Medium,
         _ => Severity::Low,
+    };
+    if sev == Severity::Critical && (approval == Approval::Unknown || sandbox == Sandbox::Unknown) {
+        Severity::High
+    } else {
+        sev
     }
 }
 
@@ -173,6 +180,9 @@ pub fn check(
             }
             for a in &p.assumptions {
                 b = b.assume(a);
+            }
+            if p.approval == Approval::Unknown || p.sandbox == Sandbox::Unknown {
+                b = b.confidence(Confidence::Low);
             }
             let mut f = b.fail();
             // One Finding per Coding Agent: without the name, a report shows
