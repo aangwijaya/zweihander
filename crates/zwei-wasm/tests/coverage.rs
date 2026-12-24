@@ -768,6 +768,34 @@ fn large_deflated_entries_are_classified_from_the_first_8_kib() {
 }
 
 #[test]
+fn a_corrupt_entry_over_1_mib_is_missed_not_binary() {
+    // Not a deflate stream: its first 8 KiB cannot be read.
+    let mut entry = ZipSpec::deflated("big.js", vec![b'x'; 1024 * 1024 + 1]);
+    entry.raw = vec![0xff; 20_000];
+    let report = zip_from_specs(&[stored_entry("ok.js", "x\n"), entry]);
+    let (files, coverage) = codebase_target(&report);
+    assert_eq!(files, 1);
+    assert_eq!(coverage.state, CoverageState::Partial);
+    assert_eq!(coverage.skipped, expected_skipped(&[("archive", 1)]));
+    assert_eq!(coverage.missed.len(), 1);
+    assert_eq!(coverage.missed[0].path, "big.js");
+    assert_eq!(coverage.missed[0].reason, "unreadable in the archive");
+}
+
+#[test]
+fn a_file_reported_twice_counts_once() {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_file("latin.py", b"caf\xe9").expect("file");
+    scanner.add_unread_file("latin.py").expect("unread");
+    scanner.add_unread_file("locked.js").expect("unread");
+    scanner.add_unread_file("locked.js").expect("unread");
+    scanner.add_large_file("locked.js", b"x").expect("large");
+    let (_, coverage) = codebase_target(&parse_report(&scanner.finish().expect("finish")));
+    assert_eq!(coverage.skipped, expected_skipped(&[("unreadable", 2)]));
+    assert_eq!(coverage.missed.len(), 2);
+}
+
+#[test]
 fn zip_symlinks_and_duplicate_names_count_only_in_reach() {
     for prefix in ["", "demo-main/"] {
         let reach = zip_from_specs(&[

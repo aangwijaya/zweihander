@@ -91,6 +91,7 @@ export const TEXT: Record<string, UiText> = {
   "report.complete": { en: "Scan complete.", id: "Pemindaian selesai." },
   "report.appliedContext": { en: "Applied context", id: "Konteks yang diterapkan" },
   "report.suppressedCount": { en: "Suppressed Findings: {count}", id: "Finding yang disupresi: {count}" },
+  "report.coverage": { en: "Coverage: {text}", id: "Coverage: {text}" },
   "report.notChecked": { en: "Not checked", id: "Tidak diperiksa" },
   "filter.severity": { en: "Severity", id: "Severity" },
   "filter.allSeverities": { en: "All severities", id: "Semua severity" },

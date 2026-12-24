@@ -1285,7 +1285,7 @@ function renderCoverage(info: CoverageInfo, source: ReportSource): void {
     return;
   }
   reportCoverageBox.hidden = false;
-  reportCoverageText.textContent = info.text;
+  reportCoverageText.textContent = t("report.coverage", { text: info.text });
   reportMissedList.replaceChildren();
   for (const missed of info.missed) {
     const item = makeElement("li");
