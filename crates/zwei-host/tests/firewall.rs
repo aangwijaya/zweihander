@@ -44,6 +44,14 @@ fn nft_runner(fixture_name: &str) -> CannedRunner {
     CannedRunner::new().with(NFT, args, &body)
 }
 
+fn nft_and_nat_runner(nft_fixture: &str, nat_fixture: &str) -> CannedRunner {
+    let nft_body = fixture_bytes(nft_fixture);
+    let nat_body = fixture_bytes(nat_fixture);
+    CannedRunner::new()
+        .with(NFT, &NFT_ARGS, &nft_body)
+        .with(IPTABLES, &NAT_DOCKER_ARGS, &nat_body)
+}
+
 fn run_with(id: &str, runner: &CannedRunner, euid: u32, lang: Lang) -> Vec<Finding> {
     let root = temp_dir("firewall-run");
     let ctx = Ctx::for_test(root, euid, runner).with_lang(lang);
@@ -857,6 +865,343 @@ fn docker_bypass_default_port_hint_is_bilingual() {
     assert!(en_ev.contains("container port 5432 is the default port of PostgreSQL"));
     assert!(id_ev.contains("port container 6379 adalah port default Redis"));
     assert!(id_ev.contains("port container 5432 adalah port default PostgreSQL"));
+    assert!(!id_ev.contains("container port 6379 is the default port"));
+    assert_ne!(en_ev, id_ev);
+}
+
+#[test]
+fn docker_bypass_fills_xt_destination_and_hints_redis() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    assert_eq!(baseline.len(), 1, "{baseline:#?}");
+    assert_eq!(baseline[0].status, Status::Fail, "{baseline:#?}");
+    assert!(
+        evidence(&baseline).contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT ?"),
+        "{baseline:#?}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner("ubuntu2404_docker_xt.json", "iptables_xt_redis.txt"),
+        0,
+    );
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert_eq!(f.severity, Severity::High, "{f:#?}");
+    assert_eq!(f.fingerprint, baseline[0].fingerprint);
+    let ev = evidence(&findings);
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:6379"),
+        "{ev}"
+    );
+    assert!(
+        ev.contains("container port 6379 is the default port of Redis"),
+        "{ev}"
+    );
+    assert!(!ev.contains("DNAT ?"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_fills_xt_destination_without_hint_for_port_80() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner("ubuntu2404_docker_xt.json", "iptables_xt_http.txt"),
+        0,
+    );
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert_eq!(f.severity, Severity::High, "{f:#?}");
+    assert_eq!(f.fingerprint, baseline[0].fingerprint);
+    let ev = evidence(&findings);
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:80"),
+        "{ev}"
+    );
+    assert!(!ev.contains("default port"), "{ev}");
+    assert!(!ev.contains("container port"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_matches_32_prefix_and_keeps_nft_address_in_key() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt_daddr.json"),
+        0,
+    );
+    assert_eq!(baseline.len(), 1, "{baseline:#?}");
+    assert_eq!(baseline[0].status, Status::Fail, "{baseline:#?}");
+    assert!(
+        evidence(&baseline).contains("nftables nat/DOCKER: tcp 10.97.0.7:8080 -> DNAT ?"),
+        "{baseline:#?}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner(
+            "ubuntu2404_docker_xt_daddr.json",
+            "iptables_xt_daddr_redis.txt",
+        ),
+        0,
+    );
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    let f = &findings[0];
+    assert_eq!(f.status, Status::Fail, "{f:#?}");
+    assert_eq!(f.severity, Severity::High, "{f:#?}");
+    assert_eq!(f.fingerprint, baseline[0].fingerprint);
+    let ev = evidence(&findings);
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 10.97.0.7:8080 -> DNAT 172.17.0.2:6379"),
+        "{ev}"
+    );
+    assert!(
+        ev.contains("container port 6379 is the default port of Redis"),
+        "{ev}"
+    );
+    assert!(!ev.contains("10.97.0.7/32"), "{ev}");
+    assert!(!ev.contains("DNAT ?"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_leaves_xt_destination_unknown_when_iptables_route_differs() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner("ubuntu2404_docker_xt.json", "iptables_xt_nonmatch.txt"),
+        0,
+    );
+    assert_eq!(findings, baseline, "{findings:#?}");
+    let ev = evidence(&findings);
+    assert!(ev.contains("0.0.0.0:8080 -> DNAT ?"), "{ev}");
+    assert!(!ev.contains("default port"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_leaves_xt_destination_unknown_when_matching_destinations_differ() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner(
+            "ubuntu2404_docker_xt.json",
+            "iptables_xt_two_destinations.txt",
+        ),
+        0,
+    );
+    assert_eq!(findings, baseline, "{findings:#?}");
+    let ev = evidence(&findings);
+    assert!(ev.contains("0.0.0.0:8080 -> DNAT ?"), "{ev}");
+    assert!(!ev.contains("default port"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_ignores_xt_destination_lookup_failures() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    let nft_body = fixture_bytes("ubuntu2404_docker_xt.json");
+
+    let missing = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt.json"),
+        0,
+    );
+    assert_eq!(missing, baseline);
+
+    let failed_runner = CannedRunner::new()
+        .with(NFT, &NFT_ARGS, &nft_body)
+        .with_output(IPTABLES, &NAT_DOCKER_ARGS, permission_denied());
+    let failed = run("firewall.docker_bypass", &failed_runner, 0);
+    assert_eq!(failed, baseline, "{failed:#?}");
+    assert_eq!(failed[0].status, Status::Fail, "{failed:#?}");
+    assert_eq!(failed[0].severity, Severity::High, "{failed:#?}");
+
+    for name in ["iptables_xt_other_output.txt", "iptables_xt_garbage.txt"] {
+        let findings = run(
+            "firewall.docker_bypass",
+            &nft_and_nat_runner("ubuntu2404_docker_xt.json", name),
+            0,
+        );
+        assert_eq!(findings, baseline, "{name}: {findings:#?}");
+        assert_eq!(findings[0].status, Status::Fail, "{name}: {findings:#?}");
+        assert!(evidence(&findings).contains("DNAT ?"), "{name}");
+    }
+}
+
+#[test]
+fn docker_bypass_fills_only_xt_port_with_a_matching_iptables_rule() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_xt_two_ports.json"),
+        0,
+    );
+    let baseline_fails: Vec<&Finding> = baseline
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(baseline_fails.len(), 2, "{baseline:#?}");
+    assert!(
+        baseline_fails
+            .iter()
+            .all(|f| evidence(std::slice::from_ref(*f)).contains("DNAT ?")),
+        "{baseline:#?}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner(
+            "ubuntu2404_docker_xt_two_ports.json",
+            "iptables_xt_redis.txt",
+        ),
+        0,
+    );
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    for f in &fails {
+        assert_eq!(f.severity, Severity::High, "{f:#?}");
+        assert!(
+            baseline_fails
+                .iter()
+                .any(|b| b.fingerprint == f.fingerprint),
+            "fingerprint changed: {f:#?}"
+        );
+    }
+
+    let matched = fail_by_host_port(&fails, "8080");
+    let ev = evidence(std::slice::from_ref(matched));
+    assert!(ev.contains("DNAT 172.17.0.2:6379"), "{ev}");
+    assert!(
+        ev.contains("container port 6379 is the default port of Redis"),
+        "{ev}"
+    );
+
+    let unmatched = fail_by_host_port(&fails, "9090");
+    let ev = evidence(std::slice::from_ref(unmatched));
+    assert!(ev.contains("0.0.0.0:9090 -> DNAT ?"), "{ev}");
+    assert!(!ev.contains("default port"), "{ev}");
+    assert!(!ev.contains("172.17.0.2:6379"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_keeps_native_nft_destinations_unchanged() {
+    let without = run("firewall.docker_bypass", &nft_runner("docker_ufw.json"), 0);
+    let with_answers = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner(
+            "docker_ufw.json",
+            "iptables_xt_native_other_destinations.txt",
+        ),
+        0,
+    );
+    assert_eq!(with_answers, without, "{with_answers:#?}");
+    let ev = evidence(&with_answers);
+    assert!(ev.contains("172.17.0.2:80"), "{ev}");
+    assert!(ev.contains("172.17.0.3:6379"), "{ev}");
+    assert!(!ev.contains("172.17.0.9"), "{ev}");
+}
+
+#[test]
+fn docker_bypass_mixed_ruleset_fills_only_xt_destination() {
+    let baseline = run(
+        "firewall.docker_bypass",
+        &nft_runner("ubuntu2404_docker_mixed.json"),
+        0,
+    );
+    let baseline_fails: Vec<&Finding> = baseline
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(baseline_fails.len(), 2, "{baseline:#?}");
+    let baseline_ev = evidence(&baseline);
+    assert!(
+        baseline_ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:80"),
+        "{baseline_ev}"
+    );
+    assert!(
+        baseline_ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:9090 -> DNAT ?"),
+        "{baseline_ev}"
+    );
+
+    let findings = run(
+        "firewall.docker_bypass",
+        &nft_and_nat_runner("ubuntu2404_docker_mixed.json", "iptables_xt_mixed.txt"),
+        0,
+    );
+    let fails: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .collect();
+    assert_eq!(fails.len(), 2, "{findings:#?}");
+    for f in &fails {
+        assert_eq!(f.severity, Severity::High, "{f:#?}");
+        assert!(
+            baseline_fails
+                .iter()
+                .any(|b| b.fingerprint == f.fingerprint),
+            "fingerprint changed: {f:#?}"
+        );
+    }
+
+    let native = fail_by_host_port(&fails, "8080");
+    let ev = evidence(std::slice::from_ref(native));
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:8080 -> DNAT 172.17.0.2:80"),
+        "{ev}"
+    );
+    assert!(!ev.contains("172.17.0.9"), "{ev}");
+
+    let xt = fail_by_host_port(&fails, "9090");
+    let ev = evidence(std::slice::from_ref(xt));
+    assert!(
+        ev.contains("nftables nat/DOCKER: tcp 0.0.0.0:9090 -> DNAT 172.17.0.3:6379"),
+        "{ev}"
+    );
+    assert!(
+        ev.contains("container port 6379 is the default port of Redis"),
+        "{ev}"
+    );
+}
+
+#[test]
+fn docker_bypass_filled_xt_destination_hint_is_bilingual() {
+    let runner = nft_and_nat_runner("ubuntu2404_docker_xt.json", "iptables_xt_redis.txt");
+    let en = run_with("firewall.docker_bypass", &runner, 0, Lang::En);
+    let id = run_with("firewall.docker_bypass", &runner, 0, Lang::Id);
+    assert_eq!(en.len(), 1, "{en:#?}");
+    assert_eq!(id.len(), 1, "{id:#?}");
+    assert_eq!(en[0].fingerprint, id[0].fingerprint);
+    assert_eq!(en[0].status, id[0].status);
+    let en_ev = evidence(&en);
+    let id_ev = evidence(&id);
+    assert!(
+        en_ev.contains("container port 6379 is the default port of Redis"),
+        "{en_ev}"
+    );
+    assert!(
+        id_ev.contains("port container 6379 adalah port default Redis"),
+        "{id_ev}"
+    );
     assert!(!id_ev.contains("container port 6379 is the default port"));
     assert_ne!(en_ev, id_ev);
 }
