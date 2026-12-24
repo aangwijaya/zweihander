@@ -19,8 +19,11 @@ workspace = true
 [dependencies]
 zwei-core = { path = "../zwei-core" }
 zwei-code = { path = "../zwei-code" }
-zwei-coding-agent = { path = "../zwei-coding-agent" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 ratatui = { workspace = true }
+
+# Windows scans Area Code only (ADR 0012).
+[target.'cfg(unix)'.dependencies]
+zwei-coding-agent = { path = "../zwei-coding-agent" }

@@ -2,6 +2,9 @@
 //! root-ownership check, reading its JSON Lines (also with `\r\n`), and the
 //! header and `R` key of the TUI.
 
+// `zwei host` is not available on Windows.
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};

@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,7 +32,7 @@ impl Dir {
         let root = std::env::temp_dir().join(format!("zwei-tui-{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Dir(std::fs::canonicalize(root).unwrap())
+        Dir(zwei_tui::os::plain(std::fs::canonicalize(root).unwrap()))
     }
 
     fn write(&self, rel: &str, contents: &str) -> PathBuf {
@@ -44,6 +45,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -153,8 +155,11 @@ fn export_json_equals_report_and_markdown_equals_to_markdown() {
     assert_eq!(json, dir.0.join("zwei-toko-1764655260.json"));
     let back: Report = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
     assert_eq!(back, r);
-    let mode = std::fs::metadata(&json).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&json).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     let md = export(
         &dir.0,
@@ -170,8 +175,11 @@ fn export_json_equals_report_and_markdown_equals_to_markdown() {
         std::fs::read_to_string(&md).unwrap(),
         to_markdown(&r, Lang::Id)
     );
-    let mode = std::fs::metadata(&md).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&md).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -182,6 +190,7 @@ fn export_path_is_in_dir() {
     assert_eq!(p, PathBuf::from("/w/zwei-toko-7.json"));
 }
 
+#[cfg(unix)]
 #[test]
 fn export_never_overwrites_files_or_symlinks() {
     let dir = Dir::new("export-exist");
@@ -243,11 +252,14 @@ fn export_to_unwritable_dir_is_an_error() {
     let missing = dir.0.join("does-not-exist");
     assert!(export(&missing, "a", 1, &r, ExportFormat::Json, Lang::En).is_err());
 
-    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
-    // root can write anyway; then only the missing-dir case above applies.
-    let probe = std::fs::File::create(dir.0.join("probe"));
-    if probe.is_err() {
-        assert!(export(&dir.0, "a", 1, &r, ExportFormat::Markdown, Lang::En).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // root can write anyway; then only the missing-dir case above applies.
+        let probe = std::fs::File::create(dir.0.join("probe"));
+        if probe.is_err() {
+            assert!(export(&dir.0, "a", 1, &r, ExportFormat::Markdown, Lang::En).is_err());
+        }
     }
 }
 
@@ -267,7 +279,7 @@ fn os(args: &[String]) -> Vec<OsString> {
 #[test]
 fn editor_table() {
     let (home, root) = editor_repo();
-    let file = root.0.join("src/app.ts");
+    let file = root.0.join("src").join("app.ts");
     let f = file.display().to_string();
     for (ed, args) in [
         ("code", vec!["-g".to_string(), format!("{f}:12")]),
@@ -294,7 +306,7 @@ fn editor_table() {
 #[test]
 fn visual_wins_and_editor_args_are_kept() {
     let (home, root) = editor_repo();
-    let f = root.0.join("src/app.ts").display().to_string();
+    let f = root.0.join("src").join("app.ts").display().to_string();
     let cmd = editor_command(
         Some("code -w"),
         Some("vim"),
@@ -319,7 +331,7 @@ fn visual_wins_and_editor_args_are_kept() {
 #[test]
 fn no_shell_args_are_literal() {
     let (home, root) = editor_repo();
-    let f = root.0.join("src/app.ts").display().to_string();
+    let f = root.0.join("src").join("app.ts").display().to_string();
     let cmd = editor_command(
         None,
         Some("vim; rm -rf x"),
@@ -337,6 +349,7 @@ fn no_shell_args_are_literal() {
     assert_eq!(cmd.cwd, home.0);
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_outside_symlink_fifo_missing() {
     let (home, root) = editor_repo();
@@ -375,6 +388,9 @@ fn refuses_outside_symlink_fifo_missing() {
 fn odd_file_names_are_safe_absolute_paths() {
     let (home, root) = editor_repo();
     for name in ["-rf", "+1", "with space.ts", "new\nline.ts"] {
+        if cfg!(windows) && name.contains('\n') {
+            continue; // not a valid name there
+        }
         root.write(name, "x");
         let cmd = editor_command(None, Some("vim"), &home.0, &root.0, name, 9).unwrap();
         let path = root.0.join(name);
@@ -384,7 +400,7 @@ fn odd_file_names_are_safe_absolute_paths() {
         let mut joined = path.into_os_string();
         joined.push(":9");
         assert_eq!(cmd.args, vec![OsString::from("-g"), joined]);
-        assert!(cmd.args[1].to_string_lossy().starts_with('/'));
+        assert!(Path::new(&cmd.args[1]).is_absolute());
     }
 }
 
@@ -823,7 +839,7 @@ fn piped_stdout_is_text_without_escape_codes() {
     let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
         .arg("--allow-root")
         .current_dir(&repo.0)
-        .env("HOME", &home.0)
+        .env(zwei_tui::os::HOME, &home.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -857,7 +873,7 @@ fn run_in_pty(extra: &str) -> Option<(Option<i32>, String)> {
     let mut child = Command::new(script)
         .args(["-q", "-e", "-c", &cmd, "/dev/null"])
         .current_dir(&repo.0)
-        .env("HOME", &home.0)
+        .env(zwei_tui::os::HOME, &home.0)
         .env("SHELL", "/bin/sh")
         .env("TERM", "xterm-256color")
         .stdin(Stdio::piped())

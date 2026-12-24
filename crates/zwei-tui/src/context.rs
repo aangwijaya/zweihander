@@ -7,7 +7,6 @@
 //! parser. A missing file is [`Context::default`].
 
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use zwei_core::safe_read::{ReadOpts, SafeReadError, safe_read};
@@ -41,6 +40,6 @@ fn owner(root: &Path) -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| zwei_code::euid_from_status(&status))
-        .or_else(|| std::fs::metadata(root).ok().map(|m| m.uid()))
+        .or_else(|| std::fs::metadata(root).ok().map(|m| crate::os::uid(&m)))
         .unwrap_or(0)
 }
