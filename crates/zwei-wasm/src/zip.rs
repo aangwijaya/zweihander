@@ -669,7 +669,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             crc,
         });
     }
-    let stripped_top = strip_common_top_directory(&mut entries);
+    let stripped_top = strip_common_top_directory(&mut entries, &dropped_entries);
     let dropped: Vec<DroppedEntry> = dropped_entries
         .into_iter()
         .map(|(path, symlink, always)| DroppedEntry {
@@ -968,16 +968,35 @@ fn normalize_path(name: &[u8]) -> Option<String> {
 }
 
 /// Strips one common top-level directory and returns its name.
-fn strip_common_top_directory(entries: &mut [Entry]) -> Option<String> {
-    let first = entries.first()?;
-    let (top, _) = first.path.split_once('/')?;
+///
+/// The directory is chosen from all safe file entries, kept or dropped, so an
+/// archive whose files were all dropped still gets the same path treatment and
+/// nested-repository markers as one with files kept. Unsafe names are not
+/// considered and are never stripped.
+fn strip_common_top_directory(
+    entries: &mut [Entry],
+    dropped: &[(String, bool, bool)],
+) -> Option<String> {
+    let first = entries
+        .first()
+        .map(|entry| entry.path.as_str())
+        .or_else(|| {
+            dropped
+                .iter()
+                .find(|(_, _, always)| !*always)
+                .map(|(path, _, _)| path.as_str())
+        })?;
+    let (top, _) = first.split_once('/')?;
     if top.is_empty() || is_pruned_dir(OsStr::new(top)) || OPEN_COMMAND_FOLDERS.contains(&top) {
         return None;
     }
     let top = top.to_string();
-    let common = entries.iter().all(|entry| {
-        matches!(entry.path.split_once('/'), Some((dir, rest)) if dir == top.as_str() && !rest.is_empty())
-    });
+    let under_top = |path: &str| matches!(path.split_once('/'), Some((dir, rest)) if dir == top.as_str() && !rest.is_empty());
+    let common = entries.iter().all(|entry| under_top(&entry.path))
+        && dropped
+            .iter()
+            .filter(|(_, _, always)| !*always)
+            .all(|(path, _, _)| under_top(path));
     if !common {
         return None;
     }

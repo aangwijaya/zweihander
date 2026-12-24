@@ -676,6 +676,25 @@ fn each_zip_unreadable_reason_counts_only_where_the_walk_goes() {
     }
 }
 
+#[test]
+fn all_encrypted_archive_strips_the_top_folder_even_with_a_nested_git_marker() {
+    for marker in [Some("demo/.git/HEAD"), None] {
+        let mut specs = vec![encrypted_entry("demo/a.txt"), encrypted_entry("demo/b.txt")];
+        if let Some(marker) = marker {
+            specs.push(encrypted_entry(marker));
+        }
+        let report = zip_from_specs(&specs);
+        assert_cover(
+            &report,
+            0,
+            CoverageState::Partial,
+            &[("archive", 2)],
+            false,
+            &[("a.txt", ARCHIVE_UNREADABLE), ("b.txt", ARCHIVE_UNREADABLE)],
+        );
+    }
+}
+
 fn incompressible(len: usize, seed: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut x = seed;
