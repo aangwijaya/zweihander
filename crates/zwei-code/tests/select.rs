@@ -9,6 +9,16 @@ use zwei_code::walk::{WalkOpts, walk};
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::{ScanEvent, Target};
 
+/// A path with `/` on every platform.
+fn slashes(path: impl AsRef<std::path::Path>) -> String {
+    let path = path.as_ref().to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
+}
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A unique directory under the temp dir that removes itself on drop.
@@ -86,11 +96,7 @@ fn listing(root: &Path) -> Vec<Entry> {
 }
 
 fn names(walked: &zwei_code::walk::Walked) -> Vec<String> {
-    walked
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    walked.files.iter().map(slashes).collect()
 }
 
 #[test]
@@ -162,11 +168,7 @@ fn select_matches_walk_on_gitignore_prune_hidden_and_size_rules() {
     ];
     let selection = select(&listing(&root), &ignores, None, &opts);
 
-    let selected: Vec<String> = selection
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
+    let selected: Vec<String> = selection.files.iter().map(slashes).collect();
     assert_eq!(selected, names(&walked), "select must match walk");
     assert_eq!(
         selection.too_large,
@@ -228,11 +230,7 @@ fn select_matches_walk_at_the_depth_limit() {
     };
     let walked = walk(&root, &opts).expect("walk");
     let selection = select(&listing(&root), &[], None, &opts);
-    let selected: Vec<String> = selection
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
+    let selected: Vec<String> = selection.files.iter().map(slashes).collect();
     assert_eq!(selected, names(&walked));
     assert_eq!(
         selected,
@@ -358,7 +356,7 @@ fn select_applies_the_exclude_file_of_a_nested_checkout() {
     let selected: Vec<String> = select(&listing(&root), &ignores, None, &opts)
         .files
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(slashes)
         .collect();
     // The CLI walk skips the nested repository `lib` entirely (#174). The
     // flat listing has a `lib/.git` entry too, so `select` detects the same
@@ -429,7 +427,7 @@ fn files_two_levels_under_an_ignored_directory_stay_ignored() {
     let selected: Vec<String> = select(&listing(&root), &ignores, None, &opts)
         .files
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(slashes)
         .collect();
     assert_eq!(selected, names(&walked), "select must match walk");
     assert_eq!(
@@ -446,19 +444,11 @@ fn entry(path: &str, size: u64) -> Entry {
 }
 
 fn selected(selection: &zwei_code::select::Selection) -> Vec<String> {
-    selection
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    selection.files.iter().map(slashes).collect()
 }
 
 fn nested(selection: &zwei_code::select::Selection) -> Vec<String> {
-    selection
-        .nested_repos
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    selection.nested_repos.iter().map(slashes).collect()
 }
 
 #[test]

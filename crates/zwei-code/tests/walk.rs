@@ -3,7 +3,19 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zwei_code::walk::{Skipped, WalkOpts, Walked, read_files, walk};
+#[cfg(unix)]
+use zwei_code::walk::read_files;
+use zwei_code::walk::{Skipped, WalkOpts, Walked, walk};
+
+/// A path with `/` on every platform.
+fn slashes(path: impl AsRef<std::path::Path>) -> String {
+    let path = path.as_ref().to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
+}
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -69,11 +81,7 @@ fn hard_link(from: &std::path::Path, to: &std::path::Path) {
 }
 
 fn names(walked: &Walked) -> Vec<String> {
-    walked
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    walked.files.iter().map(slashes).collect()
 }
 
 #[test]
@@ -263,6 +271,7 @@ fn both_names_of_a_hard_link_are_listed() {
     assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
 }
 
+#[cfg(unix)] // Windows has no `(dev, ino)` to count names by.
 #[test]
 fn a_file_lists_at_most_hundred_names_in_sorted_order() {
     let tmp = Tmp::new();
@@ -333,6 +342,7 @@ fn depth_limit_stops_descending_and_flags_it() {
     assert_eq!(WalkOpts::default().max_depth, 64);
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_files_are_counted() {
     use std::os::unix::fs::PermissionsExt;
@@ -359,7 +369,7 @@ fn missed(walked: &Walked) -> Vec<(String, &'static str)> {
     walked
         .missed
         .iter()
-        .map(|(path, reason)| (path.to_string_lossy().into_owned(), *reason))
+        .map(|(path, reason)| (slashes(path), *reason))
         .collect()
 }
 
@@ -367,6 +377,7 @@ fn list(items: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
     items.iter().map(|(p, r)| (p.to_string(), *r)).collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn missed_names_text_that_was_not_checked_and_nothing_else() {
     let tmp = Tmp::new();
@@ -436,6 +447,7 @@ fn a_file_over_the_limit_is_binary_only_with_a_nul_in_the_first_8_kib() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_locked_file_and_folder_are_missed_with_their_path() {
     use std::os::unix::fs::PermissionsExt;
@@ -522,6 +534,7 @@ fn a_pruned_folder_below_the_depth_limit_is_not_missed() {
     assert!(!walk(&tmp.root(), &opts).expect("walk").depth_limit_reached);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_changes_before_the_second_read_is_counted() {
     let tmp = Tmp::new();
@@ -558,10 +571,7 @@ fn a_file_that_changes_before_the_second_read_is_counted() {
 }
 
 fn relative(paths: &[PathBuf]) -> Vec<String> {
-    paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    paths.iter().map(slashes).collect()
 }
 
 #[test]
@@ -655,6 +665,7 @@ fn nested_repository_with_git_symlink_is_not_followed() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn nested_repository_with_dangling_git_symlink_is_detected() {
     use std::os::unix::fs::symlink;

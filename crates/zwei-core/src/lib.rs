@@ -20,11 +20,13 @@ pub mod exposure;
 pub mod fingerprint;
 pub mod jsonc;
 pub mod report;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod safe_read;
 pub mod score;
 pub mod summary;
 pub mod text;
+#[cfg(windows)]
+pub mod windows;
 
 pub use coverage::{Coverage, CoverageState, MissedFile, SkippedFiles};
 pub use exposure::Exposure;
