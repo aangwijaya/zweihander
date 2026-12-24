@@ -431,7 +431,7 @@ fn docker_bypass_fails_for_wildcard_nat_dnat_and_ignores_loopback() {
             "{f:#?}"
         );
         assert_eq!(f.confidence, Confidence::Medium);
-        assert!(matches!(f.severity, Severity::High | Severity::Critical));
+        assert_eq!(f.severity, Severity::High, "{f:#?}");
         assert!(
             fingerprints.insert(f.fingerprint.clone()),
             "duplicate fingerprint: {f:#?}"
@@ -452,12 +452,18 @@ fn docker_bypass_fails_for_wildcard_nat_dnat_and_ignores_loopback() {
     let web_ev = evidence(std::slice::from_ref(*web));
     assert!(web_ev.contains("172.17.0.2:80"), "{web_ev}");
     assert!(web_ev.to_ascii_lowercase().contains("tcp"), "{web_ev}");
+    assert!(
+        !web_ev.contains("default port"),
+        "container port 80 has no hint: {web_ev}"
+    );
 
     let redis = by_port("6379");
-    assert_eq!(redis.severity, Severity::Critical, "{redis:#?}");
+    assert_eq!(redis.severity, Severity::High, "{redis:#?}");
+    let redis_ev = evidence(std::slice::from_ref(*redis));
+    assert!(redis_ev.contains("172.17.0.3:6379"), "{redis:#?}");
     assert!(
-        evidence(std::slice::from_ref(*redis)).contains("172.17.0.3:6379"),
-        "{redis:#?}"
+        redis_ev.contains("container port 6379 is the default port of Redis"),
+        "{redis_ev}"
     );
 
     let all = evidence(&findings);
@@ -686,4 +692,171 @@ fn nft_path_reads_docker_xt_dnat_from_ubuntu_2404() {
         ev.contains("nftables"),
         "found through nft, not iptables: {ev}"
     );
+}
+
+fn iptables_nat_runner(fixture_name: &str) -> CannedRunner {
+    let body = fixture_bytes(fixture_name);
+    let args: &[&str] = &NAT_DOCKER_ARGS;
+    CannedRunner::new().with(IPTABLES, args, &body)
+}
+
+fn fail_by_host_port<'a>(fails: &'a [&Finding], port: &str) -> &'a Finding {
+    let needle = format!("0.0.0.0:{port} ->");
+    fails
+        .iter()
+        .copied()
+        .find(|f| evidence(std::slice::from_ref(*f)).contains(&needle))
+        .unwrap_or_else(|| panic!("no docker_bypass fail for host port {port}: {fails:#?}"))
+}
+
+#[test]
+fn docker_bypass_rates_container_ports_high_and_hints_only_default_container_ports() {
+    let nft = nft_runner("nat_container_ports_nft.json");
+    let iptables = iptables_nat_runner("nat_container_ports_iptables.txt");
+    for (name, runner) in [("nft", &nft), ("iptables", &iptables)] {
+        let findings = run("firewall.docker_bypass", runner, 0);
+        let fails: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .collect();
+        assert_eq!(fails.len(), 4, "{name}: {findings:#?}");
+        for f in &fails {
+            assert_eq!(f.severity, Severity::High, "{name}: {f:#?}");
+            assert_eq!(f.confidence, Confidence::Medium, "{name}: {f:#?}");
+            assert!(
+                f.assumptions
+                    .iter()
+                    .any(|a| a == NO_CLOUD_FIREWALL_ASSUMPTION),
+                "{name}: {f:#?}"
+            );
+        }
+
+        let p2375 = fail_by_host_port(&fails, "2375");
+        let ev = evidence(std::slice::from_ref(p2375));
+        assert!(ev.contains("172.17.0.2:80"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: host port 2375 must not get a hint: {ev}"
+        );
+        assert!(
+            !ev.contains("container port 2375"),
+            "{name}: hint must use the container port, not the host port: {ev}"
+        );
+
+        let p23 = fail_by_host_port(&fails, "23");
+        let ev = evidence(std::slice::from_ref(p23));
+        assert!(ev.contains("172.17.0.3:8080"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: host port 23 must not get a hint: {ev}"
+        );
+
+        let p8080 = fail_by_host_port(&fails, "8080");
+        let ev = evidence(std::slice::from_ref(p8080));
+        assert!(ev.contains("172.17.0.4:6379"), "{name}: {ev}");
+        assert!(
+            ev.contains("container port 6379 is the default port of Redis"),
+            "{name}: {ev}"
+        );
+
+        let p5432 = fail_by_host_port(&fails, "5432");
+        let ev = evidence(std::slice::from_ref(p5432));
+        assert!(ev.contains("172.17.0.5:5432"), "{name}: {ev}");
+        assert!(
+            ev.contains("container port 5432 is the default port of PostgreSQL"),
+            "{name}: {ev}"
+        );
+
+        let all = evidence(&findings);
+        assert!(
+            !all.contains("8081"),
+            "{name}: loopback-only publish must be ignored: {all}"
+        );
+    }
+}
+
+#[test]
+fn docker_bypass_does_not_hint_panel_container_ports() {
+    let nft = nft_runner("nat_panel_8000_nft.json");
+    let iptables = iptables_nat_runner("nat_panel_8000_iptables.txt");
+    for (name, runner) in [("nft", &nft), ("iptables", &iptables)] {
+        let findings = run("firewall.docker_bypass", runner, 0);
+        let fails: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .collect();
+        assert_eq!(fails.len(), 1, "{name}: {findings:#?}");
+        assert_eq!(fails[0].severity, Severity::High, "{name}: {fails:#?}");
+        let ev = evidence(std::slice::from_ref(fails[0]));
+        assert!(ev.contains("172.17.0.4:8000"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: panel port 8000 must not get a hint: {ev}"
+        );
+    }
+}
+
+#[test]
+fn docker_bypass_hints_udp_container_ports_only_for_memcached() {
+    let nft = nft_runner("nat_udp_ports_nft.json");
+    let iptables = iptables_nat_runner("nat_udp_ports_iptables.txt");
+    for (name, runner) in [("nft", &nft), ("iptables", &iptables)] {
+        let findings = run("firewall.docker_bypass", runner, 0);
+        let fails: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .collect();
+        assert_eq!(fails.len(), 3, "{name}: {findings:#?}");
+        for f in &fails {
+            assert_eq!(f.severity, Severity::High, "{name}: {f:#?}");
+            assert!(
+                evidence(std::slice::from_ref(*f)).contains("udp"),
+                "{name}: {f:#?}"
+            );
+        }
+
+        let redis = fail_by_host_port(&fails, "8080");
+        let ev = evidence(std::slice::from_ref(redis));
+        assert!(ev.contains("172.17.0.2:6379"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: 6379/udp is not Redis: {ev}"
+        );
+
+        let docker = fail_by_host_port(&fails, "8081");
+        let ev = evidence(std::slice::from_ref(docker));
+        assert!(ev.contains("172.17.0.3:2375"), "{name}: {ev}");
+        assert!(
+            !ev.contains("default port"),
+            "{name}: 2375/udp is not the Docker API: {ev}"
+        );
+
+        let memcached = fail_by_host_port(&fails, "8082");
+        let ev = evidence(std::slice::from_ref(memcached));
+        assert!(ev.contains("172.17.0.4:11211"), "{name}: {ev}");
+        assert!(
+            ev.contains("container port 11211 is the default port of Memcached"),
+            "{name}: {ev}"
+        );
+    }
+}
+
+#[test]
+fn docker_bypass_default_port_hint_is_bilingual() {
+    let runner = nft_runner("nat_container_ports_nft.json");
+    let en = run_with("firewall.docker_bypass", &runner, 0, Lang::En);
+    let id = run_with("firewall.docker_bypass", &runner, 0, Lang::Id);
+    assert_eq!(en.len(), id.len());
+    for (e, i) in en.iter().zip(id.iter()) {
+        assert_eq!(e.fingerprint, i.fingerprint);
+        assert_eq!(e.status, i.status);
+    }
+    let en_ev = evidence(&en);
+    let id_ev = evidence(&id);
+    assert!(en_ev.contains("container port 6379 is the default port of Redis"));
+    assert!(en_ev.contains("container port 5432 is the default port of PostgreSQL"));
+    assert!(id_ev.contains("port container 6379 adalah port default Redis"));
+    assert!(id_ev.contains("port container 5432 adalah port default PostgreSQL"));
+    assert!(!id_ev.contains("container port 6379 is the default port"));
+    assert_ne!(en_ev, id_ev);
 }

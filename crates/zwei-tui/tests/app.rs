@@ -98,6 +98,7 @@ fn report(findings: Vec<Finding>) -> Report {
             path: ".".into(),
             git_commit: None,
             files_scanned: 1,
+            coverage: zwei_core::Coverage::default(),
         }],
         started_at: 1,
         finished_at: 2,
@@ -1006,6 +1007,7 @@ fn progress_is_summed_over_concurrent_scans() {
             path: ".".into(),
             git_commit: None,
             files_scanned: 0,
+            coverage: zwei_core::Coverage::default(),
         },
         40,
     ));

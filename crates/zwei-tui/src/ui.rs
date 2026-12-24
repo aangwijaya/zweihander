@@ -19,7 +19,7 @@ use ratatui::widgets::{
 
 use zwei_core::summary::{area_name, category_name, scores};
 use zwei_core::text::escape_invisible;
-use zwei_core::{Finding, Severity, Status, Target};
+use zwei_core::{Coverage, CoverageState, Finding, Lang, Severity, Status, Target};
 
 use crate::app::{
     App, Mode, Panel, SortMode, ViewRow, confidence_label, exposure_label, severity_label,
@@ -470,11 +470,25 @@ fn sev_short(severity: Severity) -> &'static str {
     }
 }
 
-/// The Header content: Outside/Inside fail counts per Severity, Hardening
-/// Scores, and the `ctx`/`supp` marker when context or suppression is applied.
+/// The Coverage of each Codebase Target.
+fn coverages(app: &App) -> impl Iterator<Item = &Coverage> {
+    app.targets().iter().filter_map(|t| match t {
+        Target::Codebase { coverage, .. } => Some(coverage),
+        _ => None,
+    })
+}
+
+/// The Header content: `partial` when a Code scan missed text,
+/// Outside/Inside fail counts per Severity, Hardening Scores, and the
+/// `ctx`/`supp` marker when context or suppression is applied.
 fn header_content(app: &App) -> Line<'static> {
     let findings = app.findings();
     let mut segments: Vec<Vec<Span<'static>>> = Vec::new();
+
+    // First, so a narrow terminal does not cut it off.
+    if coverages(app).any(|c| c.state == CoverageState::Partial) {
+        segments.push(vec![Span::styled("partial", Style::new().fg(theme::WARN))]);
+    }
 
     for outside in [true, false] {
         let mut counts = [0usize; 5];
@@ -1252,7 +1266,15 @@ fn render_detail_popup(frame: &mut Frame, size: Rect, app: &App) -> Rect {
 }
 
 fn render_help(frame: &mut Frame, size: Rect, app: &App) -> Rect {
-    let area = centered(size, 70, 80);
+    // The popup does not scroll, so it grows when the lists need more rows.
+    let mut area = centered(size, 70, 80);
+    let width = area.width.saturating_sub(2) as usize;
+    let wanted = help_lines(app, width, usize::MAX).len() + 2;
+    if wanted > area.height as usize {
+        let height = wanted.min(size.height as usize) as u16;
+        area = centered_fixed(size, area.width, height);
+    }
+    let lines = help_lines(app, width, area.height.saturating_sub(2) as usize);
     frame.render_widget(Clear, area);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -1261,13 +1283,51 @@ fn render_help(frame: &mut Frame, size: Rect, app: &App) -> Rect {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
-        Paragraph::new(help_lines(app)).style(Style::new().fg(theme::TEXT)),
+        Paragraph::new(lines).style(Style::new().fg(theme::TEXT)),
         inner,
     );
     area
 }
 
-fn help_lines(app: &App) -> Vec<Line<'static>> {
+/// The Coverage of the Code scan: state and counts, then the missed files.
+/// Files that are not listed, or do not fit in `height` rows, are replaced by
+/// their number, so the list never looks complete when it is cut.
+fn coverage_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let text = |s: String| Line::styled(s, Style::new().fg(theme::TEXT));
+    let muted = |s: String| Line::styled(s, Style::new().fg(theme::MUTED));
+    for coverage in coverages(app) {
+        lines.push(text("Coverage".to_string()));
+        let state = format!("  {}", coverage.describe(Lang::En));
+        lines.extend(wrap(&state, width).into_iter().map(text));
+        let s = &coverage.skipped;
+        let mut left = [s.unreadable, s.duplicate, s.archive]
+            .iter()
+            .fold(s.too_large, |sum, n| sum.saturating_add(*n))
+            .max(coverage.missed.len() as u64);
+        for m in &coverage.missed {
+            let row = format!(
+                "  {} ({})",
+                display_text(&m.path),
+                display_text(m.reason_text(Lang::En))
+            );
+            let rows = wrap(&row, width);
+            // Unless this is the last one, keep a row for "… and N more".
+            if lines.len() + rows.len() + usize::from(left > 1) > height {
+                break;
+            }
+            lines.extend(rows.into_iter().map(muted));
+            left -= 1;
+        }
+        if left > 0 {
+            lines.push(muted(format!("  … and {left} more")));
+        }
+    }
+    lines
+}
+
+/// The `?` overlay: keys, Coverage, applied context and suppressions.
+fn help_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let head = |s: &str| Line::styled(s.to_string(), Style::new().fg(theme::TEXT));
     lines.push(head("Keys"));
@@ -1289,26 +1349,30 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
             Span::styled(format!("  {desc}"), Style::new().fg(theme::MUTED)),
         ]));
     }
+    let mut rest: Vec<Line<'static>> = Vec::new();
     if let Some(report) = app.report() {
         if !report.applied_context.is_empty() {
-            lines.push(head("Applied context"));
+            rest.push(head("Applied context"));
             for c in &report.applied_context {
-                lines.push(Line::styled(
+                rest.push(Line::styled(
                     format!("  {}", display_text(c)),
                     Style::new().fg(theme::TEXT),
                 ));
             }
         }
         if !report.suppressed.is_empty() {
-            lines.push(head("Suppressed"));
+            rest.push(head("Suppressed"));
             for s in &report.suppressed {
-                lines.push(Line::styled(
+                rest.push(Line::styled(
                     format!("  {}: {}", display_text(&s.source), display_text(&s.reason)),
                     Style::new().fg(theme::MUTED),
                 ));
             }
         }
     }
+    let used = lines.len() + rest.len();
+    lines.extend(coverage_lines(app, width, height.saturating_sub(used)));
+    lines.extend(rest);
     lines
 }
 

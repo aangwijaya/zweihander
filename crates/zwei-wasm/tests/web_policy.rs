@@ -2230,3 +2230,480 @@ fn a_scan_ends_in_a_done_or_error_drop_state() {
         "done follows the task, error is in the catch:\n{run}"
     );
 }
+
+#[test]
+fn page_sends_the_context_file_and_shows_applied_context_and_suppressed() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let types = read(&root.join("src/zwei_wasm.d.ts"));
+    let index = read(&root.join("index.html"));
+    let entries = parse_text_entries(&read(&root.join("src/i18n.ts")));
+    let entry = |key: &str| {
+        entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .unwrap_or_else(|| panic!("missing i18n key {key}"))
+    };
+
+    // A folder scan sends root zwei.toml through add_context when select left
+    // it out, for example because .gitignore excluded it.
+    assert!(main.contains("zwei.toml"), "main.ts must name zwei.toml");
+    assert!(
+        main.contains("!selected.files.includes(\"zwei.toml\")"),
+        "main.ts must check whether select left out zwei.toml"
+    );
+    assert!(
+        main.contains("picked.find((item) => item.path === \"zwei.toml\")"),
+        "main.ts must look up the root zwei.toml in the picked folder"
+    );
+    assert!(
+        !main.contains("\"sub/zwei.toml\""),
+        "main.ts must not take sub/zwei.toml as the context file"
+    );
+    assert!(
+        main.contains("type: \"scan-context\""),
+        "main.ts must send the context file to the worker"
+    );
+    assert!(
+        worker.contains("add_context(new Uint8Array") && worker.contains("case \"scan-context\":"),
+        "worker.ts must call Scanner.add_context for scan-context"
+    );
+    assert!(
+        protocol.contains("type: \"scan-context\"; bytes: ArrayBuffer"),
+        "protocol.ts must carry the context bytes to the worker"
+    );
+    assert!(
+        types.contains("add_context(bytes: Uint8Array): void;"),
+        "zwei_wasm.d.ts must declare Scanner.add_context"
+    );
+
+    // The report shows applied_context and the suppressed count as text.
+    let display = without_comments(function_body(&main, "displayReport"));
+    assert!(
+        display.contains("renderReportContext(report);"),
+        "displayReport must render the context block:\n{display}"
+    );
+    let render = without_comments(function_body(&main, "renderReportContext"));
+    assert!(
+        render.contains("report.applied_context"),
+        "renderReportContext must read applied_context:\n{render}"
+    );
+    assert!(
+        render.contains("report.suppressed.length"),
+        "renderReportContext must read the suppressed count:\n{render}"
+    );
+    assert!(
+        render.contains("makeElement(\"li\", undefined,"),
+        "applied_context values must be inserted as text nodes:\n{render}"
+    );
+    assert!(
+        render.contains("textContent = t(\"report.suppressedCount\""),
+        "the suppressed count must use an i18n string:\n{render}"
+    );
+    assert!(
+        !main.contains("innerHTML"),
+        "main.ts must never insert report values as HTML"
+    );
+    for id in [
+        "report-context",
+        "report-applied-wrap",
+        "report-applied-context",
+        "report-suppressed-count",
+    ] {
+        assert!(
+            index.contains(&format!("id=\"{id}\"")),
+            "index.html needs element #{id}"
+        );
+    }
+    assert!(
+        index.contains("data-i18n=\"report.appliedContext\""),
+        "index.html must label applied_context via i18n"
+    );
+
+    for key in ["report.appliedContext", "report.suppressedCount"] {
+        let (_, en, id) = entry(key);
+        assert!(!en.trim().is_empty(), "{key}: empty en");
+        assert!(!id.trim().is_empty(), "{key}: empty id");
+        assert_ne!(en, id, "{key}: en and id must be translated");
+    }
+}
+
+#[test]
+fn page_refuses_unreadable_context_and_marks_unlistable_folders_as_directories() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    assert!(
+        folder.contains("type: \"scan-context-unread\""),
+        "startFolderScan must refuse the scan when the root zwei.toml is unreadable:\n{folder}"
+    );
+    assert!(
+        folder.contains("if (contextFile.file === null) {")
+            && folder.contains("contextUnread = true;"),
+        "a selected or ignored zwei.toml with no File must refuse the context:\n{folder}"
+    );
+    assert!(
+        folder.contains("if (path === \"zwei.toml\")")
+            && folder.contains("if (item.path === \"zwei.toml\")"),
+        "a selected zwei.toml with no readable File or a rejected read must refuse the context:\n{folder}"
+    );
+    assert!(
+        !folder.contains("scan goes on"),
+        "an unreadable zwei.toml must not continue as if it were absent:\n{folder}"
+    );
+    assert!(
+        worker.contains("case \"scan-context-unread\":")
+            && worker.contains("scanner.refuse_context(reason)"),
+        "worker.ts must call Scanner.refuse_context for scan-context-unread:\n{worker}"
+    );
+    assert!(
+        protocol.contains("type: \"scan-context-unread\"; reason: string"),
+        "protocol.ts must carry scan-context-unread"
+    );
+    assert!(
+        dts.contains("refuse_context(reason: string): void;"),
+        "zwei_wasm.d.ts must declare Scanner.refuse_context"
+    );
+
+    let walk = without_comments(function_body(&main, "walkEntry"));
+    assert!(
+        walk.contains("out.push({ path: `${path}/`, file: null });"),
+        "an unlistable dropped folder must be listed as a directory entry:\n{walk}"
+    );
+    let drop = without_comments(function_body(&main, "handleDrop"));
+    assert!(
+        drop.contains("picked.push({ path: `${normalizePath(entry.name)}/`, file: null });"),
+        "a top-level unlistable dropped folder must be listed as a directory entry:\n{drop}"
+    );
+}
+
+#[test]
+fn page_sends_gitmodules_left_out_and_nested_repositories() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+
+    assert!(
+        main.contains("async function readGitmodules"),
+        "main.ts must read the root .gitmodules"
+    );
+    assert!(
+        main.contains("entry.path === \".gitmodules\""),
+        "main.ts must find .gitmodules at the root"
+    );
+    let folder_start = main
+        .find("function startFolderScan")
+        .expect("startFolderScan in main.ts");
+    let folder_end = main[folder_start..]
+        .find("function startZipScan")
+        .map(|i| folder_start + i)
+        .expect("startZipScan follows startFolderScan");
+    let folder = &main[folder_start..folder_end];
+    for needle in [
+        "const gitmodules = await readGitmodules(picked);",
+        "type: \"select\"",
+        "gitmodules",
+        "selected.nested_repos",
+        "type: \"scan-nested\"",
+        "selected.left_out",
+        "if (item.size > MAX_FILE_BYTES)",
+        "buffer: null",
+        "type: \"scan-left-out\"",
+        "await file.arrayBuffer()",
+    ] {
+        assert!(
+            folder.contains(needle),
+            "folder scan must send {needle}:\n{folder}"
+        );
+    }
+    let over_branch = folder
+        .find("if (item.size > MAX_FILE_BYTES)")
+        .expect("over-limit branch");
+    let read_file = folder[over_branch..]
+        .find("await file.arrayBuffer()")
+        .map(|i| over_branch + i)
+        .expect("read branch");
+    assert!(
+        over_branch < read_file,
+        "left-out files over the limit must be skipped before reading"
+    );
+    assert!(
+        main.contains("entry.name === \".git\"")
+            && main.contains("path: `${path}/`")
+            && main.contains("new File([], \"\")"),
+        "drag and drop must list the .git directory as `<path>/.git/`"
+    );
+
+    for needle in [
+        "JSON.stringify(ignores)",
+        "gitmodules",
+        "parsed.nested_repos",
+        "parsed.left_out",
+        "scanner.add_nested_repo(path)",
+        "scanner.add_left_out_file(file.path, file.size, bytes)",
+        "message.gitmodules",
+        "case \"scan-nested\"",
+        "case \"scan-left-out\"",
+    ] {
+        assert!(
+            worker.contains(needle),
+            "worker.ts must handle {needle}:\n{worker}"
+        );
+    }
+    for needle in [
+        "gitmodules: string",
+        "nested_repos: string[]",
+        "left_out: ListingEntry[]",
+        "export interface LeftOutScanFile",
+        "type: \"scan-nested\"",
+        "type: \"scan-left-out\"",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "protocol.ts must declare {needle}"
+        );
+    }
+    assert!(
+        dts.contains("gitmodules: string")
+            && dts.contains("add_nested_repo(path: string)")
+            && dts.contains("add_left_out_file("),
+        "zwei_wasm.d.ts must declare the new wasm API:\n{dts}"
+    );
+    assert!(
+        main.contains("unreadable: true"),
+        "main.ts must mark a left-out file it could not read"
+    );
+    assert!(
+        worker.contains("scanner.add_unreadable_file(file.path)"),
+        "worker.ts must send unreadable left-out files with the fixed reason"
+    );
+    assert!(
+        protocol.contains("unreadable?: boolean"),
+        "protocol.ts must carry the unreadable flag"
+    );
+    assert!(
+        dts.contains("add_unreadable_file(path: string)"),
+        "zwei_wasm.d.ts must declare add_unreadable_file"
+    );
+}
+
+#[test]
+fn folder_with_only_nested_repositories_still_opens_a_report() {
+    let main = read(&web_root().join("src/main.ts"));
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    let selected = folder
+        .find("await session.wait(\"selected\")")
+        .expect("startFolderScan awaits selected");
+    let rest = &folder[selected..];
+    assert!(
+        !rest.contains("return"),
+        "a folder with no selected files still finishes the scan and shows the report:\n{rest}"
+    );
+    assert!(
+        folder.contains("if (selected.files.length === 0)"),
+        "startFolderScan must still handle an empty selection:\n{folder}"
+    );
+    let guard = folder
+        .find("if (selected.files.length === 0)")
+        .expect("empty selection guard");
+    let by_path = folder
+        .find("const byPath = new Map<string, File>();")
+        .expect("byPath built after the guard");
+    assert!(guard < by_path);
+    assert!(
+        !folder[guard..by_path].contains("return"),
+        "the empty-selection branch must not return early:\n{folder}"
+    );
+    for needle in [
+        "type: \"scan-begin\"",
+        "type: \"scan-nested\"",
+        "type: \"scan-left-out\"",
+        "type: \"scan-finish\"",
+        "displayReport(",
+    ] {
+        let pos = folder
+            .find(needle)
+            .unwrap_or_else(|| panic!("startFolderScan must still send {needle}:\n{folder}"));
+        assert!(
+            pos > by_path,
+            "startFolderScan must send {needle} even when no file is selected:\n{folder}"
+        );
+    }
+}
+
+#[test]
+fn page_reads_large_files_in_slices_and_shows_report_coverage() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+    let index = read(&root.join("index.html"));
+    let i18n = read(&root.join("src/i18n.ts"));
+
+    // Large files are read through slice, never whole.
+    assert!(
+        main.contains("const BINARY_SNIFF_BYTES = 8 * 1024;"),
+        "main.ts must read 8 KiB for the binary sniff"
+    );
+    assert!(
+        main.contains("file.slice(0, BINARY_SNIFF_BYTES)"),
+        "main.ts must send only the first 8 KiB of a too_large file"
+    );
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    assert!(
+        folder.contains("selected.too_large") && folder.contains("type: \"scan-large\""),
+        "startFolderScan must send too_large heads:\n{folder}"
+    );
+    assert!(
+        folder.contains("type: \"scan-unread\"") && folder.contains("catch"),
+        "a rejected read must become scan-unread and the scan must go on:\n{folder}"
+    );
+    assert!(
+        folder.contains("type: \"scan-depth-limit\""),
+        "startFolderScan must send the depth limit:\n{folder}"
+    );
+    assert!(
+        !folder.contains("Promise.all("),
+        "one unreadable file must not reject the whole batch:\n{folder}"
+    );
+
+    // Drop handles an unreadable file and an unlistable folder by its path.
+    let walk = without_comments(function_body(&main, "walkEntry"));
+    assert!(
+        walk.contains("file: null"),
+        "walkEntry must list an unreadable file as null:\n{walk}"
+    );
+    let drop = without_comments(function_body(&main, "handleDrop"));
+    assert!(
+        drop.contains("file: null") && drop.contains("normalizePath(entry.name)"),
+        "handleDrop must list an unreadable file or folder by its own path:\n{drop}"
+    );
+
+    // Worker uses the new Scanner methods and computes coverage from the Report.
+    for needle in [
+        "scanner.add_large_file(file.path",
+        "scanner.add_unread_file(path)",
+        "scanner.set_depth_limit()",
+        "scanner.add_unreadable_file(file.path)",
+        "scanner.add_left_out_file(file.path, file.size, bytes)",
+        "coverage(report, lang)",
+        "case \"scan-large\"",
+        "case \"scan-unread\"",
+        "case \"scan-depth-limit\"",
+    ] {
+        assert!(worker.contains(needle), "worker.ts must contain {needle}");
+    }
+    assert!(
+        !worker.contains(".skipped()"),
+        "worker.ts must not read a skipped counter"
+    );
+
+    // Protocol and declarations carry the new API and no Skipped type.
+    for needle in [
+        "too_large: ListingEntry[]",
+        "depth_limit: boolean",
+        "type: \"scan-large\"",
+        "type: \"scan-unread\"",
+        "type: \"scan-depth-limit\"",
+        "export interface CoverageInfo",
+        "coverage: CoverageInfo",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "protocol.ts must declare {needle}"
+        );
+    }
+    for needle in [
+        "add_large_file(path: string, head: Uint8Array): void;",
+        "add_unread_file(path: string): void;",
+        "set_depth_limit(): void;",
+        "export function coverage(report_json: string, lang: string): string;",
+    ] {
+        assert!(dts.contains(needle), "zwei_wasm.d.ts must declare {needle}");
+    }
+    assert!(
+        !dts.contains("skipped()"),
+        "zwei_wasm.d.ts must drop skipped()"
+    );
+
+    // The page shows coverage text and missed paths near the Report header.
+    for id in [
+        "report-coverage",
+        "report-coverage-text",
+        "report-missed-wrap",
+        "report-missed",
+    ] {
+        assert!(
+            index.contains(&format!("id=\"{id}\"")),
+            "index.html needs element #{id}"
+        );
+    }
+    assert!(
+        index.contains("data-i18n=\"report.notChecked\""),
+        "index.html must label the missed list via i18n"
+    );
+    let render = without_comments(function_body(&main, "renderCoverage"));
+    assert!(
+        render.contains("isToolSource(source)"),
+        "coverage must be hidden for tool reports:\n{render}"
+    );
+    assert!(
+        render.contains("info.text") && render.contains("missed.path"),
+        "renderCoverage must show text and missed paths:\n{render}"
+    );
+    assert!(
+        render.contains("textContent") && !render.contains("innerHTML"),
+        "missed paths must be inserted with textContent only:\n{render}"
+    );
+    let display = without_comments(function_body(&main, "displayReport"));
+    assert!(
+        display.contains("renderCoverage(coverageInfo, source)"),
+        "displayReport must render coverage:\n{display}"
+    );
+    let set_lang = without_comments(function_body(&main, "setLang"));
+    assert!(
+        set_lang.contains("reportCoverage(relabeled, currentLang)"),
+        "a language change must recompute coverage wording:\n{set_lang}"
+    );
+
+    // No skipped counter is left in the page.
+    for (name, text) in [
+        ("main.ts", &main),
+        ("protocol.ts", &protocol),
+        ("worker.ts", &worker),
+        ("i18n.ts", &i18n),
+    ] {
+        for forbidden in [
+            "addSkipped",
+            "zeroSkipped",
+            "meta.skipped",
+            "interface Skipped",
+            "skipped: Skipped",
+            "report.skipped",
+            "selected.skipped",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{name} must not contain `{forbidden}`"
+            );
+        }
+    }
+    let key = "report.notChecked";
+    let entries = parse_text_entries(&i18n);
+    let (_, en, id) = entries
+        .iter()
+        .find(|(k, _, _)| k == key)
+        .map(|(k, en, id)| (k, en, id))
+        .unwrap_or_else(|| panic!("missing i18n key {key}"));
+    assert!(!en.trim().is_empty() && !id.trim().is_empty());
+    assert_ne!(en, id);
+}

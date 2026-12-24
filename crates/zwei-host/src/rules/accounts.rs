@@ -237,7 +237,7 @@ fn empty_password(ctx: &Ctx<'_>) -> Vec<Finding> {
                 .pass(),
         ];
     }
-    let reachable = ssh::empty_passwords_reachable_from_internet(ctx);
+    let (exposure, assumptions) = ssh::empty_password_exposure(ctx);
     empty
         .iter()
         .map(|e| {
@@ -248,14 +248,12 @@ fn empty_password(ctx: &Ctx<'_>) -> Vec<Finding> {
                     e.line,
                     escape_invisible(&e.name)
                 ));
-            if reachable {
-                b = b.assume(ssh::NO_CLOUD_FIREWALL_ASSUMPTION);
-                let mut f = b.fail();
-                f.exposure = Exposure::Internet;
-                f
-            } else {
-                b.fail()
+            for &assumption in &assumptions {
+                b = b.assume(assumption);
             }
+            let mut f = b.fail();
+            f.exposure = exposure;
+            f
         })
         .collect()
 }

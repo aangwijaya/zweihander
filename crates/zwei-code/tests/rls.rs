@@ -16,6 +16,7 @@ fn target() -> Target {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     }
 }
 

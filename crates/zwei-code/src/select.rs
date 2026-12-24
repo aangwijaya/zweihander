@@ -2,16 +2,20 @@
 //!
 //! Shared by [`crate::walk`] (CLI) and the web build (M6W, ADR 0011), so a
 //! repository scanned in the browser selects the same files as the CLI,
-//! except nested git repositories, which the CLI walk skips and records and
-//! a flat listing cannot (it has no `.gitmodules` content or skipped notice).
-//! Everything here is pure: paths, sizes and ignore-file texts in memory.
+//! including nested git repositories and the root open-command files the walk
+//! leaves out. Everything here is pure: paths, sizes and ignore-file texts in
+//! memory.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use zwei_core::SkippedFiles;
+
+pub use crate::gitmodules_paths;
+use crate::open_commands::OPEN_COMMAND_PATHS;
 
 /// Default maximum file size in bytes: 1 MiB.
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -20,7 +24,7 @@ pub const DEFAULT_MAX_ENTRIES: u64 = 300_000;
 /// Default maximum directory depth below the root: 64.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 /// First bytes inspected to classify a file as binary.
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// A single line longer than this many characters marks a file as minified.
 const MINIFIED_LINE_CHARS: usize = 1000;
 /// Directories always skipped at any depth.
@@ -57,13 +61,27 @@ pub struct Skipped {
     pub too_large: u64,
     /// A line longer than 1000 characters.
     pub minified: u64,
-    /// A symbolic link, to a file or a directory, or a file swapped between
-    /// the walk and the open.
+    /// A symbolic link, to a file or a directory.
     pub symlink: u64,
     /// Another path to a file already listed (same `(dev, ino)`, a hard link).
     pub duplicate: u64,
-    /// Metadata or content could not be read, including non-UTF-8 files.
+    /// Metadata or content could not be read, including non-UTF-8 files,
+    /// folders that could not be opened, and files swapped during the walk.
     pub unreadable: u64,
+}
+
+impl From<Skipped> for SkippedFiles {
+    fn from(s: Skipped) -> SkippedFiles {
+        SkippedFiles {
+            binary: s.binary,
+            minified: s.minified,
+            symlink: s.symlink,
+            too_large: s.too_large,
+            unreadable: s.unreadable,
+            duplicate: s.duplicate,
+            archive: 0,
+        }
+    }
 }
 
 impl Skipped {
@@ -87,13 +105,26 @@ pub struct Entry {
     pub size: u64,
 }
 
-/// Files selected by [`select`].
+/// What [`select`] chose, skipped, and left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     /// Files to scan, relative to the root and sorted.
     pub files: Vec<PathBuf>,
-    /// Files skipped, grouped by reason; [`select`] only knows `too_large`.
-    pub skipped: Skipped,
+    /// Reachable directory entries (a path with a trailing separator, e.g. a
+    /// folder the page could not list), relative to the root without the
+    /// separator and sorted. Never selected as files.
+    pub dirs: Vec<PathBuf>,
+    /// Selected files over the size limit, with their sizes and sorted by path.
+    pub too_large: Vec<Entry>,
+    /// True when a file that is not ignored, pruned or nested lies below the
+    /// depth limit.
+    pub depth_limit: bool,
+    /// Nested git repositories below the root that were left out, relative to
+    /// the root and sorted.
+    pub nested_repos: Vec<PathBuf>,
+    /// Root open-command files the selection left out, with their sizes and
+    /// sorted by path.
+    pub left_out: Vec<Entry>,
 }
 
 /// Result of inspecting one file's bytes.
@@ -110,9 +141,7 @@ pub enum Kind {
 }
 
 /// Selects the files to scan from a flat listing, with the same rules as the
-/// filesystem walk and no filesystem access, except that nested git
-/// repositories (a directory below the root containing a `.git` entry) are
-/// not detected here.
+/// filesystem walk and no filesystem access.
 ///
 /// `ignores` holds `(dir, text)` pairs for the ignore files: `dir` is the
 /// relative directory a `.gitignore` lives in (`""` for the repo root), and
@@ -120,47 +149,190 @@ pub enum Kind {
 /// apply from `<repo>`, so `.git/info` is the root and `lib/.git/info` a
 /// nested checkout at `lib`, as in the CLI walk). An ignore file's patterns apply to paths under its
 /// directory; nested files override shallower ones; a path under an ignored
-/// directory is never re-included. The `.git`, `node_modules`, `vendor`,
-/// `dist`, and `build` directories are skipped at any depth below the root,
-/// files larger than [`WalkOpts::max_file_bytes`] are skipped and counted in
-/// [`Selection::skipped`], and entries deeper than [`WalkOpts::max_depth`] are
-/// left out.
-pub fn select(entries: &[Entry], ignores: &[(String, String)], opts: &WalkOpts) -> Selection {
+/// directory is never re-included. `gitmodules` is the text of the root
+/// `.gitmodules`, if any: a folder it lists is walked as today. A directory
+/// entry (a trailing separator on the path) is matched against ignore rules as
+/// a directory, skipped when pruned or ignored, and otherwise listed in
+/// [`Selection::dirs`] without the separator. The `.git`, `node_modules`,
+/// `vendor`, `dist`, and `build` directories are skipped at any depth below
+/// the root, files larger than [`WalkOpts::max_file_bytes`] are skipped and
+/// listed in [`Selection::too_large`], and entries deeper than
+/// [`WalkOpts::max_depth`] are left out and set [`Selection::depth_limit`]
+/// when a reachable file lies below it.
+///
+/// A folder below the root with an entry named `.git` (a file `sub/.git`,
+/// a path below `sub/.git/`, or a directory entry `sub/.git/`) is a nested
+/// git repository: nothing in it is selected and only the outermost eligible
+/// folder is reported in [`Selection::nested_repos`]. A folder that is
+/// ignored, pruned, or too deep is not reported, and `.git` at the root is
+/// this repository itself. Root open-command files that are not selected are
+/// returned in [`Selection::left_out`].
+pub fn select(
+    entries: &[Entry],
+    ignores: &[(String, String)],
+    gitmodules: Option<&str>,
+    opts: &WalkOpts,
+) -> Selection {
     let ignores = compile_ignores(ignores);
     let mut dirs = HashMap::new();
-    let mut selection = Selection::default();
+    let tracked: HashSet<PathBuf> = gitmodules
+        .map(crate::gitmodules_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let nested_repos = find_nested_repos(entries, &ignores, &tracked, opts, &mut dirs);
+    let nested_set: HashSet<PathBuf> = nested_repos.iter().cloned().collect();
+    let mut selection = Selection {
+        nested_repos,
+        ..Selection::default()
+    };
+    let mut left_out_seen: HashSet<PathBuf> = HashSet::new();
     for entry in entries {
         let path = entry.path.as_path();
-        if is_directory_entry(path) {
-            continue;
-        }
+        let directory = is_directory_entry(path);
         let components = path_components(path);
         if components.is_empty() {
             continue;
         }
-        if components.len() > opts.max_depth {
+        let mut normalized = PathBuf::new();
+        for part in &components {
+            normalized.push(part);
+        }
+        let open_command = !directory && is_open_command_path(path);
+        let pruned = if directory {
+            components.iter().any(|part| is_pruned_dir(part))
+        } else {
+            components[..components.len() - 1]
+                .iter()
+                .any(|part| is_pruned_dir(part))
+        };
+        let nested = has_ancestor(&components, &nested_set);
+        let ignore_path = if directory {
+            normalized.as_path()
+        } else {
+            path
+        };
+        let ignored = !pruned
+            && !nested
+            && (ignored_by_ancestor(&ignores, &components, &mut dirs)
+                || matches_ignores(&ignores, ignore_path, directory) == Some(true));
+        let reachable = !pruned && !nested && !ignored;
+        if reachable && components.len() > opts.max_depth {
+            selection.depth_limit = true;
+        }
+        let selected = reachable && components.len() <= opts.max_depth;
+        if selected {
+            if directory {
+                selection.dirs.push(normalized);
+                continue;
+            }
+            if entry.size > opts.max_file_bytes {
+                selection.too_large.push(entry.clone());
+                if open_command && left_out_seen.insert(entry.path.clone()) {
+                    selection.left_out.push(entry.clone());
+                }
+            } else {
+                selection.files.push(entry.path.clone());
+                if open_command {
+                    left_out_seen.insert(entry.path.clone());
+                }
+            }
             continue;
         }
-        if components[..components.len() - 1]
+        if open_command && left_out_seen.insert(entry.path.clone()) {
+            selection.left_out.push(entry.clone());
+        }
+    }
+    selection.files.sort();
+    selection.dirs.sort();
+    selection.too_large.sort_by(|a, b| a.path.cmp(&b.path));
+    selection.left_out.sort_by(|a, b| a.path.cmp(&b.path));
+    selection
+}
+
+/// True when `path` is one of the two root open-command files.
+fn is_open_command_path(path: &Path) -> bool {
+    OPEN_COMMAND_PATHS
+        .iter()
+        .any(|special| Path::new(special) == path)
+}
+
+/// Finds nested git repositories in a flat listing: a folder below the root
+/// with an entry named `.git`, excluding tracked submodules and folders that
+/// are pruned, too deep, or ignored. Only the outermost is kept.
+fn find_nested_repos(
+    entries: &[Entry],
+    ignores: &[IgnoreFile],
+    tracked: &HashSet<PathBuf>,
+    opts: &WalkOpts,
+    dirs: &mut HashMap<PathBuf, bool>,
+) -> Vec<PathBuf> {
+    let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
+    for entry in entries {
+        let components = path_components(&entry.path);
+        let Some(git_index) = components
+            .iter()
+            .position(|part| *part == OsStr::new(".git"))
+        else {
+            continue;
+        };
+        if git_index == 0 || git_index > opts.max_depth {
+            continue;
+        }
+        if components[..git_index]
             .iter()
             .any(|part| is_pruned_dir(part))
         {
             continue;
         }
-        if ignored_by_ancestor(&ignores, &components, &mut dirs) {
-            continue;
+        let mut folder = PathBuf::new();
+        for part in &components[..git_index] {
+            folder.push(part);
         }
-        if matches_ignores(&ignores, path, false) == Some(true) {
-            continue;
-        }
-        if entry.size > opts.max_file_bytes {
-            selection.skipped.too_large += 1;
-            continue;
-        }
-        selection.files.push(entry.path.clone());
+        candidates.insert(folder);
     }
-    selection.files.sort();
-    selection
+    let mut candidates: Vec<(usize, PathBuf)> = candidates
+        .into_iter()
+        .map(|path| (path_components(&path).len(), path))
+        .collect();
+    candidates.sort_by(|(da, a), (db, b)| da.cmp(db).then_with(|| a.cmp(b)));
+    let mut reported: Vec<PathBuf> = Vec::new();
+    let mut reported_set: HashSet<PathBuf> = HashSet::new();
+    for (_, folder) in candidates {
+        if tracked.contains(&folder) {
+            continue;
+        }
+        let components = path_components(&folder);
+        if has_ancestor(&components, &reported_set) {
+            continue;
+        }
+        if ignored_by_ancestor(ignores, &components, dirs) {
+            continue;
+        }
+        let mut path = PathBuf::new();
+        for part in &components {
+            path.push(part);
+        }
+        if matches_ignores(ignores, &path, true) == Some(true) {
+            continue;
+        }
+        reported_set.insert(folder.clone());
+        reported.push(folder);
+    }
+    reported.sort();
+    reported
+}
+
+/// True when `path` or one of its ancestors is in `dirs`.
+fn has_ancestor(components: &[&OsStr], dirs: &HashSet<PathBuf>) -> bool {
+    let mut prefix = PathBuf::new();
+    for part in components {
+        prefix.push(part);
+        if dirs.contains(&prefix) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Classifies a file by its bytes: the same 8 KiB NUL sniff and 1000-char
@@ -177,7 +349,7 @@ pub fn classify(bytes: &[u8]) -> Kind {
 }
 
 /// First bytes inspected to classify a file as binary.
-pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+pub fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
 }
 
@@ -203,8 +375,7 @@ fn path_components(path: &Path) -> Vec<&OsStr> {
         .collect()
 }
 
-/// A trailing separator marks a directory entry in a listing; only files are
-/// selected.
+/// A trailing separator marks a directory entry in a listing.
 fn is_directory_entry(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     bytes.ends_with(b"/") || (cfg!(windows) && bytes.ends_with(b"\\"))

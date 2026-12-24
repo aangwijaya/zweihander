@@ -15,6 +15,7 @@ fn report(findings: Vec<Finding>) -> Report {
                 path: "/work/repo".to_string(),
                 git_commit: Some("abc1234".to_string()),
                 files_scanned: 3,
+                coverage: zwei_core::Coverage::default(),
             },
             Target::CodingAgents {
                 users: vec!["alice".to_string()],
@@ -466,6 +467,7 @@ fn injected(evil: &str) -> Report {
             path: evil.to_string(),
             git_commit: Some(evil.to_string()),
             files_scanned: 1,
+            coverage: zwei_core::Coverage::default(),
         },
         Target::CodingAgents {
             users: vec![evil.to_string()],

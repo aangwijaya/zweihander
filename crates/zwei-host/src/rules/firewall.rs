@@ -7,11 +7,12 @@
 use std::collections::BTreeSet;
 
 use zwei_core::text::escape_invisible;
-use zwei_core::{Category, Exposure, Finding, Severity};
+use zwei_core::{Category, Exposure, Finding, Lang, Severity};
 
 use crate::ctx::Ctx;
 use crate::engine::{Rule, RuleDef};
 use crate::parse::nft::{NftMatch, NftRuleset, parse_nft_json};
+use crate::rules::network::{PANEL_PORTS, default_port_service_name};
 use crate::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
 use crate::runner::{CmdError, CmdOutput};
 
@@ -838,8 +839,15 @@ fn detect_docker(ctx: &Ctx<'_>) -> Result<DockerOutcome, Vec<CmdFailure>> {
     Err(failures)
 }
 
-fn is_critical_port(port: u16) -> bool {
-    matches!(port, 2375 | 2379 | 23 | 6379 | 27017 | 11211)
+fn default_port_hint(lang: Lang, container_port: u16, protocol: &str) -> Option<String> {
+    if PANEL_PORTS.contains(&container_port) {
+        return None;
+    }
+    let name = default_port_service_name(container_port, protocol)?;
+    Some(match lang {
+        Lang::En => format!("container port {container_port} is the default port of {name}"),
+        Lang::Id => format!("port container {container_port} adalah port default {name}"),
+    })
 }
 
 fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
@@ -863,16 +871,17 @@ fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
                 if !seen.insert(key.clone()) {
                     continue;
                 }
-                let critical = exposure.host_port.is_some_and(is_critical_port)
-                    || exposure.target_port.is_some_and(is_critical_port);
-                let severity = critical.then_some(Severity::Critical);
-                out.push(
-                    FIREWALL_DOCKER_BYPASS
-                        .finding(ctx, severity, None, &key)
-                        .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
-                        .evidence(&exposure.evidence())
-                        .fail(),
-                );
+                let mut b = FIREWALL_DOCKER_BYPASS
+                    .finding(ctx, None, None, &key)
+                    .assume(NO_CLOUD_FIREWALL_ASSUMPTION)
+                    .evidence(&exposure.evidence());
+                if let Some(container_port) = exposure.target_port
+                    && let Some(hint) =
+                        default_port_hint(ctx.lang, container_port, &exposure.protocol)
+                {
+                    b = b.evidence(&hint);
+                }
+                out.push(b.fail());
             }
             if out.is_empty() {
                 return vec![

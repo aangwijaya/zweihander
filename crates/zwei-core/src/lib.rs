@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 /// Version of the report / scan-event wire format.
 ///
 /// Any change to the report or scan-event format must bump this number.
-pub const REPORT_VERSION: u32 = 1;
+/// Version 2 added [`Coverage`] to [`Target::Codebase`].
+pub const REPORT_VERSION: u32 = 2;
 
 pub mod command;
+pub mod coverage;
 pub mod exposure;
 pub mod fingerprint;
 pub mod jsonc;
@@ -24,6 +26,7 @@ pub mod score;
 pub mod summary;
 pub mod text;
 
+pub use coverage::{Coverage, CoverageState, MissedFile, SkippedFiles};
 pub use exposure::Exposure;
 
 /// Report language (`--lang en|id`, default `en`).
@@ -202,6 +205,9 @@ pub enum Target {
         path: String,
         git_commit: Option<String>,
         files_scanned: usize,
+        /// Unknown when the Report does not record it.
+        #[serde(default)]
+        coverage: Coverage,
     },
     CodingAgents {
         users: Vec<String>,
@@ -274,6 +280,24 @@ pub struct Report {
     pub applied_context: Vec<String>,
     #[serde(default)]
     pub suppressed: Vec<Suppression>,
+}
+
+impl Report {
+    /// A Report read from a file, brought to [`REPORT_VERSION`]. Version 1
+    /// did not record Coverage, so whatever such a file says about it is
+    /// dropped and the state is [`CoverageState::Unknown`]. Everything else is
+    /// kept, and a Report of a newer version is left as it is.
+    pub fn upgraded(mut self) -> Report {
+        if self.version < 2 {
+            for target in &mut self.targets {
+                if let Target::Codebase { coverage, .. } = target {
+                    *coverage = Coverage::default();
+                }
+            }
+        }
+        self.version = self.version.max(REPORT_VERSION);
+        self
+    }
 }
 
 /// Streamed scan progress.

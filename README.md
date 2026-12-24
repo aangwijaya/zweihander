@@ -11,7 +11,7 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.2.3. It covers your repo, your own machine and the Linux servers you run the Host Scanner on.
+> **Status:** v0.2.4. It covers your repo, your own machine and the Linux servers you run the Host Scanner on.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
@@ -48,6 +48,8 @@ Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-ag
 - **Coding Agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode and Jcode. Sandbox and approval settings, permissions, MCP servers, hooks, which credential files are present (their contents are never read), and the Lethal Trifecta: private data, untrusted content and a way out, in one agent.
 
 Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
+
+Every code scan says how complete it was. Text files over 1 MiB, files it cannot read and files that are not UTF-8 are not checked; the text, JSON and Markdown reports then say `partial` and name up to 20 of them.
 
 ## Limits
 

@@ -1,15 +1,16 @@
-import init, { Scanner, markdown, select, summary } from "./zwei_wasm.js";
+import init, { Scanner, coverage, markdown, select, summary } from "./zwei_wasm.js";
 import type {
   ApiErrorBody,
+  CoverageInfo,
   IgnoreFile,
   Lang,
+  LeftOutScanFile,
   ListingEntry,
   MainToWorker,
   Phase,
   ProgressMessage,
   ScanFile,
   Selection,
-  Skipped,
   WorkerToMain,
 } from "./protocol.js";
 
@@ -53,15 +54,23 @@ function progress(
 async function handleSelect(
   listing: ListingEntry[],
   ignores: IgnoreFile[],
+  gitmodules: string,
 ): Promise<void> {
   await ready();
-  const result = select(JSON.stringify(listing), JSON.stringify(ignores));
+  const result = select(
+    JSON.stringify(listing),
+    JSON.stringify(ignores),
+    gitmodules,
+  );
   const parsed = JSON.parse(result) as Selection;
   post({
     type: "selected",
     files: parsed.files,
     total_bytes: parsed.total_bytes,
-    skipped: parsed.skipped,
+    too_large: parsed.too_large,
+    depth_limit: parsed.depth_limit,
+    nested_repos: parsed.nested_repos,
+    left_out: parsed.left_out,
   });
 }
 
@@ -96,19 +105,84 @@ function handleAdd(files: ScanFile[]): void {
   post({ type: "added", done: scanDone });
 }
 
+function handleLarge(files: ScanFile[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const file of files) {
+    scanner.add_large_file(file.path, new Uint8Array(file.buffer));
+  }
+}
+
+function handleUnread(paths: string[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const path of paths) {
+    scanner.add_unread_file(path);
+  }
+}
+
+function handleDepthLimit(): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.set_depth_limit();
+}
+
+function handleContext(bytes: ArrayBuffer): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.add_context(new Uint8Array(bytes));
+}
+
+function handleContextUnread(reason: string): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.refuse_context(reason);
+}
+
+function handleNested(paths: string[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const path of paths) {
+    scanner.add_nested_repo(path);
+  }
+}
+
+function handleLeftOut(files: LeftOutScanFile[]): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  for (const file of files) {
+    if (file.buffer === null) {
+      if (file.unreadable === true) {
+        scanner.add_unreadable_file(file.path);
+        continue;
+      }
+      scanner.add_left_out_file(file.path, file.size, new Uint8Array(0));
+      continue;
+    }
+    const bytes = new Uint8Array(file.buffer);
+    scanner.add_left_out_file(file.path, file.size, bytes);
+  }
+}
+
 function emitReport(scan: Scanner, lang: Lang): void {
   progress("finishing", 0, 1);
-  const skippedJson = scan.skipped();
   const report = scan.finish();
   const summaryJson = summary(report);
   const markdownText = markdown(report, lang);
-  const skipped = JSON.parse(skippedJson) as Skipped;
+  const coverageInfo = JSON.parse(coverage(report, lang)) as CoverageInfo;
   post({
     type: "report",
     report,
     summary: summaryJson,
     markdown: markdownText,
-    skipped,
+    coverage: coverageInfo,
   });
 }
 
@@ -164,13 +238,38 @@ async function handle(message: MainToWorker): Promise<void> {
   try {
     switch (message.type) {
       case "select":
-        await handleSelect(message.listing, message.ignores);
+        await handleSelect(
+          message.listing,
+          message.ignores,
+          message.gitmodules,
+        );
         break;
       case "scan-begin":
         await handleBegin(message.lang, message.total);
         break;
       case "scan-add":
         handleAdd(message.files);
+        break;
+      case "scan-large":
+        handleLarge(message.files);
+        break;
+      case "scan-unread":
+        handleUnread(message.paths);
+        break;
+      case "scan-depth-limit":
+        handleDepthLimit();
+        break;
+      case "scan-left-out":
+        handleLeftOut(message.files);
+        break;
+      case "scan-nested":
+        handleNested(message.paths);
+        break;
+      case "scan-context":
+        handleContext(message.bytes);
+        break;
+      case "scan-context-unread":
+        handleContextUnread(message.reason);
         break;
       case "scan-finish":
         handleFinish();

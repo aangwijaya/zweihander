@@ -29,6 +29,7 @@ fn scan(files: Vec<(String, String)>) -> zwei_core::Report {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     scan_files(files, target, None, &ScanOpts::default(), &mut |_| {}).unwrap()
 }

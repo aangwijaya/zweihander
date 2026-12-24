@@ -4,11 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use zwei_code::context::{
+    self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, MAX_BYTES as CONTEXT_MAX_BYTES,
+    REPO_IS_PUBLIC,
+};
 use zwei_code::rules::embedded_rules;
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{matrix, scores, top_outside};
-use zwei_core::{Category, Finding, Lang, Report, Severity, Target, counts};
+use zwei_core::{Category, Confidence, Exposure, Finding, Lang, Report, Severity, Target, counts};
 use zwei_wasm::api::{
     self, ApiError, MAX_FILES, MAX_TOTAL_BYTES, PasteKind, Scanner, markdown, paste, relabel,
     summary,
@@ -72,7 +76,7 @@ fn scan_fixture_repo(lang: &str) -> (Report, Vec<(String, String)>) {
         .iter()
         .map(|(p, b)| json!({ "path": p, "size": b.len() }))
         .collect();
-    let selected = api::select(&json!(listing).to_string(), "[]").expect("select");
+    let selected = api::select(&json!(listing).to_string(), "[]", "").expect("select");
     let selected: Value = serde_json::from_str(&selected).expect("select JSON");
     let paths: Vec<String> = selected["files"]
         .as_array()
@@ -103,6 +107,22 @@ fn opts(lang: Lang) -> ScanOpts {
     }
 }
 
+fn without_coverage(mut report: Report) -> Report {
+    for target in &mut report.targets {
+        if let Target::Codebase { coverage, .. } = target {
+            *coverage = zwei_core::Coverage::default();
+        }
+    }
+    report
+}
+
+fn report_coverage(report: &Report) -> zwei_core::Coverage {
+    match &report.targets[0] {
+        Target::Codebase { coverage, .. } => coverage.clone(),
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
 #[test]
 fn scanner_equals_scan_files_on_the_same_files() {
     let (report, texts) = scan_fixture_repo("en");
@@ -110,9 +130,14 @@ fn scanner_equals_scan_files_on_the_same_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let expected = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(report, expected);
+    assert_eq!(
+        report_coverage(&report).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(report.clone()), expected);
 
     let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
     for id in [
@@ -150,10 +175,15 @@ fn scanner_uses_zweiignore_like_scan_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let expected =
         scan_files(texts, target, Some(ignore), &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(report, expected);
+    assert_eq!(
+        report_coverage(&report).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(report.clone()), expected);
     assert!(
         report
             .findings
@@ -179,15 +209,26 @@ fn scanner_counts_skipped_files() {
     scanner.add_file("ok.txt", b"hello\n").expect("add");
     scanner.add_file("ok.txt", b"hello again\n").expect("add");
 
-    let skipped: Value = serde_json::from_str(&scanner.skipped()).expect("skipped JSON");
-    assert_eq!(skipped["binary"], 1);
-    assert_eq!(skipped["minified"], 1);
-    assert_eq!(skipped["unreadable"], 1);
-    assert_eq!(skipped["too_large"], 1);
-    assert_eq!(skipped["duplicate"], 1);
-    assert_eq!(skipped["total"], 5);
-
     let report = parse_report(&scanner.finish().expect("finish"));
+    let coverage = report_coverage(&report);
+    assert_eq!(coverage.skipped.binary, 1);
+    assert_eq!(coverage.skipped.minified, 1);
+    assert_eq!(coverage.skipped.unreadable, 1);
+    assert_eq!(coverage.skipped.too_large, 1);
+    assert_eq!(coverage.skipped.duplicate, 1);
+    assert_eq!(coverage.state, zwei_core::CoverageState::Partial);
+    let missed: Vec<(&str, &str)> = coverage
+        .missed
+        .iter()
+        .map(|m| (m.path.as_str(), m.reason.as_str()))
+        .collect();
+    assert_eq!(
+        missed,
+        vec![
+            ("big.txt", zwei_core::coverage::TOO_LARGE),
+            ("latin1.txt", zwei_core::coverage::NOT_UTF8)
+        ]
+    );
     match &report.targets[0] {
         Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 1),
         other => panic!("unexpected target {other:?}"),
@@ -368,9 +409,14 @@ fn rls_findings_match_between_folder_and_scan_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let direct = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
-    assert_eq!(folder, direct);
+    assert_eq!(
+        report_coverage(&folder).state,
+        zwei_core::CoverageState::Complete
+    );
+    assert_eq!(without_coverage(folder.clone()), direct);
     let found = rls_findings(&folder);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert!(found.iter().any(|f| {
@@ -548,10 +594,10 @@ fn listing(n: usize, size: u64) -> String {
 fn select_caps_files_at_20000() {
     assert_eq!(MAX_FILES, 20_000);
     let ok: Value =
-        serde_json::from_str(&api::select(&listing(MAX_FILES, 1), "[]").unwrap()).unwrap();
+        serde_json::from_str(&api::select(&listing(MAX_FILES, 1), "[]", "").unwrap()).unwrap();
     assert_eq!(ok["files"].as_array().unwrap().len(), MAX_FILES);
 
-    let err = api::select(&listing(MAX_FILES + 1, 1), "[]").unwrap_err();
+    let err = api::select(&listing(MAX_FILES + 1, 1), "[]", "").unwrap_err();
     assert!(matches!(err, ApiError::UseCli { .. }), "{err:?}");
     assert_eq!(err.code(), "use_cli");
     let body: Value = serde_json::from_str(&err.to_json()).unwrap();
@@ -565,12 +611,12 @@ fn select_caps_total_bytes_at_200_mb() {
     let mut entries: Vec<Value> = (0..200)
         .map(|i| json!({ "path": format!("f{i}.txt"), "size": mib }))
         .collect();
-    let ok = api::select(&json!(entries).to_string(), "[]").unwrap();
+    let ok = api::select(&json!(entries).to_string(), "[]", "").unwrap();
     let ok: Value = serde_json::from_str(&ok).unwrap();
     assert_eq!(ok["total_bytes"], MAX_TOTAL_BYTES);
 
     entries.push(json!({ "path": "one-more.txt", "size": 1 }));
-    let err = api::select(&json!(entries).to_string(), "[]").unwrap_err();
+    let err = api::select(&json!(entries).to_string(), "[]", "").unwrap_err();
     assert!(matches!(err, ApiError::UseCli { .. }), "{err:?}");
 }
 
@@ -586,9 +632,12 @@ fn cap_counts_only_the_selection() {
     entries.push(json!({ "path": "huge.bin", "size": 300 * 1024 * 1024 }));
     let ignores = json!([{ "dir": "", "text": "*.log\n" }]).to_string();
     let ok: Value =
-        serde_json::from_str(&api::select(&json!(entries).to_string(), &ignores).unwrap()).unwrap();
+        serde_json::from_str(&api::select(&json!(entries).to_string(), &ignores, "").unwrap())
+            .unwrap();
     assert_eq!(ok["files"].as_array().unwrap().len(), MAX_FILES);
-    assert_eq!(ok["skipped"]["too_large"], 1);
+    assert_eq!(ok["too_large"].as_array().unwrap().len(), 1);
+    assert_eq!(ok["too_large"][0]["path"], "huge.bin");
+    assert!(ok.get("skipped").is_none(), "{ok}");
 }
 
 #[test]
@@ -597,6 +646,9 @@ fn scanner_caps_files_and_bytes() {
     for i in 0..MAX_FILES {
         scanner.add_file(&format!("f{i}.txt"), b"x").unwrap();
     }
+    scanner.add_large_file("large.txt", b"text").unwrap();
+    scanner.add_unread_file("unread.txt").unwrap();
+    scanner.set_depth_limit();
     let err = scanner.add_file("one-more.txt", b"x").unwrap_err();
     assert_eq!(err.code(), "use_cli");
 
@@ -605,13 +657,19 @@ fn scanner_caps_files_and_bytes() {
     for i in 0..200 {
         scanner.add_file(&format!("f{i}.bin"), &mib).unwrap();
     }
+    scanner.add_large_file("large.txt", b"text").unwrap();
+    scanner.add_unread_file("unread.txt").unwrap();
+    scanner.set_depth_limit();
     let err = scanner.add_file("one-more.bin", b"\0").unwrap_err();
     assert_eq!(err.code(), "use_cli");
 }
 
 #[test]
 fn bad_json_is_bad_input() {
-    assert!(matches!(api::select("{", "[]"), Err(ApiError::BadInput(_))));
+    assert!(matches!(
+        api::select("{", "[]", ""),
+        Err(ApiError::BadInput(_))
+    ));
     assert!(matches!(summary("nope"), Err(ApiError::BadInput(_))));
     assert!(matches!(Scanner::new("fr"), Err(ApiError::BadInput(_))));
 }
@@ -640,4 +698,601 @@ fn paste_keeps_only_suppressions_of_its_own_category() {
         "{:?}",
         report.suppressed
     );
+}
+
+const NGINX_WITHOUT_HYBRID: &str =
+    "server {\n    listen 443 ssl;\n    ssl_ecdh_curve prime256v1;\n}\n";
+const CONTEXT_PRIVATE: &str = "[context]\nrepo_visibility = \"private\"\n";
+const CONTEXT_LONG: &str = "[context]\ncrypto_lifetime = \"long\"\n";
+const CONTEXT_BOTH: &str = "[context]\nrepo_visibility = \"private\"\ncrypto_lifetime = \"long\"\n";
+const CONTEXT_INVALID: &str = "[context]\nrepo_visibility = \"secret\"\n";
+const CONTEXT_BROKEN: &str = "[context\nrepo_visibility = \"private\"\n";
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SeenFinding {
+    rule_id: String,
+    severity: Severity,
+    confidence: Confidence,
+    exposure: Exposure,
+    assumptions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    findings: Vec<SeenFinding>,
+    applied_context: Vec<String>,
+}
+
+fn seen(report: &Report) -> Seen {
+    let mut findings: Vec<SeenFinding> = report
+        .findings
+        .iter()
+        .map(|f| SeenFinding {
+            rule_id: f.rule_id.clone(),
+            severity: f.severity,
+            confidence: f.confidence,
+            exposure: f.exposure,
+            assumptions: f.assumptions.clone(),
+        })
+        .collect();
+    findings.sort();
+    Seen {
+        findings,
+        applied_context: report.applied_context.clone(),
+    }
+}
+
+fn context_files(token: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "src.ts".to_string(),
+            format!("const token = \"{token}\";\n"),
+        ),
+        ("nginx.conf".to_string(), NGINX_WITHOUT_HYBRID.to_string()),
+    ]
+}
+
+fn expected_context(config: Option<&[u8]>) -> Result<Context, String> {
+    match config {
+        None => Ok(Context::default()),
+        Some(bytes) => context::parse(bytes).map_err(|e| e.to_string()),
+    }
+}
+
+fn expected_files_report(
+    files: &[(String, String)],
+    config: Option<&[u8]>,
+) -> Result<Seen, String> {
+    let ctx = expected_context(config)?;
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
+    };
+    let mut report = scan_files(
+        files.iter().cloned(),
+        target,
+        None,
+        &opts(Lang::En),
+        &mut |_| {},
+    )
+    .map_err(|e| e.to_string())?;
+    context::apply(&mut report, ctx);
+    Ok(seen(&report))
+}
+
+fn assert_refused(result: Result<String, ApiError>, config: Option<&[u8]>, label: &str) {
+    let expected = expected_context(config).expect_err("refused row has context bytes");
+    let err = result.expect_err(label);
+    assert!(matches!(err, ApiError::BadInput(_)), "{label}: {err:?}");
+    assert_eq!(err.code(), "bad_input", "{label}");
+    assert!(
+        err.to_string().contains(&expected),
+        "{label}: {err} does not carry CLI message `{expected}`"
+    );
+}
+
+#[test]
+fn context_rows_match_scan_files_through_add_file_and_add_context() {
+    let token = fake_token();
+    let rows = [
+        ("none", None),
+        ("private", Some(CONTEXT_PRIVATE)),
+        ("crypto_long", Some(CONTEXT_LONG)),
+        ("invalid_visibility", Some(CONTEXT_INVALID)),
+        ("broken_toml", Some(CONTEXT_BROKEN)),
+    ];
+    for (name, config) in rows {
+        let base = context_files(&token);
+        let mut with_file = base.clone();
+        if let Some(text) = config {
+            with_file.push(("zwei.toml".to_string(), text.to_string()));
+        }
+
+        let expected_file = expected_files_report(&with_file, config.map(str::as_bytes));
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        for (path, text) in &with_file {
+            scanner.add_file(path, text.as_bytes()).expect("add_file");
+        }
+        let got_file = scanner.finish();
+        match expected_file {
+            Ok(expected) => assert_eq!(
+                seen(&parse_report(&got_file.expect("finish"))),
+                expected,
+                "{name}: add_file"
+            ),
+            Err(_) => assert_refused(got_file, config.map(str::as_bytes), name),
+        }
+
+        let expected_context_scan = expected_files_report(&base, config.map(str::as_bytes));
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        for (path, text) in &base {
+            scanner.add_file(path, text.as_bytes()).expect("add_file");
+        }
+        if let Some(text) = config {
+            scanner.add_context(text.as_bytes()).expect("add_context");
+        }
+        let got_context = scanner.finish();
+        match expected_context_scan {
+            Ok(expected) => assert_eq!(
+                seen(&parse_report(&got_context.expect("finish"))),
+                expected,
+                "{name}: add_context"
+            ),
+            Err(_) => assert_refused(
+                got_context,
+                config.map(str::as_bytes),
+                &format!("{name}: add_context"),
+            ),
+        }
+    }
+}
+
+#[test]
+fn only_root_zwei_toml_sets_context() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("sub/zwei.toml", CONTEXT_PRIVATE.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Internet);
+    assert_eq!(token_finding.confidence, Confidence::Medium);
+    assert!(
+        token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert!(report.applied_context.is_empty());
+}
+
+#[test]
+fn context_given_twice_is_applied_once() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("nginx.conf", NGINX_WITHOUT_HYBRID.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("zwei.toml", CONTEXT_LONG.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_context(CONTEXT_LONG.as_bytes())
+        .expect("add_context");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let pq = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "crypto.pq_tls_groups_without_hybrid")
+        .expect("crypto.pq finding");
+    assert_eq!(
+        pq.severity,
+        Severity::Medium,
+        "long raises Low to Medium exactly once"
+    );
+    assert_eq!(report.applied_context, [APPLIED_CRYPTO_LONG.to_string()]);
+}
+
+#[test]
+fn add_context_does_not_count_as_a_scanned_file() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_context(CONTEXT_PRIVATE.as_bytes())
+        .expect("add_context");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 1),
+        other => panic!("unexpected target {other:?}"),
+    }
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Repo);
+    assert_eq!(report.applied_context, [APPLIED_PRIVATE.to_string()]);
+}
+
+#[test]
+fn add_context_refuses_oversized_and_non_utf8_bytes() {
+    assert_eq!(CONTEXT_MAX_BYTES, 64 * 1024);
+    let mut over = CONTEXT_PRIVATE.as_bytes().to_vec();
+    over.resize(CONTEXT_MAX_BYTES as usize + 1, b'x');
+    for bytes in [over, b"[context]\n# \xff\n".to_vec()] {
+        let expected = context::parse(&bytes).unwrap_err().to_string();
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner.add_context(&bytes).expect("add_context");
+        let err = scanner.finish().expect_err("refused context");
+        assert!(matches!(err, ApiError::BadInput(_)), "{err:?}");
+        assert_eq!(err.code(), "bad_input");
+        assert!(
+            err.to_string().contains(&expected),
+            "{err} does not carry `{expected}`"
+        );
+    }
+}
+
+#[test]
+fn both_context_keys_match_cli_expected_values() {
+    let token = fake_token();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("src.ts", format!("const token = \"{token}\";\n").as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("nginx.conf", NGINX_WITHOUT_HYBRID.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("zwei.toml", CONTEXT_BOTH.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let token_finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "secrets.github_pat")
+        .expect("token finding");
+    assert_eq!(token_finding.exposure, Exposure::Repo);
+    assert!(
+        !token_finding
+            .assumptions
+            .iter()
+            .any(|a| a == REPO_IS_PUBLIC)
+    );
+    assert_eq!(token_finding.confidence, Confidence::High);
+    let pq = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "crypto.pq_tls_groups_without_hybrid")
+        .expect("crypto.pq finding");
+    assert_eq!(pq.severity, Severity::Medium);
+    assert_eq!(
+        report.applied_context,
+        [APPLIED_PRIVATE.to_string(), APPLIED_CRYPTO_LONG.to_string()]
+    );
+}
+
+include!("fixtures/web_parity_cases.rs");
+
+fn scan_parity_folder(scenario: &parity::ParityScenario) -> Report {
+    let listing: Vec<Value> = scenario
+        .tree
+        .iter()
+        .map(|(path, bytes)| json!({ "path": path, "size": bytes.len() }))
+        .collect();
+    let ignores = parity::ignores_json(&scenario.tree);
+    let selected_json = api::select(
+        &json!(listing).to_string(),
+        &json!(ignores).to_string(),
+        &parity::gitmodules(&scenario.tree),
+    )
+    .expect("select");
+    let selected: Value = serde_json::from_str(&selected_json).expect("selection JSON");
+    let files: Vec<String> = selected["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let nested_repos: Vec<String> = selected["nested_repos"]
+        .as_array()
+        .expect("nested_repos")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let left_out: Vec<(String, u64)> = selected["left_out"]
+        .as_array()
+        .expect("left_out")
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().expect("path").to_string(),
+                v["size"].as_u64().expect("size"),
+            )
+        })
+        .collect();
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for path in &files {
+        scanner
+            .add_file(path, scenario.bytes(path))
+            .expect("add_file");
+    }
+    for repo in &nested_repos {
+        scanner.add_nested_repo(repo).expect("add_nested_repo");
+    }
+    for (path, size) in &left_out {
+        if *size > parity::FILE_LIMIT {
+            scanner
+                .add_left_out_file(path, *size, &[])
+                .expect("add_left_out_file");
+        } else {
+            scanner
+                .add_left_out_file(path, *size, scenario.bytes(path))
+                .expect("add_left_out_file");
+        }
+    }
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+#[test]
+fn folder_scan_matches_the_expected_list_for_all_eleven_repos() {
+    for scenario in parity::scenarios() {
+        let expected = parity::expected(&scenario);
+        if scenario.expect.is_empty() {
+            assert!(
+                expected.is_empty(),
+                "{}: expected no findings: {expected:#?}",
+                scenario.name
+            );
+        }
+        for (rule_id, status) in &scenario.expect {
+            assert!(
+                expected
+                    .iter()
+                    .any(|f| f.rule_id == *rule_id && f.status == *status),
+                "{}: expected {rule_id} {status:?}: {expected:#?}",
+                scenario.name
+            );
+        }
+        let report = scan_parity_folder(&scenario);
+        assert_eq!(
+            parity::findings(&report),
+            expected,
+            "{}: folder findings",
+            scenario.name
+        );
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => assert_eq!(
+                *files_scanned,
+                scenario.selected.len(),
+                "{}: left-out files and nested repos do not count",
+                scenario.name
+            ),
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn add_file_keeps_open_command_skips_as_left_out() {
+    let long = parity::long_tasks();
+    let non_utf8 = [0xff, 0xfe, b'{', b'}'];
+    let mut oversized = vec![b' '; parity::FILE_LIMIT as usize + 1];
+    oversized[0] = b'{';
+    let cases: Vec<(&str, Vec<u8>, zwei_core::Status, &str)> = vec![
+        (
+            "minified",
+            long.into_bytes(),
+            zwei_core::Status::Info,
+            "folderOpen",
+        ),
+        (
+            "not utf8",
+            non_utf8.to_vec(),
+            zwei_core::Status::Skipped,
+            "not UTF-8",
+        ),
+        (
+            "too large",
+            oversized,
+            zwei_core::Status::Skipped,
+            "too large",
+        ),
+        (
+            "binary",
+            b"{\"tasks\":[]}\0".to_vec(),
+            zwei_core::Status::Skipped,
+            "invalid JSON",
+        ),
+    ];
+    for (name, bytes, status, evidence) in cases {
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner
+            .add_file(".vscode/tasks.json", &bytes)
+            .expect("add_file");
+        let report = parse_report(&scanner.finish().expect("finish"));
+        let found: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+            .collect();
+        assert_eq!(found.len(), 1, "{name}: {:#?}", report.findings);
+        assert_eq!(found[0].status, status, "{name}: {:#?}", found[0]);
+        if name != "minified" {
+            assert!(
+                found[0].evidence.iter().any(|e| e.contains(evidence)),
+                "{name}: {:#?}",
+                found[0]
+            );
+        }
+        match &report.targets[0] {
+            Target::Codebase { files_scanned, .. } => {
+                assert_eq!(*files_scanned, 0, "{name}: left out is not scanned")
+            }
+            other => panic!("unexpected target {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_open_command_file_is_never_reported_twice() {
+    let tasks = parity::folder_open_tasks();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".vscode/tasks.json", tasks.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file again");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_file(".vscode/tasks.json", tasks.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+}
+
+#[test]
+fn suppression_moves_left_out_and_nested_findings_to_suppressed() {
+    let tasks = parity::folder_open_tasks();
+    let inline = format!("// zwei-ignore: ai_leak.repo_open_command reviewed echo only\n{tasks}");
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", inline.len() as u64, inline.as_bytes())
+        .expect("add_left_out_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    assert!(
+        report
+            .suppressed
+            .iter()
+            .any(|s| s.rule_id == "ai_leak.repo_open_command"),
+        "{:#?}",
+        report.suppressed
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_file(".zweiignore", b".vscode/tasks.json\nlib/inner\n")
+        .expect("add_file zweiignore");
+    scanner
+        .add_left_out_file(".vscode/tasks.json", tasks.len() as u64, tasks.as_bytes())
+        .expect("add_left_out_file");
+    scanner
+        .add_nested_repo("lib/inner")
+        .expect("add_nested_repo");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(report.findings.is_empty(), "{:#?}", report.findings);
+    for id in ["ai_leak.repo_open_command", "config.nested_git_repository"] {
+        assert!(
+            report.suppressed.iter().any(|s| s.rule_id == id),
+            "{id} missing: {:#?}",
+            report.suppressed
+        );
+    }
+}
+
+#[test]
+fn manual_task_and_subfolder_tasks_give_nothing() {
+    let manual =
+        r#"{"tasks":[{"label":"manual","command":"echo FAKE","runOptions":{"runOn":"manual"}}]}"#;
+    let folder_open = parity::folder_open_tasks();
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        )
+        .expect("add_file gitignore");
+    scanner
+        .add_file(".vscode/tasks.json", manual.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("sub/.vscode/tasks.json", folder_open.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !f.rule_id.starts_with("ai_leak.repo_open")),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn add_unreadable_file_uses_the_fixed_reason_without_assumption() {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_unreadable_file(".vscode/tasks.json")
+        .expect("add_unreadable_file");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "ai_leak.repo_open_command")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", report.findings);
+    assert_eq!(found[0].status, zwei_core::Status::Skipped);
+    assert!(
+        found[0].evidence.iter().any(|e| e.contains("unreadable")),
+        "{:#?}",
+        found[0]
+    );
+    assert!(found[0].assumptions.is_empty(), "{:#?}", found[0]);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => assert_eq!(*files_scanned, 0),
+        other => panic!("unexpected target {other:?}"),
+    }
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zwei_code::walk::{Skipped, WalkOpts, Walked, walk};
+use zwei_code::walk::{Skipped, WalkOpts, Walked, read_files, walk};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -56,6 +56,16 @@ impl Drop for Tmp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.base);
     }
+}
+
+fn hard_link(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::hard_link(from, to).unwrap_or_else(|e| {
+        panic!(
+            "cannot create hard link {} -> {}: {e}",
+            from.display(),
+            to.display()
+        )
+    });
 }
 
 fn names(walked: &Walked) -> Vec<String> {
@@ -231,22 +241,71 @@ fn paths_are_relative_to_root_and_sorted() {
 }
 
 #[test]
-fn hard_links_are_walked_once() {
-    // SPEC, Prinsip keamanan nomor 6: dedup by (dev, ino).
+fn both_names_of_a_hard_link_are_listed() {
+    // SPEC, Prinsip keamanan nomor 6: every hard link name is checked as its
+    // own file.
     let tmp = Tmp::new();
     tmp.write_str("a.txt", "same file\n");
-    std::fs::hard_link(tmp.path("a.txt"), tmp.path("b.txt")).expect("hard link");
+    hard_link(&tmp.path("a.txt"), &tmp.path("b.txt"));
     tmp.write_str("c.txt", "other file\n");
 
     let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
 
-    let names = names(&walked);
     assert_eq!(
-        names,
-        vec!["a.txt".to_string(), "c.txt".to_string()],
-        "{names:#?}"
+        names(&walked),
+        vec![
+            "a.txt".to_string(),
+            "b.txt".to_string(),
+            "c.txt".to_string()
+        ],
+        "{walked:#?}"
     );
-    assert_eq!(walked.skipped.duplicate, 1);
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
+}
+
+#[test]
+fn a_file_lists_at_most_hundred_names_in_sorted_order() {
+    let tmp = Tmp::new();
+    tmp.write_str("link-000.txt", "same file\n");
+    for i in 1..103 {
+        let name = format!("link-{i:03}.txt");
+        hard_link(&tmp.path("link-000.txt"), &tmp.path(&name));
+    }
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    let want: Vec<String> = (0..100).map(|i| format!("link-{i:03}.txt")).collect();
+    assert_eq!(names(&walked), want, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 3, "{walked:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_a_listed_file_is_skipped_as_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = Tmp::new();
+    tmp.write_str("real.txt", "same file\n");
+    symlink("real.txt", tmp.path("a-link.txt")).expect("symlink");
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(names(&walked), vec!["real.txt".to_string()], "{walked:#?}");
+    assert_eq!(walked.skipped.symlink, 1, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
+}
+
+#[test]
+fn different_files_with_the_same_content_do_not_count_towards_the_limit() {
+    let tmp = Tmp::new();
+    for i in 0..101 {
+        tmp.write_str(&format!("f{i:03}.txt"), "same content\n");
+    }
+
+    let walked = walk(&tmp.root(), &WalkOpts::default()).expect("walk");
+
+    assert_eq!(walked.files.len(), 101, "{walked:#?}");
+    assert_eq!(walked.skipped.duplicate, 0, "{walked:#?}");
 }
 
 #[test]
@@ -293,6 +352,209 @@ fn unreadable_files_are_counted() {
     assert_eq!(names(&walked), vec!["open.txt".to_string()]);
     assert_eq!(walked.skipped.unreadable, 1);
     assert_eq!(walked.skipped.total(), 1);
+}
+
+/// `(path, reason)` of every missed file.
+fn missed(walked: &Walked) -> Vec<(String, &'static str)> {
+    walked
+        .missed
+        .iter()
+        .map(|(path, reason)| (path.to_string_lossy().into_owned(), *reason))
+        .collect()
+}
+
+fn list(items: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
+    items.iter().map(|(p, r)| (p.to_string(), *r)).collect()
+}
+
+#[test]
+fn missed_names_text_that_was_not_checked_and_nothing_else() {
+    let tmp = Tmp::new();
+    tmp.write("z/big.txt", &[b'x'; 4096]);
+    tmp.write("latin.py", b"caf\xe9\n");
+    tmp.write("bin.dat", b"abc\x00def");
+    tmp.write_str("min.js", &"a".repeat(1001));
+    std::os::unix::fs::symlink("ok.txt", tmp.path("link")).expect("symlink");
+    tmp.write_str("ok.txt", "hello\n");
+    tmp.write_str("same-000.txt", "same\n");
+    for i in 1..102 {
+        hard_link(
+            &tmp.path("same-000.txt"),
+            &tmp.path(&format!("same-{i:03}.txt")),
+        );
+    }
+
+    let opts = WalkOpts {
+        max_file_bytes: 2048,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&tmp.root(), &opts).expect("walk");
+
+    assert_eq!(
+        missed(&walked),
+        list(&[
+            ("latin.py", "not UTF-8"),
+            ("same-100.txt", "over 100 names for one file"),
+            ("same-101.txt", "over 100 names for one file"),
+            ("z/big.txt", "larger than 1 MiB"),
+        ])
+    );
+    assert_eq!(
+        walked.skipped,
+        Skipped {
+            binary: 1,
+            too_large: 1,
+            minified: 1,
+            symlink: 1,
+            duplicate: 2,
+            unreadable: 1,
+        }
+    );
+}
+
+#[test]
+fn a_file_over_the_limit_is_binary_only_with_a_nul_in_the_first_8_kib() {
+    let tmp = Tmp::new();
+    let mut bytes = vec![b'x'; 20_000];
+    bytes[8 * 1024 - 1] = 0;
+    tmp.write("last-sniffed.dat", &bytes);
+    let mut bytes = vec![b'x'; 20_000];
+    bytes[8 * 1024] = 0;
+    tmp.write("too-late.dat", &bytes);
+
+    let opts = WalkOpts {
+        max_file_bytes: 10_000,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&tmp.root(), &opts).expect("walk");
+
+    assert_eq!(walked.skipped.binary, 1, "{walked:#?}");
+    assert_eq!(walked.skipped.too_large, 1, "{walked:#?}");
+    assert_eq!(
+        missed(&walked),
+        list(&[("too-late.dat", "larger than 1 MiB")])
+    );
+}
+
+#[test]
+fn a_locked_file_and_folder_are_missed_with_their_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Tmp::new();
+    tmp.write_str("a/locked.txt", "x\n");
+    tmp.write("big.bin", &[0; 4096]);
+    tmp.write_str("folder/inside.txt", "x\n");
+    // Left out from the start, so not missed.
+    tmp.write_str(".gitignore", "ignored/\n");
+    tmp.write_str("ignored/inside.txt", "x\n");
+    tmp.write_str("node_modules/inside.txt", "x\n");
+    let locked = [
+        "a/locked.txt",
+        "big.bin",
+        "folder",
+        "ignored",
+        "node_modules",
+    ]
+    .map(|p| tmp.path(p));
+    let chmod = |mode| {
+        for path in &locked {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+    };
+    chmod(0o000);
+    let root = std::fs::read(&locked[0]).is_ok();
+    let opts = WalkOpts {
+        max_file_bytes: 2048,
+        ..WalkOpts::default()
+    };
+    let walked = walk(&tmp.root(), &opts);
+    chmod(0o755);
+    if root {
+        return; // permissions do not stop root
+    }
+
+    let walked = walked.expect("walk");
+    assert_eq!(
+        missed(&walked),
+        list(&[
+            ("a/locked.txt", "unreadable"),
+            ("big.bin", "unreadable"),
+            ("folder", "unreadable"),
+        ])
+    );
+    assert_eq!(walked.skipped.unreadable, 3);
+    assert_eq!(walked.skipped.total(), 3);
+}
+
+#[test]
+fn a_reached_limit_makes_the_coverage_partial() {
+    use zwei_core::CoverageState;
+
+    let tmp = Tmp::new();
+    tmp.write_str("a/b/c.txt", "x\n");
+    // Four entries: the root, `a`, `a/b` and `a/b/c.txt`.
+    let state = |max_entries, max_depth| {
+        let opts = WalkOpts {
+            max_entries,
+            max_depth,
+            ..WalkOpts::default()
+        };
+        let c = walk(&tmp.root(), &opts).expect("walk").coverage();
+        (c.state, c.entry_limit, c.depth_limit)
+    };
+    assert_eq!(state(4, 3), (CoverageState::Complete, false, false));
+    assert_eq!(state(3, 3), (CoverageState::Partial, true, false));
+    assert_eq!(state(4, 2), (CoverageState::Partial, false, true));
+}
+
+#[test]
+fn a_pruned_folder_below_the_depth_limit_is_not_missed() {
+    let tmp = Tmp::new();
+    tmp.write_str("a/ok.txt", "x\n");
+    tmp.write_str("a/node_modules/x.js", "x\n");
+    let opts = WalkOpts {
+        max_depth: 1,
+        ..WalkOpts::default()
+    };
+    assert!(walk(&tmp.root(), &opts).expect("walk").depth_limit_reached);
+
+    std::fs::remove_file(tmp.path("a/ok.txt")).expect("remove");
+    assert!(!walk(&tmp.root(), &opts).expect("walk").depth_limit_reached);
+}
+
+#[test]
+fn a_file_that_changes_before_the_second_read_is_counted() {
+    let tmp = Tmp::new();
+    for name in ["gone.txt", "grown.txt", "latin.txt", "link.txt", "ok.txt"] {
+        tmp.write_str(name, "x\n");
+    }
+    let opts = WalkOpts {
+        max_file_bytes: 2048,
+        ..WalkOpts::default()
+    };
+    let mut walked = walk(&tmp.root(), &opts).expect("walk");
+    assert_eq!(walked.files.len(), 5);
+
+    std::fs::remove_file(tmp.path("gone.txt")).expect("remove");
+    tmp.write("grown.txt", &[b'x'; 4096]);
+    tmp.write("latin.txt", b"caf\xe9\n");
+    std::fs::remove_file(tmp.path("link.txt")).expect("remove");
+    std::os::unix::fs::symlink("ok.txt", tmp.path("link.txt")).expect("symlink");
+
+    let files = read_files(&tmp.root(), &mut walked, opts.max_file_bytes);
+
+    assert_eq!(files, [("ok.txt".to_string(), "x\n".to_string())]);
+    assert_eq!(names(&walked), ["ok.txt"]);
+    assert_eq!(
+        missed(&walked),
+        list(&[
+            ("gone.txt", "unreadable"),
+            ("grown.txt", "unreadable"),
+            ("latin.txt", "not UTF-8"),
+            ("link.txt", "unreadable"),
+        ])
+    );
+    assert_eq!(walked.skipped.unreadable, 4);
 }
 
 fn relative(paths: &[PathBuf]) -> Vec<String> {

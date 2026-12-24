@@ -99,10 +99,10 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 
 ## Model data (`zwei-core`)
 
-Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`.
+Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`. Laporan versi lama tetap bisa dibaca (`--report`, `--baseline`); laporan dari versi yang lebih baru ditolak dengan exit code 3.
 
 ```rust
-pub const REPORT_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 2;   // 2: Coverage di Target::Codebase
 
 #[serde(rename_all = "lowercase")]
 pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
@@ -172,11 +172,22 @@ pub struct HostInfo { pub hostname: String, pub os: String, pub kernel: String, 
 
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    Codebase { path: String, git_commit: Option<String>, files_scanned: usize },
+    Codebase { path: String, git_commit: Option<String>, files_scanned: usize,
+               #[serde(default)] coverage: Coverage },
     CodingAgents { users: Vec<String>, platform: String },   // platform: linux | macos | wsl
     Host(HostInfo),
     Web { targets: Vec<String>, mode: String },
     CloudAccount { provider: String, account: String },      // account termask
+}
+
+#[serde(rename_all = "lowercase")]
+pub enum CoverageState { Complete, Partial, Unknown }      // default Unknown: laporan versi 1
+
+pub struct Coverage {
+    pub state: CoverageState,
+    pub skipped: SkippedFiles,       // jumlah per alasan: binary, minified, symlink, too_large, unreadable, duplicate, archive
+    pub entry_limit: bool, pub depth_limit: bool,
+    pub missed: Vec<MissedFile>,     // maks 20 file yang membuat scan Partial: path + alasan tetap
 }
 
 pub struct AttackStep {
@@ -285,7 +296,8 @@ Host Scanner berjalan sebagai root, dan semua Area membaca secret, jadi setiap b
 3. **Perintah eksternal dengan path tetap.** Cari binary hanya di `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`, `/usr/local/sbin`, `/usr/local/bin`, bukan dari `$PATH`. Jalankan dengan `env_clear()`, `PATH` aman, `LC_ALL=C`, stdin `null`. Tidak pernah lewat shell.
 4. **Menjalankan Host Scanner lewat sudo.** Hanya dari path tetap (lihat Arsitektur). Binary dan setiap direktori induknya sampai `/` harus dimiliki root dan tidak bisa ditulis group/other; kalau tidak, `zwei` menolak. Tidak ada flag atau environment variable untuk melewati pengecekan ini. Untuk development: pasang dulu dengan `sudo install -o root -m 0755 target/release/zwei-host /usr/local/bin/`, atau jalankan `sudo ./target/release/zwei-host scan --format json > r.json` lalu `zwei --report r.json`.
 5. **Membaca file milik user lain (`safe_read`).** Saat jalan sebagai root dan membaca file di home user lain: `lstat` (harus file biasa, bukan symlink), `open`, `fstat` dari handle yang terbuka, bandingkan `(dev, ino)` dengan hasil `lstat`, dan pastikan pemiliknya user tersebut atau root. Kalau salah satu gagal, Rule berstatus `skipped` dengan alasannya. Tanpa `libc`, cukup `std::fs` dan `MetadataExt`.
-6. **Walk filesystem:** jangan ikuti symlink, tetap di device yang sama dengan root walk, dedup berdasarkan `(dev, ino)`, dan batasi jumlah entri (±300 ribu per root).
+6. **Walk filesystem:** jangan ikuti symlink, tetap di device yang sama dengan root walk, dan batasi jumlah entri (±300 ribu per root). Setiap nama hard link diperiksa sebagai file sendiri, karena banyak Rule bergantung pada nama dan lokasi file; di Area Code maksimal 100 nama per `(dev, ino)`.
+   **Coverage:** setiap scan Code mencatat apa yang tidak diperiksa. *Partial* kalau ada teks yang terlewat: file teks di atas 1 MiB, file yang tidak bisa dibaca atau bukan UTF-8, entri ZIP yang tidak bisa dibaca, atau batas entri, kedalaman, atau nama tercapai. File biner (juga yang di atas 1 MiB), minified, dan symlink hanya dihitung. Yang dikecualikan sejak awal (`.gitignore`, `.git`, `node_modules`, `vendor`, `dist`, `build`) tidak dihitung, dan repo git bersarang punya Finding `skipped` sendiri. *Unknown* kalau laporan tidak mencatatnya. Coverage tidak mengubah Finding, Fingerprint, atau `--fail-on`.
 7. **Batasi sumber daya:** batas kedalaman dan jumlah entri saat walk; potong evidence panjang (maks. ±50 baris + "… and N more").
 8. **Tanpa `unsafe`.** `#![forbid(unsafe_code)]` di semua crate. Baca euid dari `/proc/self/status`, bukan lewat `libc`.
 9. **Dependency minimal di Host Scanner:** hanya `zwei-core`, `zwei-coding-agent`, `serde`, `serde_json`, dan `toml` (untuk config Coding Agent seperti `~/.codex/config.toml`). Crate baru harus disetujui. CI menjalankan `cargo audit` dan `cargo deny`.
@@ -367,7 +379,7 @@ Zweihander memeriksa **Coding Agent** yang dipakai developer di sebuah mesin, la
 2. Coding Agent terpapar konten tidak tepercaya: web fetch, issue/PR, dokumen, MCP yang membaca email atau tiket.
 3. Coding Agent bisa mengirim data keluar atau menjalankan perintah: shell, HTTP, `git push`, MCP yang bisa menulis.
 
-Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah). Persetujuan manusia dan sandbox masing-masing menurunkan dua tingkat; peninjau otomatis (mis. mode `auto` Claude Code) bukan persetujuan manusia dan menurunkan satu tingkat. Severity paling rendah Low. Syarat 2 selalu dianggap terpenuhi dan dicatat sebagai Assumption, karena README atau issue saja sudah bisa memuat instruksi tersembunyi.
+Kalau ketiganya terpenuhi **dan** tidak ada sandbox atau persetujuan manusia, Finding-nya Critical dengan Exposure `content`. Setiap syarat yang hilang menurunkan severity satu tingkat, begitu juga isolasi (devcontainer, VM, container, user terpisah). Persetujuan manusia dan sandbox masing-masing menurunkan dua tingkat; peninjau otomatis (mis. mode `auto` Claude Code) bukan persetujuan manusia dan menurunkan satu tingkat. Critical hanya kalau sandbox dan persetujuan **terbukti** mati: kalau salah satunya tidak diketahui (config rusak, tidak terbaca, atau memakai nilai yang belum dikenal), severity paling tinggi High, keadaan itu dicatat sebagai Assumption, dan confidence menjadi Low. Default tool yang sudah diverifikasi dihitung sebagai diketahui. Severity paling rendah Low. Syarat 2 selalu dianggap terpenuhi dan dicatat sebagai Assumption, karena README atau issue saja sudah bisa memuat instruksi tersembunyi.
 
 **Cakupan dan izin**
 
@@ -471,15 +483,16 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 | `fs.world_writable_etc` | High | tidak | `local` | Tidak ada file world-writable di `/etc` | walk `/etc` |
 | `fs.tmp_sticky` | Medium | tidak | `local` | `/tmp`, `/var/tmp`, `/dev/shm` punya sticky bit | `stat` |
 | `network.listeners` | Info | sebagian | — | (informasi) semua socket listen + proses pemiliknya | `/proc/net/{tcp,tcp6,udp,udp6}`, `/proc/*/fd` |
-| `network.exposed_services` | High / Critical | sebagian | `internet`** | Tidak ada port sensitif yang listen di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama |
+| `network.exposed_services` | Medium / High / Critical*** | sebagian | `internet`** | Tidak ada layanan sensitif yang listen di port default-nya di alamat non-loopback: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin (Coolify 8000, Portainer 9000/9443, pgAdmin, Adminer, phpMyAdmin), … | sama + `/proc/<pid>/{exe,cmdline}`, `/etc/docker/daemon.json` |
 | `kernel.sysctl` (±14 aturan) | Low–High | tidak | `local` | Nilai sesuai baseline: `randomize_va_space = 2`, `kptr_restrict ≥ 1`, `dmesg_restrict = 1`, `yama.ptrace_scope ≥ 1`, `protected_symlinks/hardlinks = 1`, `suid_dumpable = 0`, `tcp_syncookies = 1`, `accept_redirects = 0`, `send_redirects = 0`, `accept_source_route = 0`, `rp_filter ≥ 1`, `ip_forward = 0`, `unprivileged_bpf_disabled ≥ 1` | `/proc/sys/*` |
 | `firewall.active` | High | ya | `internet`** | Ada chain nftables dengan `hook input` yang berisi rule atau `policy drop`; fallback `iptables -S INPUT`, lalu `ufw status` | `nft -j list ruleset` |
-| `firewall.docker_bypass` | High / Critical | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft -j list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
+| `firewall.docker_bypass` | High | ya | `internet`** | Tidak ada port container yang dipublish ke `0.0.0.0` lewat aturan NAT Docker, yang melewati UFW/firewalld | `nft -j list ruleset` (tabel nat), fallback `iptables -t nat -S DOCKER` |
 | `deploy.app_root` | High | sebagian | `internet`** | Tidak ada proses aplikasi (Node, Python, Bun, Deno, Java, PHP-FPM) yang listen di port non-loopback dan jalan sebagai root (kecuali master proses web server yang dikenal) | `/proc/*/status`, `/proc/net/*` |
 | `deploy.env_readable` | High | ya | `local` | File `.env*` dan secret di direktori aplikasi (`/var/www`, `/srv`, `/opt`, home user layanan) tidak bisa dibaca other | walk terbatas + `stat` |
 
 \* Jadi `internet` kalau `PermitEmptyPasswords yes` dan sshd listen di non-loopback.
 \*\* Dengan Assumption "no cloud firewall"; jadi `network` kalau `[context.host."<nama>"] cloud_firewall = true`.
+\*\*\* Nomor port hanya petunjuk, bukan identitas layanan. High kalau proses pemilik socket memang layanan itu. Critical hanya untuk Docker API, kalau prosesnya `dockerd` dan flag serta `daemon.json`-nya membuktikan sertifikat client tidak diverifikasi. Kalau pemiliknya tidak diketahui (tanpa root, atau lewat `docker-proxy`): Medium dengan Assumption "service identified by its default port only" dan confidence Low. Kalau port itu dipakai program lain yang dikenal: bukan Finding, dan tetap terlihat di `network.listeners`.
 
 **Detail implementasi penting**
 
@@ -596,6 +609,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 - **Popup detail (Enter):** modal 80% × 85% di atas `Clear`, menampilkan evidence lengkap, scroll dengan ↑↓/PgUp/PgDn, `n`/`N` untuk Finding berikutnya/sebelumnya.
 - **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
 - **Konteks dan supresi:** kalau ada `applied_context` atau `suppressed`, header menampilkan penanda kecil, dan `?` menampilkan daftarnya.
+- **Coverage:** kalau scan Code Partial, header menampilkan `partial`, dan `?` menampilkan jumlah dan daftar file yang terlewat. Teks dan Markdown selalu menampilkan Coverage.
 - **Attack paths (v0.3):** tab baru, lihat Jalur serangan.
 
 **Keybindings**
@@ -852,7 +866,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 - [ ] `zwei coding-agents` menginventaris Claude Code, Codex CLI, Gemini CLI, OpenCode, Jcode, Cursor, dan extension VS Code untuk user saat ini; setiap key config diverifikasi ke dokumentasi resmi dan disimpan di `rules/coding-agents.toml`.
 - [ ] Rule Sandbox, Permissions, MCP, Hooks, dan Credentials aktif, dengan fixture home palsu.
-- [ ] Lethal Trifecta per Coding Agent: tiga syarat tanpa sandbox = Critical; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
+- [ ] Lethal Trifecta per Coding Agent: tiga syarat dengan sandbox dan persetujuan terbukti mati = Critical; yang tidak diketahui paling tinggi High; setiap syarat yang hilang dan isolasi menurunkan satu tingkat (fixture).
 - [ ] Isi file kredensial tidak pernah dibaca (test membuktikannya); setting di SQLite dilaporkan `skipped`.
 - [ ] Jalan di Linux, macOS, dan WSL; di WSL, config sisi Windows dilaporkan `skipped` dengan alasannya.
 - [ ] `--shell-history` hanya melaporkan jumlah, bukan isi perintah.

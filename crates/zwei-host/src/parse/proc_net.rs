@@ -97,9 +97,53 @@ pub fn parse_udp6(text: &str) -> Vec<ProcNetEntry> {
 /// Parse a `/proc/net/*` table of one protocol and address family.
 /// Header and malformed lines are skipped.
 pub fn parse_proc_net(text: &str, protocol: Protocol, ipv6: bool) -> Vec<ProcNetEntry> {
-    text.lines()
-        .filter_map(|line| parse_line(line, protocol, ipv6))
-        .collect()
+    parse_proc_net_table(text, protocol, ipv6).entries
+}
+
+/// Result of parsing one `/proc/net/*` table.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProcNetTable {
+    /// Rows that parsed.
+    pub entries: Vec<ProcNetEntry>,
+    /// Rows that could not be parsed.
+    pub broken_rows: usize,
+    /// True when the first non-blank line was a header.
+    pub header_seen: bool,
+}
+
+impl ProcNetTable {
+    /// True when the table had a header or a good row and no broken rows.
+    pub fn is_complete(&self) -> bool {
+        self.broken_rows == 0 && (self.header_seen || !self.entries.is_empty())
+    }
+}
+
+/// Parse a `/proc/net/*` table with the unreadable row count and whether a
+/// header was seen.
+pub fn parse_proc_net_table(text: &str, protocol: Protocol, ipv6: bool) -> ProcNetTable {
+    let mut table = ProcNetTable::default();
+    let mut first_non_blank = true;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let first_word = line.split_whitespace().next().unwrap_or("");
+        if first_word == "sl" {
+            if first_non_blank {
+                table.header_seen = true;
+            } else {
+                table.broken_rows += 1;
+            }
+            first_non_blank = false;
+            continue;
+        }
+        first_non_blank = false;
+        match parse_line(line, protocol, ipv6) {
+            Some(entry) => table.entries.push(entry),
+            None => table.broken_rows += 1,
+        }
+    }
+    table
 }
 
 fn parse_line(line: &str, protocol: Protocol, ipv6: bool) -> Option<ProcNetEntry> {
