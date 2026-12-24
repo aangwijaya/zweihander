@@ -368,10 +368,13 @@ fn release_builds_both_musl_targets_locked() {
 fn release_publishes_checksums_and_attests_archives() {
     let text = release();
     let rel = job(&text, "release");
-    assert!(rel.contains("needs: build"), "release needs build");
+    assert!(
+        rel.contains("needs: [build, build-windows]"),
+        "release needs every archive"
+    );
     assert!(
         rel.lines()
-            .any(|l| l.contains("sha256sum zwei-*.tar.gz") && l.contains("> SHA256SUMS")),
+            .any(|l| code(l).trim() == "sha256sum zwei-*.tar.gz zwei-*.zip > SHA256SUMS"),
         "SHA256SUMS must be produced from the archives"
     );
     let create = rel
@@ -384,6 +387,7 @@ fn release_publishes_checksums_and_attests_archives() {
         "--verify-tag",
         "--notes-file notes.md",
         "zwei-*.tar.gz",
+        "zwei-*.zip",
         "SHA256SUMS",
     ] {
         assert!(create.contains(want), "release command lacks {want}");
@@ -393,11 +397,14 @@ fn release_publishes_checksums_and_attests_archives() {
         .iter()
         .position(|l| l.contains("uses: actions/attest@"))
         .expect("actions/attest step");
-    assert!(
-        lines[at + 1..]
-            .iter()
-            .take_while(|l| !l.trim_start().starts_with("- "))
-            .any(|l| l.trim() == "subject-path: zwei-*.tar.gz"),
+    let step: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|l| !l.trim_start().starts_with("- "))
+        .map(|l| l.trim())
+        .collect();
+    assert_eq!(
+        step,
+        ["with:", "subject-path: |", "zwei-*.tar.gz", "zwei-*.zip"],
         "attest must cover the archives"
     );
 }
@@ -416,7 +423,7 @@ fn release_write_permissions_only_in_release_job() {
     assert_eq!(top, ["contents: read"], "top-level permissions");
     let js = jobs(&text);
     let names: Vec<&str> = js.iter().map(|(j, _)| j.as_str()).collect();
-    assert_eq!(names, ["build", "release"]);
+    assert_eq!(names, ["build", "build-windows", "release"]);
     for (job, body) in &js {
         for p in WRITE_PERMS {
             assert_eq!(body.contains(p), job == "release", "`{p}` in job `{job}`");
@@ -430,8 +437,12 @@ fn release_write_permissions_only_in_release_job() {
 
 #[test]
 fn release_checks_tag_against_version_before_building() {
-    let text = release();
-    let build = job(&text, "build");
+    for name in ["build", "build-windows"] {
+        checks_tag_before_building(&job(&release(), name));
+    }
+}
+
+fn checks_tag_before_building(build: &str) {
     let check = build
         .find("workspace version")
         .expect("tag/version check step");
@@ -489,6 +500,62 @@ fn archived_files(build: &str) -> Vec<String> {
         .into_iter()
         .filter(|w| !w.starts_with("\"target/"))
         .collect()
+}
+
+/// M7W.4: the Windows archive holds `zwei.exe` with a static C runtime and the
+/// same documents as the Linux archives; no Host Scanner (ADR 0012).
+#[test]
+fn release_builds_a_windows_archive_that_needs_no_runtime() {
+    let build = job(&release(), "build-windows");
+    let lines: Vec<&str> = build.lines().map(|l| code(l).trim()).collect();
+    for want in [
+        "runs-on: windows-2025",
+        "run: git config --global core.autocrlf false",
+        "RUSTFLAGS: -C target-feature=+crt-static",
+        "run: cargo build --release --locked -p zwei-tui --target x86_64-pc-windows-msvc",
+        "if grep -qia vcruntime \"$exe\"; then",
+        "dir=\"zwei-$TAG-x86_64-pc-windows-msvc\"",
+        "path: zwei-*.zip",
+        "if-no-files-found: error",
+    ] {
+        assert!(lines.contains(&want), "build-windows lacks `{want}`");
+    }
+    assert!(!build.contains("zwei-host"), "no Host Scanner for Windows");
+
+    let at = |needle: &str| build.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+    assert!(at("cargo build") < at("grep -qia vcruntime"));
+    assert!(at("grep -qia vcruntime") < at("7z a -tzip"));
+
+    let sources = archived_sources(&build);
+    assert_eq!(
+        sources[0],
+        "\"target/x86_64-pc-windows-msvc/release/zwei.exe\""
+    );
+    assert_eq!(
+        archived_files(&build),
+        archived_files(&job(&release(), "build")),
+        "both archives ship the same documents"
+    );
+}
+
+#[test]
+fn readme_windows_section_states_scope_and_warning() {
+    let text = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let section = text
+        .split("\n## Windows\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README has a Windows section");
+    for want in [
+        "x86_64-pc-windows-msvc.zip",
+        "SHA256SUMS",
+        "Get-FileHash",
+        "SmartScreen",
+        "`zwei coding-agents` and `zwei host` are not available",
+        "WSL",
+    ] {
+        assert!(section.contains(want), "README Windows section: {want}");
+    }
 }
 
 /// M7.10: every archive holds both `zwei` and the Host Scanner `zwei-host`.

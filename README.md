@@ -15,7 +15,7 @@
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
-**Install.** Linux binaries (static, x86\_64 and aarch64) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
+**Install.** Linux binaries (static, x86\_64 and aarch64) and a [Windows build](#windows) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
 
 ```sh
 cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
@@ -50,6 +50,18 @@ Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-ag
 Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
 
 Every code scan says how complete it was. Text files over 1 MiB, files it cannot read and files that are not UTF-8 are not checked; the text, JSON and Markdown reports then say `partial` and name up to 20 of them.
+
+## Windows
+
+`zwei.exe` (x86\_64, no installer) scans **code**: `zwei code <path>`, the terminal UI, all report formats, `--report`, `--baseline` and `--fail-on`. For the same files it gives the same Findings and Fingerprints as on Linux, so a baseline works on both. `zwei` without a command scans the git repo of the current folder. `zwei coding-agents` and `zwei host` are not available there; run them in WSL.
+
+Download `zwei-<tag>-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and compare the hash in PowerShell before you unpack it:
+
+```powershell
+Get-FileHash .\zwei-<tag>-x86_64-pc-windows-msvc.zip
+```
+
+`zwei.exe` is not signed, so Windows SmartScreen may warn on the first start. The build attestation shows that it was built from this repo: `gh attestation verify <archive> --repo aangwijaya/zweihander`. Files that OneDrive keeps only online are not read, because that would download them; the report then says `partial`.
 
 ## Limits
 
