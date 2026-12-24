@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zwei_core::summary::display_order;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, HttpEvidence, Location, Report, ScanEvent,
-    Severity, Status, Target,
+    Area, Category, Confidence, Exposure, Finding, HostInfo, HttpEvidence, Location, Report,
+    ScanEvent, Severity, Status, Target,
 };
 use zwei_tui::app::{
     Action, App, ExportFormat, FILTER_ROWS, Mode, PAGE, Panel, SortMode, ViewKind,
@@ -1032,6 +1032,152 @@ fn progress_is_summed_over_concurrent_scans() {
     app.on_event(ScanEvent::Finished { finished_at: 3 });
     app.finish(report(vec![]));
     assert!(!app.is_scanning());
+}
+
+fn host_started(total: usize) -> ScanEvent {
+    started(
+        Target::Host(HostInfo {
+            hostname: "EXAMPLE-host".into(),
+            os: "linux".into(),
+            kernel: "6.0".into(),
+            euid: 1000,
+        }),
+        total,
+    )
+}
+
+fn code_started(total: usize) -> ScanEvent {
+    started(
+        Target::Codebase {
+            path: ".".into(),
+            git_commit: None,
+            files_scanned: 0,
+            coverage: zwei_core::Coverage::default(),
+        },
+        total,
+    )
+}
+
+fn agents_started(total: usize) -> ScanEvent {
+    started(
+        Target::CodingAgents {
+            users: vec![],
+            platform: "linux".into(),
+        },
+        total,
+    )
+}
+
+#[test]
+fn area_tagged_events_count_for_their_own_area() {
+    let mut app = App::new();
+    app.start_scan();
+    app.on_area_events([
+        (Area::Host, host_started(40)),
+        (Area::CodingAgents, agents_started(18)),
+        (Area::Code, code_started(60)),
+    ]);
+    app.on_area_events([
+        (Area::Host, progress(10, "host.ssh_config", "SSH config")),
+        (Area::Code, progress(25, "code.file", "src/a.ts")),
+        (
+            Area::CodingAgents,
+            progress(3, "claude_code", "Claude Code"),
+        ),
+        (Area::Host, progress(30, "host.sudoers", "sudoers")),
+        (Area::CodingAgents, progress(5, "cursor", "Cursor")),
+        (Area::Code, progress(50, "code.file", "src/b.ts")),
+    ]);
+    assert_eq!(app.area_progress(Area::Host), (30, 40));
+    assert_eq!(app.area_progress(Area::CodingAgents), (5, 18));
+    assert_eq!(app.area_progress(Area::Code), (50, 60));
+    for area in [Area::Host, Area::CodingAgents, Area::Code] {
+        let (done, total) = app.area_progress(area);
+        assert!(done <= total, "{area:?}: {done} > {total}");
+    }
+    assert_eq!(app.progress(), (85, 118));
+    // The passed Area wins over the rule_id fallback.
+    app.on_area_events([(Area::Host, progress(35, "code.file", "not code"))]);
+    assert_eq!(app.area_progress(Area::Host), (35, 40));
+    assert_eq!(app.area_progress(Area::Code), (50, 60));
+    // Finishing one Area fills only that Area.
+    app.area_done(Area::Host);
+    assert_eq!(app.area_progress(Area::Host), (40, 40));
+    assert_eq!(app.area_progress(Area::CodingAgents), (5, 18));
+    assert_eq!(app.area_progress(Area::Code), (50, 60));
+    assert_eq!(app.progress(), (95, 118));
+}
+
+#[test]
+fn start_scan_drops_area_progress_of_the_previous_scan() {
+    let mut app = App::new();
+    app.start_scan();
+    app.on_area_events([
+        (Area::Host, host_started(40)),
+        (Area::Host, progress(10, "host.ssh_config", "SSH config")),
+        (Area::CodingAgents, agents_started(18)),
+        (
+            Area::CodingAgents,
+            progress(5, "claude_code", "Claude Code"),
+        ),
+    ]);
+    assert_eq!(app.progress(), (15, 58));
+    assert_eq!(app.progress_label(), "Claude Code");
+    app.start_scan();
+    assert_eq!(app.area_progress(Area::Host), (0, 0));
+    assert_eq!(app.area_progress(Area::CodingAgents), (0, 0));
+    assert_eq!(app.progress(), (0, 0));
+    assert_eq!(app.progress_label(), "");
+}
+
+#[test]
+fn progress_events_do_not_change_findings_report_or_order() {
+    fn run(with_progress: bool) -> App {
+        let mut app = App::new();
+        app.start_scan();
+        let mut fs = data(12);
+        for f in &mut fs {
+            f.status = Status::Fail;
+        }
+        let mut events = Vec::new();
+        if with_progress {
+            events.push((Area::Host, host_started(12)));
+            events.push((Area::CodingAgents, agents_started(12)));
+            events.push((Area::Code, code_started(12)));
+        }
+        for (i, f) in fs.iter().enumerate() {
+            if with_progress {
+                let area = match i % 3 {
+                    0 => Area::Host,
+                    1 => Area::CodingAgents,
+                    _ => Area::Code,
+                };
+                let rule_id = match area {
+                    Area::Host => "host.ssh_config",
+                    Area::CodingAgents => "claude_code",
+                    _ => "code.file",
+                };
+                events.push((area, progress(i + 1, rule_id, "step")));
+            }
+            events.push((f.area, ScanEvent::Finding { finding: f.clone() }));
+        }
+        app.on_area_events(events);
+        app.finish(report(fs));
+        app
+    }
+
+    let plain = run(false);
+    let with = run(true);
+    let ids =
+        |app: &App| -> Vec<String> { app.findings().iter().map(|f| f.rule_id.clone()).collect() };
+    assert_eq!(ids(&with), ids(&plain));
+    assert_eq!(titles(&with), titles(&plain));
+    assert_eq!(with.report(), plain.report());
+    assert_eq!(
+        with.report().unwrap().findings,
+        plain.report().unwrap().findings
+    );
+    assert_valid(&with);
 }
 
 #[test]
