@@ -304,9 +304,9 @@ impl Job {
     }
 }
 
-/// What a scan thread sends back, tagged with its generation.
+/// What a scan thread sends back, tagged with its generation and Area.
 enum Msg {
-    Event(u64, Box<ScanEvent>),
+    Event(u64, Area, Box<ScanEvent>),
     Done(u64, Area, Result<Report, String>),
 }
 
@@ -363,7 +363,7 @@ impl Scans {
                         if let ScanEvent::Finding { finding } = &mut event {
                             apply_to_finding(finding, context);
                         }
-                        let _ = events.send(Msg::Event(generation, Box::new(event)));
+                        let _ = events.send(Msg::Event(generation, area, Box::new(event)));
                     };
                     let result = match catch_unwind(AssertUnwindSafe(|| run(&mut emit))) {
                         Ok(Ok(mut report)) => {
@@ -404,10 +404,10 @@ impl Scans {
         let mut batch = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Event(g, event) if g == self.generation => batch.push(*event),
+                Msg::Event(g, area, event) if g == self.generation => batch.push((area, *event)),
                 Msg::Done(g, area, result) if g == self.generation => {
                     if !batch.is_empty() {
-                        app.on_events(std::mem::take(&mut batch));
+                        app.on_area_events(std::mem::take(&mut batch));
                     }
                     self.done(app, area, result);
                     changed = true;
@@ -416,7 +416,7 @@ impl Scans {
             }
         }
         if !batch.is_empty() {
-            app.on_events(batch);
+            app.on_area_events(batch);
             changed = true;
         }
         changed
