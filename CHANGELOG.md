@@ -2,6 +2,19 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.4
+2026-12-24
+- Report: setiap scan kode kini mencatat Coverage (`complete`, `partial`, atau `unknown`) dengan jumlah file yang dilewati per alasan dan paling banyak 20 nama file; tampil di teks, JSON, Markdown, TUI, dan web. File teks di atas 1 MiB, tidak terbaca, atau bukan UTF-8 membuat scan `partial`; exit code tidak berubah
+- Report versi 2: laporan lama tetap bisa dibuka dan dipakai sebagai baseline, tetapi `zwei` 0.2.3 ke bawah menolak laporan baru
+- Coding Agents: Lethal Trifecta menjadi Critical hanya kalau sandbox dan persetujuan terbukti mati; kalau salah satunya tidak diketahui (misalnya config rusak), paling tinggi High dengan confidence Low, jadi `--fail-on critical` tidak lagi gagal karenanya
+- Host: layanan yang terbuka dinilai dari proses pemilik port, bukan nomor port saja. Critical hanya untuk Docker API tanpa verifikasi TLS, layanan lain yang dikenali High, port tanpa pemilik yang diketahui Medium, dan program lain di port itu tidak dilaporkan; `firewall.docker_bypass` selalu High
+- Host: tabel socket yang rusak atau hilang dilaporkan sebagai dilewati, bukan lulus
+- Host: password kosong yang bisa dipakai lewat SSH tidak lagi dinilai lokal kalau `ListenAddress`, file `Include`, atau tabel socket tidak bisa dipastikan
+- `zwei code`: setiap nama hard link diperiksa sebagai file sendiri, jadi nama kedua tidak lagi menyembunyikan Finding
+- Web: `[context]` di `zwei.toml` kini diterapkan dan ditampilkan; file yang salah atau tidak terbaca menghentikan scan dengan pesan, seperti di CLI
+- Web: folder dan `.zip` kini melaporkan perintah yang jalan saat repo dibuka walaupun filenya di-gitignore, dan repo git bersarang tidak ikut dipindai
+- Web: satu file yang tidak bisa dibaca tidak lagi menghentikan scan folder
+
 ## 0.2.3
 2026-12-23
 - Keamanan laporan: cuplikan kode di JSON dan Markdown kini menyamarkan nilai di bawah key sensitif (`API_TOKEN`, `POSTGRES_PASSWORD`), juga kalau nilainya terpisah dari key, misalnya setelah `--password`, di baris berikutnya, atau di pasangan `name`/`value`
