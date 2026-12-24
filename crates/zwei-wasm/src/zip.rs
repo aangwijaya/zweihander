@@ -197,6 +197,57 @@ impl Entry {
         }
         Ok(out)
     }
+
+    /// Inflates at most the first 8 KiB of the entry, enough to tell a binary
+    /// file from text without expanding a file over the size limit.
+    pub fn head(&self, archive: &[u8]) -> Result<Vec<u8>, ExtractError> {
+        let end = self
+            .data_start
+            .checked_add(self.compressed)
+            .ok_or(ExtractError::Corrupt)?;
+        let compressed = archive
+            .get(self.data_start..end)
+            .ok_or(ExtractError::Corrupt)?;
+        let limit = usize::try_from(self.size.min(zwei_code::select::BINARY_SNIFF_BYTES as u64))
+            .unwrap_or(zwei_code::select::BINARY_SNIFF_BYTES);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        match self.method {
+            Method::Stored => {
+                if compressed.len() as u64 != self.size || compressed.len() < limit {
+                    return Err(ExtractError::Corrupt);
+                }
+                Ok(compressed[..limit].to_vec())
+            }
+            Method::Deflate => {
+                match miniz_oxide::inflate::decompress_to_vec_with_limit(compressed, limit) {
+                    Ok(data) => {
+                        if data.len() as u64 != self.size {
+                            return Err(ExtractError::Corrupt);
+                        }
+                        Ok(data)
+                    }
+                    Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => {
+                        Ok(e.output)
+                    }
+                    Err(_) => Err(ExtractError::Corrupt),
+                }
+            }
+        }
+    }
+}
+
+/// A file entry the reader left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedEntry {
+    /// A safe path (with a common top directory stripped), the unsafe name,
+    /// or `.` for an archive that is unusable as a whole.
+    pub path: String,
+    /// A Unix symlink entry.
+    pub symlink: bool,
+    /// An unsafe name, or an archive unusable as a whole: always counted.
+    pub always: bool,
 }
 
 /// What [`read`] found: files to hand to `select`, plus skipped entries.
@@ -204,6 +255,9 @@ impl Entry {
 pub struct Archive {
     /// Safe regular files, in central-directory order.
     pub entries: Vec<Entry>,
+    /// Entries left out while reading the central directory, as files to
+    /// count through the walk rules.
+    pub dropped: Vec<DroppedEntry>,
     /// Entries left out while reading the central directory.
     pub skipped: Skipped,
     /// Why a root `zwei.toml` entry was left out by [`read`]. A context file
@@ -328,6 +382,11 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         skipped.zip64 += 1;
         return Ok(Archive {
             entries: Vec::new(),
+            dropped: vec![DroppedEntry {
+                path: ".".to_string(),
+                symlink: false,
+                always: true,
+            }],
             skipped,
             context_skipped: None,
             open_commands_skipped: Vec::new(),
@@ -339,6 +398,11 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         skipped.unsupported += 1;
         return Ok(Archive {
             entries: Vec::new(),
+            dropped: vec![DroppedEntry {
+                path: ".".to_string(),
+                symlink: false,
+                always: true,
+            }],
             skipped,
             context_skipped: None,
             open_commands_skipped: Vec::new(),
@@ -363,6 +427,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
     let mut dropped_open: Vec<(String, OpenCommandSkip)> = Vec::new();
     let mut dropped_nested: Vec<String> = Vec::new();
     let mut dropped_open_folders: Vec<String> = Vec::new();
+    let mut dropped_entries: Vec<(String, bool, bool)> = Vec::new();
     let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pos = cd_start;
     for _ in 0..total {
@@ -402,6 +467,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 
         if flags & 1 != 0 {
             skipped.encrypted += 1;
+            push_dropped_name(&mut dropped_entries, name, false);
             note_dropped_name(&mut dropped_context, name, ContextSkip::Encrypted);
             note_dropped_open_name(
                 &mut dropped_open,
@@ -419,6 +485,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             || has_zip64_extra(extra)
         {
             skipped.zip64 += 1;
+            push_dropped_name(&mut dropped_entries, name, false);
             note_dropped_name(&mut dropped_context, name, ContextSkip::Zip64);
             note_dropped_open_name(&mut dropped_open, name, uncomp_size, OpenCommandSkip::Zip64);
             note_dropped_marker_name(&mut dropped_nested, &mut dropped_open_folders, name);
@@ -429,6 +496,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             8 => Method::Deflate,
             _ => {
                 skipped.unsupported += 1;
+                push_dropped_name(&mut dropped_entries, name, false);
                 note_dropped_name(&mut dropped_context, name, ContextSkip::Unsupported);
                 note_dropped_open_name(
                     &mut dropped_open,
@@ -443,6 +511,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
         let Some(path) = normalize_path(name) else {
             skipped.unsafe_path += 1;
+            dropped_entries.push((String::from_utf8_lossy(name).into_owned(), false, true));
             continue;
         };
         if is_dir {
@@ -457,6 +526,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         }
         if made_by >> 8 == UNIX_HOST && (external >> 16) & S_IFMT == S_IFLNK {
             skipped.symlink += 1;
+            dropped_entries.push((path.clone(), true, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Symlink);
             note_dropped_open(
                 &mut dropped_open,
@@ -475,6 +545,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             };
             if over_ratio {
                 skipped.bomb += 1;
+                dropped_entries.push((path.clone(), false, false));
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Bomb);
                 note_dropped_open(&mut dropped_open, &path, uncomp_size, OpenCommandSkip::Bomb);
                 note_dropped_marker(&mut dropped_nested, &mut dropped_open_folders, &path, false);
@@ -485,6 +556,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             Ok(offset) => offset,
             Err(_) => {
                 skipped.corrupt += 1;
+                dropped_entries.push((path.clone(), false, false));
                 note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
                 note_dropped_open(
                     &mut dropped_open,
@@ -501,6 +573,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             .and_then(|end| bytes.get(offset..end))
         else {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -513,6 +586,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         };
         if u32::from_le_bytes([local[0], local[1], local[2], local[3]]) != LOCAL_SIG {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -532,6 +606,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         let compressed = usize::try_from(comp_size).ok();
         let (Some(data_start), Some(compressed)) = (data_start, compressed) else {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -547,6 +622,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
             .filter(|&end| end <= bytes.len())
         else {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -559,6 +635,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         };
         if method == Method::Stored && comp_size != uncomp_size {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -571,6 +648,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         }
         if overlaps(&ranges, offset, end) {
             skipped.corrupt += 1;
+            dropped_entries.push((path.clone(), false, false));
             note_dropped_context(&mut dropped_context, &path, ContextSkip::Corrupt);
             note_dropped_open(
                 &mut dropped_open,
@@ -592,6 +670,18 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
         });
     }
     let stripped_top = strip_common_top_directory(&mut entries);
+    let dropped: Vec<DroppedEntry> = dropped_entries
+        .into_iter()
+        .map(|(path, symlink, always)| DroppedEntry {
+            path: if always {
+                path
+            } else {
+                strip_dropped_top(&path, stripped_top.as_deref())
+            },
+            symlink,
+            always,
+        })
+        .collect();
     let context_skipped = dropped_context.into_iter().find_map(|(path, reason)| {
         let is_root = match &stripped_top {
             Some(top) => path == "zwei.toml" || path == format!("{top}/zwei.toml"),
@@ -647,12 +737,24 @@ pub fn read(bytes: &[u8]) -> Result<Archive, ZipError> {
 
     Ok(Archive {
         entries,
+        dropped,
         skipped,
         context_skipped,
         open_commands_skipped,
         blocked_open_command_folders,
         nested_repo_markers,
     })
+}
+
+/// Records a dropped file entry from its raw name: the safe path, or the
+/// unsafe name (which always counts). A normal directory entry is not listed.
+fn push_dropped_name(dropped: &mut Vec<(String, bool, bool)>, name: &[u8], symlink: bool) {
+    let is_dir = matches!(name.last(), Some(b'/') | Some(b'\\'));
+    match normalize_path(name) {
+        Some(path) if !is_dir => dropped.push((path, symlink, false)),
+        Some(_) => {}
+        None => dropped.push((String::from_utf8_lossy(name).into_owned(), symlink, true)),
+    }
 }
 
 /// Records a skipped entry only when its path could be a root open-command

@@ -2485,3 +2485,172 @@ fn folder_with_only_nested_repositories_still_opens_a_report() {
         );
     }
 }
+
+#[test]
+fn page_reads_large_files_in_slices_and_shows_report_coverage() {
+    let root = web_root();
+    let main = read(&root.join("src/main.ts"));
+    let worker = read(&root.join("src/worker.ts"));
+    let protocol = read(&root.join("src/protocol.ts"));
+    let dts = read(&root.join("src/zwei_wasm.d.ts"));
+    let index = read(&root.join("index.html"));
+    let i18n = read(&root.join("src/i18n.ts"));
+
+    // Large files are read through slice, never whole.
+    assert!(
+        main.contains("const BINARY_SNIFF_BYTES = 8 * 1024;"),
+        "main.ts must read 8 KiB for the binary sniff"
+    );
+    assert!(
+        main.contains("file.slice(0, BINARY_SNIFF_BYTES)"),
+        "main.ts must send only the first 8 KiB of a too_large file"
+    );
+    let folder = without_comments(function_body(&main, "startFolderScan"));
+    assert!(
+        folder.contains("selected.too_large") && folder.contains("type: \"scan-large\""),
+        "startFolderScan must send too_large heads:\n{folder}"
+    );
+    assert!(
+        folder.contains("type: \"scan-unread\"") && folder.contains("catch"),
+        "a rejected read must become scan-unread and the scan must go on:\n{folder}"
+    );
+    assert!(
+        folder.contains("type: \"scan-depth-limit\""),
+        "startFolderScan must send the depth limit:\n{folder}"
+    );
+    assert!(
+        !folder.contains("Promise.all("),
+        "one unreadable file must not reject the whole batch:\n{folder}"
+    );
+
+    // Drop handles an unreadable file and an unlistable folder by its path.
+    let walk = without_comments(function_body(&main, "walkEntry"));
+    assert!(
+        walk.contains("file: null"),
+        "walkEntry must list an unreadable file as null:\n{walk}"
+    );
+    let drop = without_comments(function_body(&main, "handleDrop"));
+    assert!(
+        drop.contains("file: null") && drop.contains("normalizePath(entry.name)"),
+        "handleDrop must list an unreadable file or folder by its own path:\n{drop}"
+    );
+
+    // Worker uses the new Scanner methods and computes coverage from the Report.
+    for needle in [
+        "scanner.add_large_file(file.path",
+        "scanner.add_unread_file(path)",
+        "scanner.set_depth_limit()",
+        "scanner.add_unreadable_file(file.path)",
+        "scanner.add_left_out_file(file.path, file.size, bytes)",
+        "coverage(report, lang)",
+        "case \"scan-large\"",
+        "case \"scan-unread\"",
+        "case \"scan-depth-limit\"",
+    ] {
+        assert!(worker.contains(needle), "worker.ts must contain {needle}");
+    }
+    assert!(
+        !worker.contains(".skipped()"),
+        "worker.ts must not read a skipped counter"
+    );
+
+    // Protocol and declarations carry the new API and no Skipped type.
+    for needle in [
+        "too_large: ListingEntry[]",
+        "depth_limit: boolean",
+        "type: \"scan-large\"",
+        "type: \"scan-unread\"",
+        "type: \"scan-depth-limit\"",
+        "export interface CoverageInfo",
+        "coverage: CoverageInfo",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "protocol.ts must declare {needle}"
+        );
+    }
+    for needle in [
+        "add_large_file(path: string, head: Uint8Array): void;",
+        "add_unread_file(path: string): void;",
+        "set_depth_limit(): void;",
+        "export function coverage(report_json: string, lang: string): string;",
+    ] {
+        assert!(dts.contains(needle), "zwei_wasm.d.ts must declare {needle}");
+    }
+    assert!(
+        !dts.contains("skipped()"),
+        "zwei_wasm.d.ts must drop skipped()"
+    );
+
+    // The page shows coverage text and missed paths near the Report header.
+    for id in [
+        "report-coverage",
+        "report-coverage-text",
+        "report-missed-wrap",
+        "report-missed",
+    ] {
+        assert!(
+            index.contains(&format!("id=\"{id}\"")),
+            "index.html needs element #{id}"
+        );
+    }
+    assert!(
+        index.contains("data-i18n=\"report.notChecked\""),
+        "index.html must label the missed list via i18n"
+    );
+    let render = without_comments(function_body(&main, "renderCoverage"));
+    assert!(
+        render.contains("isToolSource(source)"),
+        "coverage must be hidden for tool reports:\n{render}"
+    );
+    assert!(
+        render.contains("info.text") && render.contains("missed.path"),
+        "renderCoverage must show text and missed paths:\n{render}"
+    );
+    assert!(
+        render.contains("textContent") && !render.contains("innerHTML"),
+        "missed paths must be inserted with textContent only:\n{render}"
+    );
+    let display = without_comments(function_body(&main, "displayReport"));
+    assert!(
+        display.contains("renderCoverage(coverageInfo, source)"),
+        "displayReport must render coverage:\n{display}"
+    );
+    let set_lang = without_comments(function_body(&main, "setLang"));
+    assert!(
+        set_lang.contains("reportCoverage(relabeled, currentLang)"),
+        "a language change must recompute coverage wording:\n{set_lang}"
+    );
+
+    // No skipped counter is left in the page.
+    for (name, text) in [
+        ("main.ts", &main),
+        ("protocol.ts", &protocol),
+        ("worker.ts", &worker),
+        ("i18n.ts", &i18n),
+    ] {
+        for forbidden in [
+            "addSkipped",
+            "zeroSkipped",
+            "meta.skipped",
+            "interface Skipped",
+            "skipped: Skipped",
+            "report.skipped",
+            "selected.skipped",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{name} must not contain `{forbidden}`"
+            );
+        }
+    }
+    let key = "report.notChecked";
+    let entries = parse_text_entries(&i18n);
+    let (_, en, id) = entries
+        .iter()
+        .find(|(k, _, _)| k == key)
+        .map(|(k, en, id)| (k, en, id))
+        .unwrap_or_else(|| panic!("missing i18n key {key}"));
+    assert!(!en.trim().is_empty() && !id.trim().is_empty());
+    assert_ne!(en, id);
+}

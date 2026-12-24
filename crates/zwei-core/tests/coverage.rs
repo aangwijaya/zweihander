@@ -3,7 +3,8 @@
 
 use serde_json::json;
 use zwei_core::coverage::{
-    MAX_MISSED, NOT_UTF8, TOO_LARGE, TOO_MANY_NAMES, UNREADABLE, not_checked,
+    ARCHIVE_DUPLICATE_NAME, ARCHIVE_UNREADABLE, MAX_MISSED, NOT_UTF8, TOO_LARGE, TOO_MANY_NAMES,
+    UNREADABLE, not_checked,
 };
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::{
@@ -176,6 +177,8 @@ fn wording_in_both_languages() {
         (NOT_UTF8, "bukan UTF-8"),
         (TOO_LARGE, "lebih dari 1 MiB"),
         (TOO_MANY_NAMES, "lebih dari 100 nama untuk satu file"),
+        (ARCHIVE_UNREADABLE, "tidak bisa dibaca di dalam arsip"),
+        (ARCHIVE_DUPLICATE_NAME, "entri lain memiliki nama yang sama"),
         ("from a file", "from a file"),
     ] {
         assert_eq!(missed("a", reason).reason_text(Lang::En), reason);

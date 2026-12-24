@@ -24,7 +24,7 @@ pub const DEFAULT_MAX_ENTRIES: u64 = 300_000;
 /// Default maximum directory depth below the root: 64.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 /// First bytes inspected to classify a file as binary.
-pub(crate) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// A single line longer than this many characters marks a file as minified.
 const MINIFIED_LINE_CHARS: usize = 1000;
 /// Directories always skipped at any depth.
@@ -110,8 +110,11 @@ pub struct Entry {
 pub struct Selection {
     /// Files to scan, relative to the root and sorted.
     pub files: Vec<PathBuf>,
-    /// Files skipped, grouped by reason; [`select`] only knows `too_large`.
-    pub skipped: Skipped,
+    /// Selected files over the size limit, with their sizes and sorted by path.
+    pub too_large: Vec<Entry>,
+    /// True when a file that is not ignored, pruned or nested lies below the
+    /// depth limit.
+    pub depth_limit: bool,
     /// Nested git repositories below the root that were left out, relative to
     /// the root and sorted.
     pub nested_repos: Vec<PathBuf>,
@@ -146,8 +149,9 @@ pub enum Kind {
 /// `.gitmodules`, if any: a folder it lists is walked as today. The `.git`,
 /// `node_modules`, `vendor`, `dist`, and `build` directories are skipped at
 /// any depth below the root, files larger than [`WalkOpts::max_file_bytes`]
-/// are skipped and counted in [`Selection::skipped`], and entries deeper than
-/// [`WalkOpts::max_depth`] are left out.
+/// are skipped and listed in [`Selection::too_large`], and entries deeper than
+/// [`WalkOpts::max_depth`] are left out and set [`Selection::depth_limit`]
+/// when a reachable file lies below it.
 ///
 /// A folder below the root with an entry named `.git` (a file `sub/.git`,
 /// a path below `sub/.git/`, or a directory entry `sub/.git/`) is a nested
@@ -184,16 +188,22 @@ pub fn select(
             continue;
         }
         let open_command = is_open_command_path(path);
-        let selected = components.len() <= opts.max_depth
-            && !components[..components.len() - 1]
-                .iter()
-                .any(|part| is_pruned_dir(part))
-            && !ignored_by_ancestor(&ignores, &components, &mut dirs)
-            && matches_ignores(&ignores, path, false) != Some(true)
-            && !has_ancestor(&components, &nested_set);
+        let pruned = components[..components.len() - 1]
+            .iter()
+            .any(|part| is_pruned_dir(part));
+        let nested = has_ancestor(&components, &nested_set);
+        let ignored = !pruned
+            && !nested
+            && (ignored_by_ancestor(&ignores, &components, &mut dirs)
+                || matches_ignores(&ignores, path, false) == Some(true));
+        let reachable = !pruned && !nested && !ignored;
+        if reachable && components.len() > opts.max_depth {
+            selection.depth_limit = true;
+        }
+        let selected = reachable && components.len() <= opts.max_depth;
         if selected {
             if entry.size > opts.max_file_bytes {
-                selection.skipped.too_large += 1;
+                selection.too_large.push(entry.clone());
                 if open_command && left_out_seen.insert(entry.path.clone()) {
                     selection.left_out.push(entry.clone());
                 }
@@ -210,6 +220,7 @@ pub fn select(
         }
     }
     selection.files.sort();
+    selection.too_large.sort_by(|a, b| a.path.cmp(&b.path));
     selection.left_out.sort_by(|a, b| a.path.cmp(&b.path));
     selection
 }
@@ -313,7 +324,7 @@ pub fn classify(bytes: &[u8]) -> Kind {
 }
 
 /// First bytes inspected to classify a file as binary.
-pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+pub fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
 }
 

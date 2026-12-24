@@ -168,7 +168,10 @@ fn select_matches_walk_on_gitignore_prune_hidden_and_size_rules() {
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     assert_eq!(selected, names(&walked), "select must match walk");
-    assert_eq!(selection.skipped.too_large, 1);
+    assert_eq!(
+        selection.too_large,
+        vec![entry("big.txt", big.len() as u64)]
+    );
     assert_eq!(walked.skipped.too_large, 1);
 
     for kept in [
@@ -235,6 +238,8 @@ fn select_matches_walk_at_the_depth_limit() {
         selected,
         vec!["a/b/ok.txt".to_string(), "top.txt".to_string()]
     );
+    assert!(selection.depth_limit);
+    assert!(walked.depth_limit_reached);
 }
 
 #[test]
@@ -588,7 +593,14 @@ fn select_returns_left_out_open_command_files_with_sizes() {
         ..WalkOpts::default()
     };
     let selection = select(&entries, &[], None, &opts);
-    assert_eq!(selection.skipped.too_large, 2);
+    assert_eq!(
+        selection.too_large,
+        vec![
+            entry(".claude/settings.json", 200),
+            entry(".vscode/tasks.json", 300)
+        ],
+        "{selection:#?}"
+    );
     assert_eq!(
         selection.left_out,
         vec![
@@ -601,4 +613,57 @@ fn select_returns_left_out_open_command_files_with_sizes() {
         selected(&selection),
         ["src/app.js", "sub/.vscode/tasks.json"]
     );
+}
+
+#[test]
+fn too_large_lists_only_selected_files_and_depth_limit_only_reachable_files() {
+    use zwei_code::select::{BINARY_SNIFF_BYTES, is_binary};
+
+    assert_eq!(BINARY_SNIFF_BYTES, 8 * 1024);
+    assert!(is_binary(b"a\0b"));
+    let mut late = vec![b'a'; BINARY_SNIFF_BYTES + 1];
+    late[BINARY_SNIFF_BYTES] = 0;
+    assert!(
+        !is_binary(&late),
+        "NUL after the sniff window is not binary"
+    );
+
+    let ignores = vec![(String::new(), "ignored/\n".to_string())];
+    let entries = vec![
+        entry("big.txt", 101),
+        entry("ignored/big.txt", 101),
+        entry("node_modules/big.txt", 101),
+        entry("sub/.git", 12),
+        entry("sub/big.txt", 101),
+        entry("deep/a/b/c/d/big.txt", 101),
+    ];
+    let opts = WalkOpts {
+        max_file_bytes: 100,
+        max_depth: 3,
+        ..WalkOpts::default()
+    };
+    let selection = select(&entries, &ignores, None, &opts);
+    assert_eq!(selection.too_large, vec![entry("big.txt", 101)]);
+    assert!(
+        selection.depth_limit,
+        "reachable deep file sets depth_limit"
+    );
+
+    let deep_ignored = vec![
+        entry("ignored/a/b/c/d/big.txt", 101),
+        entry("node_modules/a/b/c/d/big.txt", 101),
+        entry("sub/.git", 12),
+        entry("sub/a/b/c/d/big.txt", 101),
+    ];
+    let selection = select(&deep_ignored, &ignores, None, &opts);
+    assert!(selection.too_large.is_empty());
+    assert!(
+        !selection.depth_limit,
+        "ignored, pruned and nested deep files do not set depth_limit"
+    );
+
+    // A deep text file sets the limit even though it is under no prune rule.
+    let selection = select(&[entry("a/b/c/d/ok.txt", 1)], &[], None, &opts);
+    assert!(selection.depth_limit);
+    assert!(selection.files.is_empty());
 }

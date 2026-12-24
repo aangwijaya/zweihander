@@ -94,9 +94,19 @@ impl Scanner {
         self.0.add_left_out_file(path, size, bytes).map_err(js_err)
     }
 
-    /// See [`api::Scanner::skipped`].
-    pub fn skipped(&self) -> String {
-        self.0.skipped()
+    /// See [`api::Scanner::add_large_file`].
+    pub fn add_large_file(&mut self, path: &str, head: &[u8]) -> Result<(), JsValue> {
+        self.0.add_large_file(path, head).map_err(js_err)
+    }
+
+    /// See [`api::Scanner::add_unread_file`].
+    pub fn add_unread_file(&mut self, path: &str) -> Result<(), JsValue> {
+        self.0.add_unread_file(path).map_err(js_err)
+    }
+
+    /// See [`api::Scanner::set_depth_limit`].
+    pub fn set_depth_limit(&mut self) {
+        self.0.set_depth_limit();
     }
 
     /// See [`api::Scanner::finish`].
@@ -121,6 +131,12 @@ pub fn markdown(report_json: &str, lang: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn relabel(report_json: &str, lang: &str) -> Result<String, JsValue> {
     api::relabel(report_json, lang).map_err(js_err)
+}
+
+/// See [`api::coverage`].
+#[wasm_bindgen]
+pub fn coverage(report_json: &str, lang: &str) -> Result<String, JsValue> {
+    api::coverage(report_json, lang).map_err(js_err)
 }
 
 /// See [`api::paste`].
