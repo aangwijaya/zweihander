@@ -35,7 +35,7 @@ pub const RULES: &[RuleDef] = &[LETHAL_TRIFECTA];
 /// Severity from the conditions: starts at `Critical`, each reduction in the
 /// table lowers one level, never below `Low`. `Critical` needs both the
 /// approval and the sandbox known to be off; when one of them is `Unknown`,
-/// the result is `High`.
+/// the result is at most `High`.
 pub fn severity(
     approval: Approval,
     sandbox: Sandbox,
