@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "zwei_version": "0.2.3",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": "crates/zwei-tui/tests/fixtures/code_repo",
+      "git_commit": null,
+      "files_scanned": 2
+    }
+  ],
+  "started_at": 1798103426,
+  "finished_at": 1798103428,
+  "findings": [
+    {
+      "rule_id": "secrets.aws_access_token",
+      "fingerprint": "32d55d67b8f0ff2fcb3b3b10313aea8e07f9af4bf6e26a8b92412ab6b80bcd24",
+      "area": "code",
+      "category": "secrets",
+      "severity": "critical",
+      "status": "fail",
+      "confidence": "medium",
+      "exposure": "internet",
+      "assumptions": [
+        "repo is public"
+      ],
+      "title": "Hardcoded AWS access key ID",
+      "description": "An AWS access key ID pairs with a secret key to control cloud resources; exposure risks account takeover.",
+      "evidence": [
+        "AKIA…(20)"
+      ],
+      "remediation": "1. Rotate or revoke the key in the AWS console. 2. Store it in an environment variable or a secret manager. 3. Treat the key as compromised if it was ever committed or pushed.",
+      "location": {
+        "file": "app.js",
+        "line": 1,
+        "column": 1,
+        "snippet": [
+          "AKIA…(20)"
+        ]
+      },
+      "http": null,
+      "cwe": [
+        "CWE-798"
+      ],
+      "owasp": [
+        "A07:2021"
+      ],
+      "cvss": null,
+      "needs_root": false
+    }
+  ],
+  "attack_paths": [],
+  "applied_context": [],
+  "suppressed": []
+}

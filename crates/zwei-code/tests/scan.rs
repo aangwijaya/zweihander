@@ -175,6 +175,7 @@ fn report_has_sorted_findings_and_round_trips_json() {
             path,
             git_commit,
             files_scanned,
+            ..
         } => {
             assert_eq!(path, &root.display().to_string());
             assert_eq!(git_commit, &None);
@@ -451,10 +452,16 @@ fn scan_files_in_memory_matches_scan_codebase() {
 
     let files = in_memory();
     let zweiignore = include_str!("fixtures/scan_repo/.zweiignore");
+    let skipped = zwei_core::SkippedFiles {
+        archive: 9,
+        ..Default::default()
+    };
+    let coverage = zwei_core::Coverage::new(skipped, true, false, vec![]);
     let target = Target::Codebase {
         path: root.display().to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: coverage.clone(),
     };
     let mut events = Vec::new();
     let memory = scan_files(files, target, Some(zweiignore), &opts(), &mut |e| {
@@ -464,7 +471,29 @@ fn scan_files_in_memory_matches_scan_codebase() {
 
     assert_eq!(memory.findings, disk.findings);
     assert_eq!(memory.suppressed, disk.suppressed);
-    assert_eq!(memory.targets, disk.targets);
+    // Only the walk knows what was left out; `scan_files` keeps the caller's
+    // Coverage. The rest of the Target is the same.
+    let split = |report: &Report| match report.targets.as_slice() {
+        [
+            Target::Codebase {
+                path,
+                git_commit,
+                files_scanned,
+                coverage,
+            },
+        ] => (
+            (path.clone(), git_commit.clone(), *files_scanned),
+            coverage.clone(),
+        ),
+        other => panic!("unexpected targets {other:?}"),
+    };
+    let (memory_target, memory_coverage) = split(&memory);
+    let (disk_target, disk_coverage) = split(&disk);
+    assert_eq!(memory_target, disk_target);
+    assert_eq!(memory_coverage, coverage);
+    assert_eq!(disk_coverage.state, zwei_core::CoverageState::Partial);
+    assert_eq!(disk_coverage.missed.len(), 1);
+    assert_eq!(disk_coverage.missed[0].path, "latin1.txt");
     assert_eq!(memory.version, disk.version);
     assert!(matches!(events.first(), Some(ScanEvent::Started { .. })));
     assert!(matches!(events.last(), Some(ScanEvent::Finished { .. })));
@@ -479,6 +508,7 @@ fn duplicate_rule_id_is_an_error() {
         path: "x".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let result = scan_files(in_memory(), target, None, &opts, &mut |_| {});
     assert!(matches!(result, Err(ScanError::Rules(_))));
@@ -553,6 +583,7 @@ fn scan_files_with_never_repeats_a_selected_and_left_out_open_command() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let opts = ScanOpts {
         lang: zwei_code::rules::Lang::En,

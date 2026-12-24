@@ -738,6 +738,7 @@ fn codebase(path: &str) -> Target {
         path: path.to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     }
 }
 

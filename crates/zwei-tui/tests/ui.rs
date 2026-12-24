@@ -12,8 +12,8 @@ use ratatui::style::Color;
 use zwei_core::score::hardening_score;
 use zwei_core::summary::area_name;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, HostInfo, Location, Report, ScanEvent, Severity,
-    Status, Suppression, Target,
+    Area, Category, Confidence, Coverage, Exposure, Finding, HostInfo, Location, MissedFile,
+    Report, ScanEvent, Severity, SkippedFiles, Status, Suppression, Target,
 };
 use zwei_tui::app::{App, Mode};
 use zwei_tui::theme;
@@ -88,6 +88,7 @@ fn report_with(
                 path: "~/projects/toko".into(),
                 git_commit: Some("a1b2c3d4e5f6".into()),
                 files_scanned: 10,
+                coverage: zwei_core::Coverage::default(),
             },
             Target::CodingAgents {
                 users: vec!["agni".into()],
@@ -339,6 +340,7 @@ fn progress_panel_only_while_scanning() {
             path: ".".into(),
             git_commit: None,
             files_scanned: 0,
+            coverage: zwei_core::Coverage::default(),
         },
         total_rules: 10,
         started_at: 1,
@@ -619,6 +621,100 @@ fn context_suppression_marker_and_help() {
     let head = row_of(term.backend().buffer(), 1);
     assert!(!head.contains("ctx"), "no marker when empty: {head:?}");
     assert!(!head.contains("supp"));
+}
+
+// ------------------------------------------------------------- Coverage
+
+/// Header line and `?` overlay of an app whose Code scan has `coverage`.
+fn header_and_help(coverage: Coverage, width: u16, height: u16) -> (String, String) {
+    let mut app = App::new();
+    app.finish(report_with_targets(vec![Target::Codebase {
+        path: "/r".into(),
+        git_commit: None,
+        files_scanned: 1,
+        coverage,
+    }]));
+    let (term, _) = render(width, height, &app);
+    let head = row_of(term.backend().buffer(), 1);
+    ch(&mut app, '?');
+    let (term, _) = render(width, height, &app);
+    (head, screen(&term))
+}
+
+fn covered(unreadable: u64, binary: u64, missed: Vec<MissedFile>) -> Coverage {
+    let skipped = SkippedFiles {
+        unreadable,
+        binary,
+        ..SkippedFiles::default()
+    };
+    Coverage::new(skipped, false, false, missed)
+}
+
+fn latin1(count: u64) -> Coverage {
+    let missed = (0..count)
+        .map(|i| MissedFile {
+            path: format!("src/f{i:02}.py"),
+            reason: "not UTF-8".into(),
+        })
+        .collect();
+    covered(count, 3, missed)
+}
+
+#[test]
+fn header_and_help_show_the_three_coverage_states() {
+    let (head, help) = header_and_help(latin1(2), 100, 30);
+    assert!(head.contains("partial"), "{head:?}");
+    assert!(help.contains("Coverage"), "{help}");
+    assert!(
+        help.contains("partial (2 unreadable or not UTF-8, 3 binary)"),
+        "{help}"
+    );
+    assert!(help.contains("src/f00.py (not UTF-8)"), "{help}");
+    assert!(help.contains("src/f01.py (not UTF-8)"), "{help}");
+    assert!(!help.contains(" more"), "{help}");
+
+    // The marker survives the smallest terminal.
+    let (head, _) = header_and_help(latin1(2), 60, 15);
+    assert!(head.contains("partial"), "{head:?}");
+
+    let (head, help) = header_and_help(covered(0, 3, vec![]), 100, 30);
+    assert!(!head.contains("partial"), "{head:?}");
+    assert!(help.contains("complete (3 binary)"), "{help}");
+
+    let (head, help) = header_and_help(Coverage::default(), 100, 30);
+    assert!(!head.contains("partial"), "{head:?}");
+    assert!(help.contains("unknown"), "{help}");
+}
+
+#[test]
+fn help_says_how_many_missed_files_are_not_listed() {
+    // Tall enough for all 20 paths of the Report, which leaves out 5.
+    let (_, help) = header_and_help(latin1(25), 100, 40);
+    assert!(help.contains("src/f19.py (not UTF-8)"), "{help}");
+    assert!(help.contains("… and 5 more"), "{help}");
+
+    for height in [15, 24, 30] {
+        let (_, help) = header_and_help(latin1(25), 100, height);
+        let shown = help.matches("(not UTF-8)").count();
+        assert!(shown < 20, "{height}: {help}");
+        assert!(
+            help.contains(&format!("… and {} more", 25 - shown)),
+            "{height}: {help}"
+        );
+    }
+}
+
+#[test]
+fn help_escapes_missed_paths() {
+    let missed = MissedFile {
+        path: "a\n\u{1b}[31m\u{200f}\t.py".into(),
+        reason: "x\u{1b}".into(),
+    };
+    let (_, help) = header_and_help(covered(1, 0, vec![missed]), 100, 30);
+    assert!(
+        help.contains("a\\u{A}\\u{1B}[31m\\u{200F}    .py (x\\u{1B})"),
+        "{help}"
+    );
 }
 
 // --------------------------------------------------- 9: verifier findings
@@ -974,6 +1070,7 @@ fn header_shows_the_resolved_repo_instead_of_the_typed_path() {
         path: ".".into(),
         git_commit: Some("a0866ba1234".into()),
         files_scanned: 3,
+        coverage: zwei_core::Coverage::default(),
     }];
     let mut app = App::new();
     app.finish(r.clone());

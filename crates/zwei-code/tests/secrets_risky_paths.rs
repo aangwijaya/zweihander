@@ -33,6 +33,7 @@ fn scan(files: Vec<(&str, String)>) -> Vec<Finding> {
         path: "x".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let files = files.into_iter().map(|(p, t)| (p.to_string(), t));
     scan_files(files, target, None, &opts, &mut |_| {})

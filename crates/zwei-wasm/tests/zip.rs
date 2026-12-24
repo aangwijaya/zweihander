@@ -121,6 +121,7 @@ fn rls_findings_match_between_zip_and_scan_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let expected = scan_files(files, target, None, &opts, &mut |_| {}).expect("scan_files");
     assert_eq!(rls_summary(&report), rls_summary(&expected));
@@ -643,6 +644,7 @@ fn expected_zip_report(files: &[(String, String)], config: Option<&[u8]>) -> Res
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let mut report = scan_files(files.iter().cloned(), target, None, &opts, &mut |_| {})
         .map_err(|e| e.to_string())?;

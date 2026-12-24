@@ -1,5 +1,6 @@
 //! The plain `text` format.
 
+use zwei_core::coverage::not_checked;
 use zwei_core::score::hardening_score;
 use zwei_core::text::escape_invisible;
 use zwei_core::{Area, Exposure, Finding, Lang, Report, Severity, Status, Target, counts};
@@ -21,11 +22,11 @@ pub fn render(report: &Report, lang: Lang) -> String {
     }
     match (code, agents) {
         (true, true) => {
-            render_code(&only_area(report, Area::Code))
+            render_code(&only_area(report, Area::Code), lang)
                 + &render_coding_agents(&only_area(report, Area::CodingAgents), lang)
         }
         (_, true) => render_coding_agents(report, lang),
-        _ => render_code(report),
+        _ => render_code(report, lang),
     }
 }
 
@@ -35,24 +36,37 @@ fn only_area(report: &Report, area: Area) -> Report {
     r
 }
 
-/// A title line, one line per failed Finding, then a summary of [`counts`],
-/// the number of suppressions, and any applied context.
-pub fn render_code(report: &Report) -> String {
+/// A title line, the Coverage with one line per missed file, one line per
+/// failed Finding, then a summary of [`counts`], the number of suppressions,
+/// and any applied context.
+pub fn render_code(report: &Report, lang: Lang) -> String {
     let mut lines = Vec::new();
 
-    let (path, files) = report
+    let (path, files, coverage) = report
         .targets
         .iter()
         .find_map(|t| match t {
             Target::Codebase {
                 path,
                 files_scanned,
+                coverage,
                 ..
-            } => Some((path.clone(), *files_scanned)),
+            } => Some((path.as_str(), *files_scanned, Some(coverage))),
             _ => None,
         })
         .unwrap_or_default();
     lines.push(format!("{path} ({files} files)"));
+    if let Some(coverage) = coverage {
+        lines.push(format!("coverage: {}", coverage.describe(lang)));
+        for m in &coverage.missed {
+            lines.push(format!(
+                "  {}: {} ({})",
+                not_checked(lang),
+                m.path,
+                m.reason_text(lang)
+            ));
+        }
+    }
 
     for finding in &report.findings {
         if finding.status != Status::Fail {

@@ -72,6 +72,7 @@ fn codebase_target() -> Target {
         path: "/work/app".to_string(),
         git_commit: Some("deadbeef".to_string()),
         files_scanned: 42,
+        coverage: zwei_core::Coverage::default(),
     }
 }
 
@@ -200,7 +201,22 @@ fn json_shape_of_enums_and_target() {
             "kind": "codebase",
             "path": "/work/app",
             "git_commit": "deadbeef",
-            "files_scanned": 42
+            "files_scanned": 42,
+            "coverage": {
+                "state": "unknown",
+                "skipped": {
+                    "binary": 0,
+                    "minified": 0,
+                    "symlink": 0,
+                    "too_large": 0,
+                    "unreadable": 0,
+                    "duplicate": 0,
+                    "archive": 0
+                },
+                "entry_limit": false,
+                "depth_limit": false,
+                "missed": []
+            }
         })
     );
     assert_eq!(

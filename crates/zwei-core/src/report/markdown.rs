@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use crate::coverage::not_checked;
 use crate::summary::{
     EXPOSURES, SEVERITIES, area_name, display_order, matrix, scores, top_outside,
 };
@@ -25,6 +26,18 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
     let _ = writeln!(out, "## {}\n", t.targets);
     for target in &report.targets {
         let _ = writeln!(out, "- {}", target_line(target, &t));
+        if let Target::Codebase { coverage, .. } = target {
+            let _ = writeln!(out, "  - coverage: {}", coverage.describe(lang));
+            for m in &coverage.missed {
+                let _ = writeln!(
+                    out,
+                    "  - {}: {} ({})",
+                    not_checked(lang),
+                    code(&m.path),
+                    prose(m.reason_text(lang))
+                );
+            }
+        }
     }
     if report.targets.is_empty() {
         let _ = writeln!(out, "- {}", t.none);

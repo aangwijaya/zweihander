@@ -299,6 +299,7 @@ fn scan_files_uses_the_injected_clock() {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let mut events = Vec::new();
     let report = scan_files(

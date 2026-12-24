@@ -101,6 +101,7 @@ fn code_target() -> Target {
         path: ".".into(),
         git_commit: None,
         files_scanned: 1,
+        coverage: zwei_core::Coverage::default(),
     }
 }
 

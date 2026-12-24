@@ -114,6 +114,7 @@ fn scanner_equals_scan_files_on_the_same_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let expected = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
     assert_eq!(report, expected);
@@ -154,6 +155,7 @@ fn scanner_uses_zweiignore_like_scan_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let expected =
         scan_files(texts, target, Some(ignore), &opts(Lang::En), &mut |_| {}).expect("scan");
@@ -372,6 +374,7 @@ fn rls_findings_match_between_folder_and_scan_files() {
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let direct = scan_files(texts, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
     assert_eq!(folder, direct);
@@ -718,6 +721,7 @@ fn expected_files_report(
         path: ".".to_string(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let mut report = scan_files(
         files.iter().cloned(),
