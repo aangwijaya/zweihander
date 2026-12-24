@@ -1296,3 +1296,39 @@ fn add_unreadable_file_uses_the_fixed_reason_without_assumption() {
         other => panic!("unexpected target {other:?}"),
     }
 }
+
+#[test]
+fn compose_file_with_crlf_keeps_the_same_finding_through_add_file() {
+    let lf = "services:\n  postgres:\n    image: postgres:16\n    ports:\n      - \"5432:5432\"\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let scan = |text: &str| {
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner
+            .add_file("docker-compose.yml", text.as_bytes())
+            .expect("add_file");
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    let lf_report = scan(lf);
+    let crlf_report = scan(&crlf);
+    assert_eq!(lf_report.findings, crlf_report.findings);
+    assert_eq!(lf_report.suppressed, crlf_report.suppressed);
+    let lf_finding = lf_report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "config.compose_db_port_public")
+        .expect("LF compose Finding");
+    let crlf_finding = crlf_report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "config.compose_db_port_public")
+        .unwrap_or_else(|| panic!("CRLF compose Finding missing: {:#?}", crlf_report.findings));
+    assert_eq!(crlf_finding.severity, Severity::Medium);
+    let lf_loc = lf_finding.location.as_ref().expect("location");
+    let crlf_loc = crlf_finding.location.as_ref().expect("location");
+    assert_eq!(crlf_loc.file, "docker-compose.yml");
+    assert_eq!(
+        (crlf_loc.line, crlf_loc.column),
+        (lf_loc.line, lf_loc.column)
+    );
+    assert_eq!(crlf_finding.fingerprint, lf_finding.fingerprint);
+}
