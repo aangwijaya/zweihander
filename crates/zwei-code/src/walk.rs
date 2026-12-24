@@ -17,11 +17,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ignore::WalkBuilder;
+use zwei_core::coverage::{NOT_UTF8, TOO_LARGE, TOO_MANY_NAMES, UNREADABLE};
+use zwei_core::{Coverage, MissedFile};
 
+use crate::select::{BINARY_SNIFF_BYTES, is_binary, is_minified, is_pruned_dir};
 pub use crate::select::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES, Skipped, WalkOpts,
 };
-use crate::select::{is_binary, is_minified, is_pruned_dir};
 
 /// Maximum number of names listed for one file (`(dev, ino)`): 100.
 ///
@@ -48,6 +50,46 @@ pub struct Walked {
     pub limit_reached: bool,
     /// True when entries deeper than [`WalkOpts::max_depth`] were left out.
     pub depth_limit_reached: bool,
+    /// Files and folders that may hold text and were not checked, relative to
+    /// `root`, each with a fixed reason from [`zwei_core::coverage`]. Sorted
+    /// by [`walk`]; [`read_files`] appends.
+    pub missed: Vec<(PathBuf, &'static str)>,
+}
+
+impl Walked {
+    fn unreadable(&mut self, rel: PathBuf, reason: &'static str) {
+        self.skipped.unreadable += 1;
+        self.missed.push((rel, reason));
+    }
+
+    /// The [`Coverage`] of a scan of these files.
+    pub fn coverage(&self) -> Coverage {
+        let missed = self
+            .missed
+            .iter()
+            .map(|(path, reason)| MissedFile {
+                path: path.to_string_lossy().into_owned(),
+                reason: (*reason).to_string(),
+            })
+            .collect();
+        Coverage::new(
+            self.skipped.into(),
+            self.limit_reached,
+            self.depth_limit_reached,
+            missed,
+        )
+    }
+}
+
+/// The path an [`ignore::Error`] is about, if it names one.
+fn error_path(err: &ignore::Error) -> Option<&Path> {
+    match err {
+        ignore::Error::WithPath { path, .. } => Some(path),
+        ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+            error_path(err)
+        }
+        _ => None,
+    }
 }
 
 /// Why [`walk`] failed.
@@ -80,7 +122,8 @@ impl std::error::Error for WalkError {}
 /// `MAX_NAMES_PER_FILE` names per `(dev, ino)`; further names are skipped as
 /// duplicates. The walk stops descending below [`WalkOpts::max_depth`]. Binary,
 /// oversized, minified, duplicate, and unreadable files are skipped and
-/// counted in [`Skipped`]. Everything is read-only.
+/// counted in [`Skipped`]; those that may hold missed text are also listed in
+/// [`Walked::missed`]. Everything is read-only.
 pub fn walk(root: &Path, opts: &WalkOpts) -> Result<Walked, WalkError> {
     walk_with_tracked(root, opts, &[])
 }
@@ -125,23 +168,25 @@ pub(crate) fn walk_with_tracked(
         .same_file_system(true) // stay on the root device
         .sort_by_file_name(|a, b| a.cmp(b)) // deterministic: name limit applies in sorted order
         .filter_entry(move |entry| {
-            // Entries below the depth limit are neither listed nor descended.
-            if entry.depth() > max_depth {
-                too_deep_flag.store(true, Ordering::Relaxed);
-                return false;
-            }
             // The root (depth 0) is never filtered, so a root named e.g.
             // `node_modules` is still walked and its own `.git` is handled as
             // before.
             if entry.depth() == 0 {
                 return true;
             }
-            if entry.file_type().is_none_or(|ft| !ft.is_dir()) {
-                return true;
-            }
-            // Prune directories we never scan.
-            if is_pruned_dir(entry.file_name()) {
+            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            // Prune directories we never scan. This comes before the depth
+            // limit: a pruned directory below it is not a missed one.
+            if is_dir && is_pruned_dir(entry.file_name()) {
                 return false;
+            }
+            // Entries below the depth limit are neither listed nor descended.
+            if entry.depth() > max_depth {
+                too_deep_flag.store(true, Ordering::Relaxed);
+                return false;
+            }
+            if !is_dir {
+                return true;
             }
             // A directory below the root containing a `.git` entry (any
             // type, checked without following symlinks) is a nested
@@ -166,6 +211,7 @@ pub(crate) fn walk_with_tracked(
     let mut walked = Walked {
         files: Vec::new(),
         skipped: Skipped::default(),
+        missed: Vec::new(),
         nested_repos: Vec::new(),
         limit_reached: false,
         depth_limit_reached: false,
@@ -177,8 +223,20 @@ pub(crate) fn walk_with_tracked(
         let entry = match result {
             Ok(entry) => entry,
             // A single unreadable entry must not abort the whole walk.
-            Err(_) => {
-                walked.skipped.unreadable += 1;
+            Err(err) => {
+                match error_path(&err) {
+                    Some(path) => {
+                        let rel = path.strip_prefix(root).unwrap_or(path);
+                        let rel = if rel.as_os_str().is_empty() {
+                            Path::new(".")
+                        } else {
+                            rel
+                        };
+                        walked.unreadable(rel.to_path_buf(), UNREADABLE);
+                    }
+                    // Counted, so the scan is still Partial.
+                    None => walked.skipped.unreadable += 1,
+                }
                 continue;
             }
         };
@@ -213,45 +271,42 @@ pub(crate) fn walk_with_tracked(
 
         // Metadata of the entry itself (lstat), never of a symlink target.
         let Ok(meta) = entry.metadata() else {
-            walked.skipped.unreadable += 1;
+            walked.unreadable(rel, UNREADABLE);
             continue;
         };
         let count = names_seen.entry(file_id(&meta)).or_insert(0);
         if *count >= MAX_NAMES_PER_FILE {
             walked.skipped.duplicate += 1;
+            walked.missed.push((rel, TOO_MANY_NAMES));
             continue;
         }
         *count += 1;
-        if meta.len() > opts.max_file_bytes {
-            walked.skipped.too_large += 1;
+        // Of a file over the limit, only the start is read: enough to tell a
+        // binary file, which holds no text to miss, from text.
+        let limit = if meta.len() > opts.max_file_bytes {
+            BINARY_SNIFF_BYTES as u64
+        } else {
+            opts.max_file_bytes.saturating_add(1)
+        };
+        let Some(content) = read_start(entry.path(), &meta, limit) else {
+            walked.unreadable(rel, UNREADABLE);
             continue;
-        }
-
-        let content = match read_capped(entry.path(), &meta, opts.max_file_bytes) {
-            Ok(Some(content)) => content,
-            Ok(None) => {
-                // Swapped for another file or a symlink after the walk saw it.
-                walked.skipped.symlink += 1;
-                continue;
-            }
-            Err(ReadError::TooLarge) => {
-                walked.skipped.too_large += 1;
-                continue;
-            }
-            Err(ReadError::Io) => {
-                walked.skipped.unreadable += 1;
-                continue;
-            }
         };
 
         if is_binary(&content) {
             walked.skipped.binary += 1;
             continue;
         }
+        // The second check is for a file that grew since the `lstat`.
+        if meta.len() > opts.max_file_bytes || content.len() as u64 > opts.max_file_bytes {
+            walked.skipped.too_large += 1;
+            walked.missed.push((rel, TOO_LARGE));
+            continue;
+        }
 
         let Ok(text) = std::str::from_utf8(&content) else {
             // The scan core only takes UTF-8 text; count it as unreadable.
-            walked.skipped.unreadable += 1;
+            walked.unreadable(rel, NOT_UTF8);
             continue;
         };
 
@@ -264,6 +319,7 @@ pub(crate) fn walk_with_tracked(
     }
 
     walked.files.sort();
+    walked.missed.sort();
     let mut nested = nested_repos.lock().unwrap_or_else(|e| e.into_inner());
     walked.nested_repos = std::mem::take(&mut *nested);
     walked.nested_repos.sort();
@@ -285,32 +341,53 @@ fn normalize_rel(path: &Path) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-pub(crate) enum ReadError {
-    TooLarge,
-    Io,
-}
-
 /// Opens `path` once, checks that the open file is the one the walk saw
-/// (same `(dev, ino)`; `Ok(None)` otherwise, e.g. swapped for a symlink), and
-/// reads at most `max + 1` bytes so a file that grew is still rejected.
-pub(crate) fn read_capped(
-    path: &Path,
-    seen: &std::fs::Metadata,
-    max: u64,
-) -> Result<Option<Vec<u8>>, ReadError> {
-    let file = File::open(path).map_err(|_| ReadError::Io)?;
-    let opened = file.metadata().map_err(|_| ReadError::Io)?;
+/// (same `(dev, ino)`), and reads at most `limit` bytes. `None` when it cannot
+/// be read or was swapped, e.g. for a symlink.
+fn read_start(path: &Path, seen: &std::fs::Metadata, limit: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
     if !opened.is_file() || file_id(&opened) != file_id(seen) {
-        return Ok(None);
+        return None;
     }
     let mut content = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut content)
-        .map_err(|_| ReadError::Io)?;
-    if content.len() as u64 > max {
-        return Err(ReadError::TooLarge);
+    file.take(limit).read_to_end(&mut content).ok()?;
+    Some(content)
+}
+
+/// Reads a regular file (never a symlink) of at most `max` bytes, checking
+/// that the opened file is the one `lstat` saw.
+pub(crate) fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
     }
-    Ok(Some(content))
+    // One byte more than allowed, so a file that grew is still rejected.
+    read_start(path, &meta, max.saturating_add(1)).filter(|c| c.len() as u64 <= max)
+}
+
+/// Reads the files [`walk`] listed as `(relative path, text)` pairs. A file
+/// that can no longer be read, or whose content or name is not UTF-8, is left
+/// out and counted in `walked` as unreadable.
+pub fn read_files(root: &Path, walked: &mut Walked, max: u64) -> Vec<(String, String)> {
+    let mut files = Vec::with_capacity(walked.files.len());
+    for rel in std::mem::take(&mut walked.files) {
+        let text = match rel.to_str() {
+            None => Err(NOT_UTF8),
+            Some(name) => read_file(&root.join(&rel), max)
+                .ok_or(UNREADABLE)
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| NOT_UTF8))
+                .map(|text| (name.to_string(), text)),
+        };
+        match text {
+            Ok(file) => {
+                files.push(file);
+                walked.files.push(rel);
+            }
+            Err(reason) => walked.unreadable(rel, reason),
+        }
+    }
+    files
 }
 
 /// Identity of a file for name counting and swap checks: `(dev, ino)` on Unix.

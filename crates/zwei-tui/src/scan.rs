@@ -217,7 +217,8 @@ pub fn in_git_repo(dir: &Path) -> bool {
 ///
 /// Only a regular file of at most [`MAX_REPORT_BYTES`]; a newer `version`,
 /// broken JSON, or an unreadable file is a [`Failure`] with exit code 3. The
-/// message never holds file contents.
+/// message never holds file contents. An older Report is brought to the
+/// current version with [`Report::upgraded`].
 pub fn read_report(path: &Path) -> Result<Report, Failure> {
     let shown = path.display();
     let meta = std::fs::symlink_metadata(path)
@@ -242,7 +243,9 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
             ),
         ));
     }
-    serde_json::from_value(value).map_err(|_| bad("unexpected structure"))
+    serde_json::from_value(value)
+        .map(Report::upgraded)
+        .map_err(|_| bad("unexpected structure"))
 }
 
 // ------------------------------------------------------- threaded scans

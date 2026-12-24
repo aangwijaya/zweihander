@@ -58,6 +58,7 @@ fn report(findings: Vec<Finding>) -> Report {
             path: ".".into(),
             git_commit: None,
             files_scanned: 1,
+            coverage: zwei_core::Coverage::default(),
         }],
         started_at: 0,
         finished_at: 0,

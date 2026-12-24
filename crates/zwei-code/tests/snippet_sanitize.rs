@@ -30,6 +30,7 @@ fn scan_one(path: &str, text: &str) -> Report {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     scan_files(
         vec![(path.to_string(), text.to_string())],
@@ -469,6 +470,7 @@ remediation = { en = "probe", id = "probe" }
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let text = "probe region=eu-west-1 password=FAKEpw7\n".to_string();
     let report = scan_files(
@@ -705,6 +707,7 @@ remediation = { en = "probe", id = "probe" }
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let report = scan_files(
         vec![("probe.conf".to_string(), fixture("plain_evidence.conf"))],
@@ -1010,6 +1013,7 @@ fn compose_snippets(configs: &[String]) -> Vec<String> {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let report =
         scan_files(files, target, None, &ScanOpts::default(), &mut |_| {}).expect("scan_files");

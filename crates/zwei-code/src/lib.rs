@@ -187,7 +187,8 @@ fn raise_risky_secrets(found: &mut [Finding], path: &str) {
 /// [`suppress::apply`]; suppressed Findings go to [`Report::suppressed`].
 ///
 /// When `target` is [`Target::Codebase`], its `files_scanned` is set to the
-/// number of files given. Findings are sorted by severity (highest first),
+/// number of files given and its `coverage` is kept: only the caller knows
+/// what it left out. Findings are sorted by severity (highest first),
 /// then path, line, and column.
 ///
 /// Events via `emit`: one [`ScanEvent::Started`] first, then per file one
@@ -247,11 +248,15 @@ pub fn scan_files_with(
     let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
     let target = match target {
         Target::Codebase {
-            path, git_commit, ..
+            path,
+            git_commit,
+            coverage,
+            ..
         } => Target::Codebase {
             path,
             git_commit,
             files_scanned: files.len(),
+            coverage,
         },
         other => other,
     };
@@ -627,7 +632,7 @@ mod fs {
 
     use zwei_core::{Report, ScanEvent, Target};
 
-    use crate::walk::{self, read_capped};
+    use crate::walk::{self, read_file};
     use crate::{
         NOT_UTF8_REASON, ScanError, ScanOpts, TOO_LARGE_REASON, check_root, euid_from_status,
         gitmodules_paths, scan_files_with,
@@ -644,11 +649,11 @@ mod fs {
     ///
     /// Rejects euid 0 (read from `/proc/self/status`) unless
     /// [`ScanOpts::allow_root`]; without `/proc` the process counts as not
-    /// root. Then [`walk::walk`] lists the files, each is read with
-    /// `std::fs` (files that are not UTF-8, or that changed or vanished since
-    /// the walk, are skipped and not counted in `files_scanned`), `.git`,
-    /// `.gitmodules`, and `.zweiignore` are read as data, and everything goes
-    /// to [`scan_files`]. Nothing in the repo is executed.
+    /// root. Then [`walk::walk`] lists the files, [`walk::read_files`] reads
+    /// them (files that are not UTF-8, or that changed or vanished since the
+    /// walk, are not counted in `files_scanned` but as `unreadable` in the
+    /// Coverage), `.git`, `.gitmodules`, and `.zweiignore` are read as data,
+    /// and everything goes to [`scan_files`]. Nothing in the repo is executed.
     pub fn scan_codebase(
         root: &Path,
         opts: &ScanOpts,
@@ -665,21 +670,10 @@ mod fs {
             .as_deref()
             .map(gitmodules_paths)
             .unwrap_or_default();
-        let walked =
+        let mut walked =
             walk::walk_with_tracked(root, &opts.walk, &tracked).map_err(ScanError::Walk)?;
-        let mut files = Vec::with_capacity(walked.files.len());
-        for rel in &walked.files {
-            let Some(rel_str) = rel.to_str() else {
-                continue;
-            };
-            let Some(bytes) = read_file(&root.join(rel), opts.walk.max_file_bytes) else {
-                continue;
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-            files.push((rel_str.to_string(), text));
-        }
+        let files = walk::read_files(root, &mut walked, opts.walk.max_file_bytes);
+        let coverage = walked.coverage();
 
         // The two files that run commands when opened must never look safe
         // when they could not be read: the walk leaves them out silently when
@@ -703,6 +697,7 @@ mod fs {
             path: root.display().to_string(),
             git_commit: git_commit(root),
             files_scanned: 0,
+            coverage,
         };
         scan_files_with(
             files,
@@ -795,17 +790,6 @@ mod fs {
 
     fn read_text(path: &Path, max: u64) -> Option<String> {
         String::from_utf8(read_file(path, max)?).ok()
-    }
-
-    /// Reads a regular file (never a symlink) of at most `max` bytes, checking
-    /// that the opened file is the one `lstat` saw.
-    fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        if !meta.is_file() || meta.len() > max {
-            return None;
-        }
-        // Too large, unreadable, or swapped since the `lstat`: skip.
-        read_capped(path, &meta, max).ok().flatten()
     }
 
     /// Effective uid from `/proc/self/status`; `None` without `/proc`.

@@ -222,6 +222,7 @@ fn full_scan(files: &[(&str, &str)]) -> Vec<Finding> {
         path: "x".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let pairs = files
         .iter()
@@ -314,6 +315,7 @@ fn loopback_url_stays_low_in_risky_locations_through_a_full_scan() {
         path: "x".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     let files = vec![
         (

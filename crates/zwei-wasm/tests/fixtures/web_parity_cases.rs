@@ -266,6 +266,7 @@ mod parity {
             path: ".".to_string(),
             git_commit: None,
             files_scanned: 0,
+            coverage: zwei_core::Coverage::default(),
         };
         let report = zwei_code::scan_files_with(
             files,

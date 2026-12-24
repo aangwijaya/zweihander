@@ -378,6 +378,7 @@ fn saved_report(dir: &Dir, change: impl FnOnce(&mut Report)) -> PathBuf {
             path: "re\u{1b}[31mpo".into(),
             git_commit: None,
             files_scanned: 1,
+            coverage: zwei_core::Coverage::default(),
         }],
         started_at: 1,
         finished_at: 2,

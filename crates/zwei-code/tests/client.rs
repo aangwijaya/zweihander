@@ -84,6 +84,7 @@ fn scan_report(path: &str, text: &str) -> Report {
         path: ".".into(),
         git_commit: None,
         files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
     };
     scan_files(
         vec![(path.to_string(), text.to_string())],

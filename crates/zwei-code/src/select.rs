@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use zwei_core::SkippedFiles;
 
 pub use crate::gitmodules_paths;
 use crate::open_commands::OPEN_COMMAND_PATHS;
@@ -23,7 +24,7 @@ pub const DEFAULT_MAX_ENTRIES: u64 = 300_000;
 /// Default maximum directory depth below the root: 64.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 /// First bytes inspected to classify a file as binary.
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+pub(crate) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// A single line longer than this many characters marks a file as minified.
 const MINIFIED_LINE_CHARS: usize = 1000;
 /// Directories always skipped at any depth.
@@ -60,13 +61,27 @@ pub struct Skipped {
     pub too_large: u64,
     /// A line longer than 1000 characters.
     pub minified: u64,
-    /// A symbolic link, to a file or a directory, or a file swapped between
-    /// the walk and the open.
+    /// A symbolic link, to a file or a directory.
     pub symlink: u64,
     /// Another path to a file already listed (same `(dev, ino)`, a hard link).
     pub duplicate: u64,
-    /// Metadata or content could not be read, including non-UTF-8 files.
+    /// Metadata or content could not be read, including non-UTF-8 files,
+    /// folders that could not be opened, and files swapped during the walk.
     pub unreadable: u64,
+}
+
+impl From<Skipped> for SkippedFiles {
+    fn from(s: Skipped) -> SkippedFiles {
+        SkippedFiles {
+            binary: s.binary,
+            minified: s.minified,
+            symlink: s.symlink,
+            too_large: s.too_large,
+            unreadable: s.unreadable,
+            duplicate: s.duplicate,
+            archive: 0,
+        }
+    }
 }
 
 impl Skipped {
