@@ -11,17 +11,29 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.2.5. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
+> **Status:** v0.2.6. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
-**Install.** Linux binaries (static, x86\_64 and aarch64) and a [Windows build](#windows) are on the [Releases](https://github.com/aangwijaya/zweihander/releases) page, with `SHA256SUMS` and a build attestation (`gh attestation verify <archive> --repo aangwijaya/zweihander`). On macOS, or to build from source:
+**Install.** On Linux (x86\_64 and aarch64):
+
+```sh
+curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh
+```
+
+On Windows (x86\_64), in PowerShell:
+
+```powershell
+irm https://github.com/aangwijaya/zweihander/releases/latest/download/install.ps1 | iex
+```
+
+On macOS, or to build from source:
 
 ```sh
 cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
 ```
 
-Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user.
+Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user. [What the install scripts do](#install-scripts), and how to install by hand, is below.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
 - **Read-only.** It never changes the code or machines it audits.
@@ -51,17 +63,30 @@ Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI
 
 Every code scan says how complete it was. Text files over 1 MiB, files it cannot read and files that are not UTF-8 are not checked; the text, JSON and Markdown reports then say `partial` and name up to 20 of them.
 
+## Install scripts
+
+[`install.sh`](scripts/install.sh) and [`install.ps1`](scripts/install.ps1) need no sudo or admin rights. They download the archive of their own Release, compare it with `SHA256SUMS`, and install nothing when the hash differs. Run them again to update.
+
+| | Installs | `PATH` | Uninstall |
+|---|---|---|---|
+| Linux | `~/.local/bin/zwei` | prints the line to add when the folder is missing | delete the file |
+| Windows | `%LOCALAPPDATA%\Programs\zwei\zwei.exe` | adds the folder for your user | delete the folder and its `PATH` entry |
+
+The [Host Scanner](#host) is not installed, because it must be owned by root; it is in the Linux archive.
+
+The hash catches a broken download, not a Release that someone tampered with, because the script, the archive and the hashes come from the same place. The build attestation shows that a file was built from this repo. To check it first, download `install.sh` or an archive from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and run `gh attestation verify <file> --repo aangwijaya/zweihander`.
+
 ## Windows
 
-`zwei.exe` (x86\_64, no installer) scans **code**: `zwei code <path>`, the terminal UI, all report formats, `--report`, `--baseline` and `--fail-on`. For the same files it gives the same Findings and Fingerprints as on Linux, so a baseline works on both. `zwei` without a command scans the git repo of the current folder. `zwei coding-agents` and `zwei host` are not available there; run them in WSL.
+`zwei.exe` (x86\_64) scans **code**: `zwei code <path>`, the terminal UI, all report formats, `--report`, `--baseline` and `--fail-on`. For the same files it gives the same Findings and Fingerprints as on Linux, so a baseline works on both. `zwei` without a command scans the git repo of the current folder. `zwei coding-agents` and `zwei host` are not available there; run them in WSL.
 
-Download `zwei-<tag>-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and compare the hash in PowerShell before you unpack it:
+To install by hand, download `zwei-<tag>-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and compare the hash in PowerShell before you unpack it:
 
 ```powershell
 Get-FileHash .\zwei-<tag>-x86_64-pc-windows-msvc.zip
 ```
 
-`zwei.exe` is not signed, so Windows SmartScreen may warn on the first start. The build attestation shows that it was built from this repo: `gh attestation verify <archive> --repo aangwijaya/zweihander`. Files that OneDrive keeps only online are not read, because that would download them; the report then says `partial`.
+`zwei.exe` is not signed, so Windows SmartScreen may warn on the first start. Files that OneDrive keeps only online are not read, because that would download them; the report then says `partial`.
 
 ## Limits
 

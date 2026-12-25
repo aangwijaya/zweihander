@@ -2,6 +2,10 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.2.6
+2026-12-25
+- Instalasi satu baris: `install.sh` untuk Linux (x86\_64 dan aarch64) dan `install.ps1` untuk Windows ada di setiap Release. Tanpa sudo atau admin, hash dicek sebelum dipasang, dan `zwei-host` tidak ikut dipasang
+
 ## 0.2.5
 2026-12-25
 - Windows: `zwei.exe` untuk x86\_64 di halaman Release, tanpa instalasi dan tanpa Visual C++ Runtime. Cakupannya `zwei code`, TUI, semua format laporan, `--report`, `--baseline`, dan `--fail-on`; `zwei coding-agents` dan `zwei host` tetap lewat WSL. Finding dan Fingerprint sama dengan di Linux, jadi satu baseline berlaku di keduanya. `zwei.exe` belum bertanda tangan digital, jadi SmartScreen bisa memberi peringatan
