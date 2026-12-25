@@ -373,9 +373,9 @@ fn release_publishes_checksums_and_attests_archives() {
         "release needs every archive"
     );
     assert!(
-        rel.lines()
-            .any(|l| code(l).trim() == "sha256sum zwei-*.tar.gz zwei-*.zip > SHA256SUMS"),
-        "SHA256SUMS must be produced from the archives"
+        rel.lines().any(|l| code(l).trim()
+            == "sha256sum zwei-*.tar.gz zwei-*.zip install.sh install.ps1 > SHA256SUMS"),
+        "SHA256SUMS must be produced from the archives and the install scripts"
     );
     let create = rel
         .lines()
@@ -388,6 +388,8 @@ fn release_publishes_checksums_and_attests_archives() {
         "--notes-file notes.md",
         "zwei-*.tar.gz",
         "zwei-*.zip",
+        "install.sh",
+        "install.ps1",
         "SHA256SUMS",
     ] {
         assert!(create.contains(want), "release command lacks {want}");
@@ -404,8 +406,20 @@ fn release_publishes_checksums_and_attests_archives() {
         .collect();
     assert_eq!(
         step,
-        ["with:", "subject-path: |", "zwei-*.tar.gz", "zwei-*.zip"],
-        "attest must cover the archives"
+        [
+            "with:",
+            "subject-path: |",
+            "zwei-*.tar.gz",
+            "zwei-*.zip",
+            "install.sh",
+            "install.ps1"
+        ],
+        "attest must cover the archives and the install scripts"
+    );
+    let at = |needle: &str| rel.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+    assert!(
+        at("- name: Install scripts") < at("- name: Checksums"),
+        "the tag is written before the hashes are taken"
     );
 }
 
