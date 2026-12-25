@@ -11,7 +11,7 @@
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.2.5. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
+> **Status:** v0.2.6. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
