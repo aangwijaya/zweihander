@@ -2,6 +2,11 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+- `zwei` kini juga memindai Host kalau `zwei-host` terpasang (Linux, bukan WSL), dalam satu Report dan satu progres dengan Code dan Coding Agents. Tanpa root dan tanpa pernah memanggil `sudo`; di TUI, `R` memindai ulang dengan root. `--no-host` mengeluarkan Host
+- CI: `zwei --fail-on` ikut menghitung Finding Host kalau `zwei-host` terpasang, jadi exit code bisa berubah; pakai `--no-host` untuk hasil seperti sebelumnya. `zwei code` tidak berubah
+- `zwei-host` yang belum terpasang hanya memberi satu baris cara memasangnya. Kalau ditolak atau gagal, Area lain tetap dilaporkan, alasannya ditampilkan, dan exit code-nya 3
+
 ## 0.2.6
 2026-12-25
 - Instalasi satu baris: `install.sh` untuk Linux (x86\_64 dan aarch64) dan `install.ps1` untuk Windows ada di setiap Release. Tanpa sudo atau admin, hash dicek sebelum dipasang, dan `zwei-host` tidak ikut dipasang

@@ -184,6 +184,52 @@ pub fn scan_host(command: &Command, interactive: bool) -> Result<Report, Failure
     host::run_scanner(&run, &mut |_| {}).map_err(|m| Failure::new(EXIT_ERROR, m))
 }
 
+/// Host in `zwei` without a subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostScan {
+    /// Not part of this scan: `--no-host`, or not Linux, or WSL.
+    Out,
+    /// No Host Scanner here: a notice, not an error.
+    NotInstalled,
+    /// The path and owner checks refused the Host Scanner; holds the reason.
+    Refused(String),
+    /// The checked Host Scanner and how it runs.
+    Ready(host::Run),
+}
+
+/// The one line shown for [`HostScan::NotInstalled`].
+pub const HOST_NOT_INSTALLED: &str = "Host not scanned: Host Scanner not installed. To add it: \
+     sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/";
+
+/// Host is not scanned on Windows (ADR 0012).
+#[cfg(not(unix))]
+pub fn default_host(_command: &Command, _machine: &host::Machine) -> HostScan {
+    HostScan::Out
+}
+
+/// Decide how Host takes part in `zwei` without a subcommand. Never runs
+/// `sudo`, not even to look for cached credentials.
+#[cfg(unix)]
+pub fn default_host(command: &Command, machine: &host::Machine) -> HostScan {
+    if command.no_host || machine.platform != "linux" {
+        return HostScan::Out;
+    }
+    match host::find_scanner(machine.scanner, machine.trust) {
+        Ok(scanner) => HostScan::Ready(host::Run {
+            scanner,
+            sudo: false,
+            only: Vec::new(),
+        }),
+        Err(host::FindError::NotFound { .. }) => HostScan::NotInstalled,
+        Err(e) => HostScan::Refused(e.to_string()),
+    }
+}
+
+/// The message for a failed scan of `area`.
+pub fn failed(area: Area, message: &str) -> String {
+    format!("{} scan failed: {message}", area_name(area))
+}
+
 /// Combine Reports: Targets and Findings are joined, the earliest start and
 /// latest finish are kept, `applied_context` and `suppressed` are joined.
 pub fn merge(reports: Vec<Report>) -> Report {
@@ -311,10 +357,12 @@ impl Job {
         })
     }
 
-    /// Host scan: run the checked Host Scanner as `run` says.
-    pub fn host(run: host::Run) -> Job {
+    /// Host scan: run the checked Host Scanner as `run` says, through `sudo`
+    /// when `run` asks for it.
+    pub fn host(run: host::Run, sudo: &Path) -> Job {
+        let sudo = sudo.to_path_buf();
         Job::new(Area::Host, Context::default(), move |emit| {
-            host::run_scanner(&run, emit)
+            host::run_scanner_with(&sudo, &run, emit)
         })
     }
 }
@@ -341,6 +389,7 @@ pub struct Scans {
     generation: u64,
     pending: usize,
     reports: Vec<Report>,
+    failures: Vec<(Area, String)>,
 }
 
 impl Default for Scans {
@@ -358,6 +407,7 @@ impl Scans {
             generation: 0,
             pending: 0,
             reports: Vec::new(),
+            failures: Vec::new(),
         }
     }
 
@@ -367,6 +417,7 @@ impl Scans {
         self.generation += 1;
         self.pending = jobs.len();
         self.reports.clear();
+        self.failures.clear();
         let generation = self.generation;
         for Job { area, context, run } in jobs {
             let tx = self.tx.clone();
@@ -406,6 +457,14 @@ impl Scans {
         self.generation
     }
 
+    /// The message of the failed Job of `area` in the current generation.
+    pub fn failure(&self, area: Area) -> Option<&str> {
+        self.failures
+            .iter()
+            .find(|(a, _)| *a == area)
+            .map(|(_, message)| message.as_str())
+    }
+
     /// True while a Job of the current generation has not ended.
     pub fn is_running(&self) -> bool {
         self.pending > 0
@@ -443,12 +502,13 @@ impl Scans {
         match result {
             Ok(report) => self.reports.push(report),
             Err(message) => {
-                let message = format!("{} scan failed: {message}", area_name(area));
+                let message = failed(area, &message);
                 if self.pending == 0 && self.reports.is_empty() {
-                    app.fail(message);
+                    app.fail(message.clone());
                 } else {
                     app.notify(&message);
                 }
+                self.failures.push((area, message));
             }
         }
         if self.pending == 0 && !self.reports.is_empty() {

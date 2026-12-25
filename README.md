@@ -33,7 +33,7 @@ On macOS, or to build from source:
 cargo install --locked --git https://github.com/aangwijaya/zweihander zwei-tui
 ```
 
-Then run `zwei` in a repo, `zwei code <path>` for a codebase, or `zwei coding-agents` for the Coding Agents of your user. [What the install scripts do](#install-scripts), and how to install by hand, is below.
+Then run `zwei`: it scans the repo of this folder, the Coding Agents of your user and, on a Linux machine with the [Host Scanner](#host), the host, all in one Report. `zwei code <path>`, `zwei coding-agents` and `zwei host` scan one of them. [What the install scripts do](#install-scripts), and how to install by hand, is below.
 
 - **Rust + terminal UI.** One binary, `zwei`, with an equivalent non-interactive mode for CI.
 - **Read-only.** It never changes the code or machines it audits.
@@ -107,7 +107,9 @@ Install it owned by root, in a folder only root can write:
 sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/
 ```
 
-Then run `zwei host` as your normal user. `zwei` looks for the Host Scanner only at `/usr/local/bin/zwei-host` and `/usr/bin/zwei-host`, never through `$PATH`, and refuses to run it (exit 3) when the file or any folder above it is not owned by root or is writable by group or other. It asks for your sudo password before the TUI opens; `--no-sudo` scans without root, and in the TUI `R` rescans with sudo. Without a terminal, `zwei host --format json` prints the Report, and `--only ssh,firewall` limits the groups. The Host Scanner also runs on its own: `sudo zwei-host scan --format json > r.json`, then `zwei --report r.json`.
+Then `zwei` includes the host, on Linux but not on WSL. It never calls `sudo` by itself, so Rules that need root are `skipped`; in the TUI, `R` asks for your sudo password and rescans with root. `zwei --fail-on` counts Host Findings too, so in CI use `zwei code` or `--no-host` to leave the host out. When the Host Scanner is refused or fails, the rest is still reported, with the reason and exit 3.
+
+To scan only the host, run `zwei host` as your normal user. `zwei` looks for the Host Scanner only at `/usr/local/bin/zwei-host` and `/usr/bin/zwei-host`, never through `$PATH`, and refuses to run it (exit 3) when the file or any folder above it is not owned by root or is writable by group or other. `zwei host` asks for your sudo password before the TUI opens; `--no-sudo` scans without root, and in the TUI `R` rescans with sudo. Without a terminal, `zwei host --format json` prints the Report, and `--only ssh,firewall` limits the groups. The Host Scanner also runs on its own: `sudo zwei-host scan --format json > r.json`, then `zwei --report r.json`.
 
 Limits:
 
@@ -126,7 +128,7 @@ The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md
 
 ## Bahasa Indonesia
 
-Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Server Linux diperiksa dengan Host Scanner lewat `zwei host`. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Di server Linux dengan Host Scanner terpasang, `zwei` ikut memeriksa host-nya; `zwei host` memeriksa host saja. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
 
 ## License
 

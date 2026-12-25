@@ -3,7 +3,7 @@
 //!
 //! Everything that can be tested without a terminal is public here or in
 //! [`crate::scan`]: [`export`], [`export_path`], [`safe_name`],
-//! [`editor_command`] and [`crate::scan::Scans`].
+//! [`editor_command`], [`Live`] and [`crate::scan::Scans`].
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -27,7 +27,7 @@ use crate::app::{Action, App, ExportFormat, Panel};
 use crate::cli::{Command, Mode};
 use crate::host;
 use crate::os;
-use crate::scan::{self, Job, Scans};
+use crate::scan::{self, HostScan, Job, Scans};
 use crate::ui::{self, Areas, Hit};
 use crate::{EXIT_ERROR, EXIT_OK};
 
@@ -230,13 +230,12 @@ struct Session<'a> {
     /// `<name>` of export files.
     name: String,
     mouse: bool,
-    /// `zwei host`: how the checked Host Scanner runs; `R` turns on sudo.
-    host: RefCell<Option<host::Run>>,
+    live: RefCell<Live<'a>>,
 }
 
 /// Run the TUI. `None` means "not handled: print text instead" (the Report
 /// cannot be read, root without `--allow-root`, or no terminal).
-pub fn run(command: &Command) -> Option<u8> {
+pub fn run(command: &Command, machine: &host::Machine) -> Option<u8> {
     let euid = std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|text| zwei_code::euid_from_status(&text));
@@ -244,23 +243,10 @@ pub fn run(command: &Command) -> Option<u8> {
         return None;
     }
 
-    let mut host_run = None;
     let (saved, root) = match &command.mode {
         Mode::Report { file } => (Some(scan::read_report(file).ok()?), None),
         Mode::Code { path } => (None, std::fs::canonicalize(path).ok().map(os::plain)),
-        Mode::CodingAgents => (None, None),
-        Mode::Host => {
-            // A missing or unsafe Host Scanner: the text path prints why.
-            let scanner = scan::find_host_scanner(command).ok()?;
-            // `sudo -v` before the alternate screen, so its prompt is visible.
-            host_run = Some(host::plan(
-                scanner,
-                command.no_sudo,
-                command.only.clone(),
-                true,
-            ));
-            (None, None)
-        }
+        Mode::CodingAgents | Mode::Host => (None, None),
         Mode::Default => {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
@@ -270,10 +256,12 @@ pub fn run(command: &Command) -> Option<u8> {
             (None, root)
         }
     };
+    // Before the alternate screen, so the `sudo -v` prompt of `zwei host` is visible.
+    let live = Live::new(command, machine)?;
     let session = Session {
         command,
         saved: saved.is_some(),
-        name: if host_run.is_some() {
+        name: if command.mode == Mode::Host {
             std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .map(|h| h.trim().to_string())
                 .unwrap_or_else(|_| "host".into())
@@ -282,7 +270,7 @@ pub fn run(command: &Command) -> Option<u8> {
         },
         root,
         mouse: !command.no_mouse,
-        host: RefCell::new(host_run),
+        live: RefCell::new(live),
     };
 
     let mut terminal = match ratatui::try_init() {
@@ -302,7 +290,12 @@ pub fn run(command: &Command) -> Option<u8> {
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     match result {
-        Ok(code) => Some(code),
+        Ok((code, note)) => {
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
+            Some(code)
+        }
         Err(e) => {
             eprintln!("terminal error: {e}");
             Some(EXIT_ERROR)
@@ -354,56 +347,144 @@ fn export_name(saved: Option<&Report>, root: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
-/// The Jobs for the command's mode; a Job that cannot start becomes a toast.
-fn start_scans(app: &mut App, scans: &mut Scans, session: &Session<'_>) {
-    let command = session.command;
-    let mut jobs = Vec::new();
-    let mut errors = Vec::new();
-    let code = |path: &Path, rules: Option<&Path>| {
-        Job::code(path, command.lang, command.allow_root, rules).map_err(|f| f.message)
-    };
-    match &command.mode {
-        Mode::Report { .. } => return,
-        Mode::Host => match session.host.borrow().clone() {
-            Some(run) => jobs.push(Job::host(run)),
-            None => errors.push("Host Scanner not checked".to_string()),
-        },
-        Mode::Code { path } => match code(path, command.rules.as_deref()) {
-            Ok(job) => jobs.push(job),
-            Err(e) => errors.push(e),
-        },
-        Mode::CodingAgents => jobs.push(Job::coding_agents(
-            command.lang,
-            command.shell_history,
-            command.allow_root,
-        )),
-        Mode::Default => {
-            if cfg!(unix) {
-                jobs.push(Job::coding_agents(
-                    command.lang,
-                    command.shell_history,
-                    command.allow_root,
-                ));
+/// The live scans of one TUI session: which Areas run, and how Host runs.
+pub struct Live<'a> {
+    command: &'a Command,
+    host: HostScan,
+    /// The `sudo` that `R` and the Host Scanner use.
+    sudo: PathBuf,
+}
+
+impl<'a> Live<'a> {
+    /// Look for the Host Scanner when the mode has Host. `zwei host` runs
+    /// `sudo -v` here; `zwei` never does. `None` when `zwei host` cannot run.
+    pub fn new(command: &'a Command, machine: &host::Machine) -> Option<Live<'a>> {
+        let host = match &command.mode {
+            Mode::Host => {
+                // A missing or unsafe Host Scanner: the text path prints why.
+                let scanner = scan::find_host_scanner(command).ok()?;
+                HostScan::Ready(host::plan(
+                    scanner,
+                    command.no_sudo,
+                    command.only.clone(),
+                    true,
+                ))
             }
-            let here = Path::new(".");
-            if scan::in_git_repo(here) {
-                match code(here, None) {
-                    Ok(job) => jobs.push(job),
-                    Err(e) => errors.push(e),
+            Mode::Default => scan::default_host(command, machine),
+            _ => HostScan::Out,
+        };
+        Some(Live {
+            command,
+            host,
+            sudo: machine.sudo.to_path_buf(),
+        })
+    }
+
+    /// True when `R` can rescan with sudo.
+    pub fn can_sudo(&self) -> bool {
+        matches!(self.host, HostScan::Ready(_))
+    }
+
+    /// Start the Jobs for the command's mode; a Job that cannot start becomes
+    /// a toast.
+    pub fn start(&self, app: &mut App, scans: &mut Scans) {
+        let command = self.command;
+        let mut jobs = Vec::new();
+        let mut errors = Vec::new();
+        let code = |path: &Path, rules: Option<&Path>| {
+            Job::code(path, command.lang, command.allow_root, rules).map_err(|f| f.message)
+        };
+        // First, so that an error of another Area replaces this toast; `end`
+        // says it again.
+        match &self.host {
+            HostScan::Out => {}
+            HostScan::NotInstalled => errors.push(scan::HOST_NOT_INSTALLED.to_string()),
+            HostScan::Refused(why) => {
+                errors.push(why.lines().next().unwrap_or_default().to_string());
+            }
+            HostScan::Ready(run) => jobs.push(Job::host(run.clone(), &self.sudo)),
+        }
+        match &command.mode {
+            Mode::Report { .. } => return,
+            Mode::Host => {}
+            Mode::Code { path } => match code(path, command.rules.as_deref()) {
+                Ok(job) => jobs.push(job),
+                Err(e) => errors.push(e),
+            },
+            Mode::CodingAgents => jobs.push(Job::coding_agents(
+                command.lang,
+                command.shell_history,
+                command.allow_root,
+            )),
+            Mode::Default => {
+                if cfg!(unix) {
+                    jobs.push(Job::coding_agents(
+                        command.lang,
+                        command.shell_history,
+                        command.allow_root,
+                    ));
+                }
+                let here = Path::new(".");
+                if scan::in_git_repo(here) {
+                    match code(here, None) {
+                        Ok(job) => jobs.push(job),
+                        Err(e) => errors.push(e),
+                    }
                 }
             }
         }
-    }
-    app.start_scan();
-    for e in errors {
-        if jobs.is_empty() {
-            app.fail(e);
-        } else {
-            app.notify(&e);
+        app.start_scan();
+        for e in errors {
+            if jobs.is_empty() {
+                app.fail(e);
+            } else {
+                app.notify(&e);
+            }
+        }
+        if !jobs.is_empty() {
+            scans.start(jobs);
         }
     }
-    if !jobs.is_empty() {
-        scans.start(jobs);
+
+    /// `R`: `sudo -v`, then scan again with the Host Scanner as root.
+    /// `suspend` runs the closure it gets while the normal screen is visible,
+    /// so the password prompt can be seen.
+    pub fn sudo_rescan(
+        &mut self,
+        app: &mut App,
+        scans: &mut Scans,
+        suspend: impl FnOnce(&dyn Fn() -> bool) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let HostScan::Ready(run) = &mut self.host else {
+            app.notify("Host is not part of this scan");
+            return Ok(());
+        };
+        let sudo = &self.sudo;
+        if suspend(&|| host::sudo_validate_with(sudo, true))? {
+            run.sudo = true;
+            self.start(app, scans);
+        } else {
+            app.notify("sudo -v failed; still unprivileged");
+        }
+        Ok(())
+    }
+
+    /// The exit code when the user quits, and what to print then. In `zwei`
+    /// without a subcommand, a refused or failed Host Scanner is exit 3; the
+    /// toast is too short-lived to be the only place that says why.
+    pub fn end(&self, scans: &Scans) -> (u8, Option<String>) {
+        if self.command.mode != Mode::Default {
+            return (EXIT_OK, None);
+        }
+        match &self.host {
+            HostScan::Out => (EXIT_OK, None),
+            HostScan::NotInstalled => (EXIT_OK, Some(scan::HOST_NOT_INSTALLED.to_string())),
+            HostScan::Refused(why) => (EXIT_ERROR, Some(why.clone())),
+            HostScan::Ready(_) => match scans.failure(Area::Host) {
+                Some(why) => (EXIT_ERROR, Some(why.to_string())),
+                None => (EXIT_OK, None),
+            },
+        }
     }
 }
 
@@ -411,7 +492,7 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     session: &Session<'_>,
     saved: Option<Report>,
-) -> io::Result<u8> {
+) -> io::Result<(u8, Option<String>)> {
     let mut app = App::new();
     if let Some(root) = &session.root {
         let home = os::home();
@@ -420,9 +501,9 @@ fn event_loop(
     let mut scans = Scans::new();
     match saved {
         Some(report) => app.finish(report),
-        None => start_scans(&mut app, &mut scans, session),
+        None => session.live.borrow().start(&mut app, &mut scans),
     }
-    app.set_sudo_rescan(session.host.borrow().is_some());
+    app.set_sudo_rescan(session.live.borrow().can_sudo());
     let mut areas = Areas::default();
     let mut dirty = true;
     let mut was_scanning = scans.is_running();
@@ -455,7 +536,7 @@ fn event_loop(
                     dirty = true;
                     let action = app.on_key(key);
                     if act(terminal, session, &mut app, &mut scans, action)? {
-                        return Ok(EXIT_OK);
+                        return Ok(session.live.borrow().end(&scans));
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -488,20 +569,14 @@ fn act(
             if session.saved {
                 app.notify("Rescan is not available for a saved Report");
             } else {
-                start_scans(app, scans, session);
+                session.live.borrow().start(app, scans);
             }
         }
         Action::SudoRescan => {
-            if session.host.borrow().is_none() {
-                app.notify("R is only for zwei host");
-            } else if suspended(terminal, session.mouse, || host::sudo_validate(true))? {
-                if let Some(run) = session.host.borrow_mut().as_mut() {
-                    run.sudo = true;
-                }
-                start_scans(app, scans, session);
-            } else {
-                app.notify("sudo -v failed; still unprivileged");
-            }
+            let mut live = session.live.borrow_mut();
+            live.sudo_rescan(app, scans, |validate| {
+                suspended(terminal, session.mouse, validate)
+            })?;
         }
         Action::Export(format) => {
             if let Some(report) = app.report() {
