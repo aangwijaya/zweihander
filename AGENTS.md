@@ -7,7 +7,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 
 ## Aturan
 - Kerjakan per milestone sesuai bagian "Rilis dan milestone" di SPEC. Selesaikan acceptance criteria-nya sebelum lanjut. Jangan mulai v0.2 sebelum v0.1 dipakai di lingkungan nyata.
-- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012): kerjakan hanya M1–M6, M6W (versi web), M7, lalu M7W (Windows native, hanya Area Code), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
+- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012, ADR 0013): kerjakan hanya M1–M6, M6W (versi web), M7, M7W (Windows native, hanya Area Code), M7A (satu perintah `zwei` untuk semua Area), lalu M7P (jalur serangan tanpa jaringan), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
 - Setiap milestone: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test.
 - #![forbid(unsafe_code)] di semua crate (dicek oleh `workspace_policy.rs`).
 - Tidak ada jaringan kecuali diminta user: tanpa telemetri, tanpa cek update (ADR 0007).
@@ -65,7 +65,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 
 ## Perintah
 - Build: cargo build --release
-- Default: ./target/release/zwei   (repo di folder ini + Coding Agents user ini)
+- Default: ./target/release/zwei   (repo di folder ini + Coding Agents user ini; sejak M7A juga Host)
 - CI:      ./target/release/zwei code . --format sarif --fail-on high
 - Host:    ./target/release/zwei host   (setelah zwei-host dipasang ke /usr/local/bin)
 - Statis:  cargo build --release -p zwei-host --target x86_64-unknown-linux-musl
