@@ -5,28 +5,29 @@ use zwei_core::score::hardening_score;
 use zwei_core::text::escape_invisible;
 use zwei_core::{Area, Exposure, Finding, Lang, Report, Severity, Status, Target, counts};
 
-/// Render `report` as text. A Report with both Code and Coding Agents Targets
-/// gets one section per Target; otherwise one section holds every Finding.
+/// Render `report` as text. A Report with Targets of several Areas gets one
+/// section per Area (Code, Coding Agents, Host) with only the Findings of that
+/// Area; otherwise one section holds every Finding.
 pub fn render(report: &Report, lang: Lang) -> String {
-    let code = report
-        .targets
-        .iter()
-        .any(|t| matches!(t, Target::Codebase { .. }));
-    let agents = report
-        .targets
-        .iter()
-        .any(|t| matches!(t, Target::CodingAgents { .. }));
-    let host = report.targets.iter().any(|t| matches!(t, Target::Host(_)));
-    if host && !code && !agents {
-        return render_host(report, lang);
+    type Section = (Area, fn(&Report, Lang) -> String);
+    let has = |is: fn(&Target) -> bool| report.targets.iter().any(is);
+    let mut sections: Vec<Section> = Vec::new();
+    if has(|t| matches!(t, Target::Codebase { .. })) {
+        sections.push((Area::Code, render_code));
     }
-    match (code, agents) {
-        (true, true) => {
-            render_code(&only_area(report, Area::Code), lang)
-                + &render_coding_agents(&only_area(report, Area::CodingAgents), lang)
-        }
-        (_, true) => render_coding_agents(report, lang),
-        _ => render_code(report, lang),
+    if has(|t| matches!(t, Target::CodingAgents { .. })) {
+        sections.push((Area::CodingAgents, render_coding_agents));
+    }
+    if has(|t| matches!(t, Target::Host(_))) {
+        sections.push((Area::Host, render_host));
+    }
+    match sections.as_slice() {
+        [] => render_code(report, lang),
+        [(_, section)] => section(report, lang),
+        many => many
+            .iter()
+            .map(|(area, section)| section(&only_area(report, *area), lang))
+            .collect(),
     }
 }
 

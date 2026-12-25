@@ -326,6 +326,56 @@ fn outside_a_repo_coding_agents_and_host() {
     );
 }
 
+/// The text `zwei` prints, cut into the sections that start with `titles`.
+fn text_sections(f: &Fake, cwd: &str, titles: &[&str]) -> Vec<String> {
+    let file = f.path("report.txt");
+    let mut args = vec!["--allow-root", "--format", "text", "-o"];
+    args.push(file.to_str().unwrap());
+    let out = f.command("child", cwd, "linux", &args).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = fs::read_to_string(&file).unwrap();
+    let starts: Vec<usize> = titles
+        .iter()
+        .map(|title| {
+            if text.starts_with(title) {
+                return 0;
+            }
+            text.find(&format!("\n{title}"))
+                .unwrap_or_else(|| panic!("no section {title:?}: {text}"))
+                + 1
+        })
+        .collect();
+    assert!(starts.is_sorted() && starts[0] == 0, "{starts:?}: {text}");
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| text[start..end].to_string())
+        .collect()
+}
+
+#[test]
+fn text_has_a_host_section_with_only_the_host_findings() {
+    let f = Fake::new();
+    for (cwd, titles) in [
+        ("repo", &["", "Coding Agents of ", "Host "][..]),
+        ("plain", &["Coding Agents of ", "Host "]),
+    ] {
+        let sections = text_sections(&f, cwd, titles);
+        let (host, others) = sections.split_last().unwrap();
+        assert!(host.contains(HOST_RULE), "{cwd}: {host}");
+        assert!(host.contains("Hardening Score: "), "{cwd}: {host}");
+        assert!(!host.contains("coding_agents."), "{cwd}: {host}");
+        for section in &sections {
+            // Each section counts its own Findings.
+            assert_eq!(section.matches("\nfail: ").count(), 1, "{cwd}: {section}");
+        }
+        for other in others {
+            assert!(!other.contains(HOST_RULE), "{cwd}: {other}");
+        }
+    }
+}
+
 // ---- sudo -------------------------------------------------------------------
 
 #[test]
