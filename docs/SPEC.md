@@ -77,11 +77,19 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 
 **Alur `zwei` (default, v0.1)**
 
-1. User menjalankan `zwei` di folder repo. Kalau folder itu bukan repo git (tidak ada `.git` di folder ini atau induknya), hanya Coding Agents yang diperiksa dan TUI menampilkan cara memindai folder lain.
+1. User menjalankan `zwei` di folder repo. Kalau folder itu bukan repo git (tidak ada `.git` di folder ini atau induknya), Code tidak diperiksa dan TUI menampilkan cara memindai folder lain.
 2. `zwei-code` dan `zwei-coding-agent` dijalankan di thread terpisah. Setiap `ScanEvent` dikirim ke UI lewat `mpsc::channel`.
 3. Sebelum ditampilkan, `zwei` menerapkan `[context]` dari `zwei.toml` (koreksi **Assumption**) dan supresi.
 4. UI merakit `Report` secara bertahap, sehingga temuan muncul live selama scan.
 5. Di Windows native hanya Area Code yang jalan. Di luar repo git, `zwei` berhenti dengan exit code 2 dan menampilkan cara memindai folder.
+
+**Host di dalam `zwei` (M7A)** — tambahan pada alur default di atas, supaya satu perintah menjalankan semua pemeriksaan yang hanya membaca.
+
+1. `zwei` memeriksa semua Area yang tersedia di mesin itu dan menggabungkannya dalam satu Report: Code kalau foldernya di dalam repo git, Coding Agents, dan Host kalau Host Scanner terpasang.
+2. Host ikut di Linux saja, tidak di WSL, karena hasilnya di sana tidak mewakili server. `zwei host` tetap bisa dipanggil langsung di WSL. `--no-host` mengeluarkan Host dari scan.
+3. `zwei` tidak pernah meminta password sudo, juga tidak memakai sudo yang masih aktif. Host Scanner jalan tanpa root, dan Rule yang butuh root berstatus `skipped`. Di TUI, `R` menjalankan `sudo -v` lalu memindai ulang Host dengan root.
+4. Host Scanner belum terpasang: satu baris pemberitahuan dengan cara memasangnya, bukan Finding dan bukan error. Host Scanner ada tetapi ditolak (bukan milik root, atau bisa ditulis group/other) atau gagal: Area lain tetap dilaporkan, alasannya ditampilkan, dan exit code-nya 3, supaya scan yang tidak lengkap tidak terlihat lolos di CI.
+5. Yang memakai jaringan atau mengirim **Probe** (`zwei web`, `zwei attack`, `--ssh`, `--online`) tidak pernah ikut di sini.
 
 **Alur `zwei host` (v0.2)**
 
@@ -201,6 +209,7 @@ pub struct AttackPath {
     pub id: String, pub entry: Exposure, pub target_asset: String,
     pub steps: Vec<AttackStep>, pub score: u8, pub confidence: Confidence,
     pub break_here: String,         // langkah termurah untuk memutus jalur
+    pub assumptions: Vec<String>,   // v3: hubungan antar-Finding yang tidak bisa dipastikan
     pub needs_manual_pentest: bool,
 }
 
@@ -215,7 +224,8 @@ pub struct Report {
     pub targets: Vec<Target>,        // laporan gabungan (zwei paths) bisa berisi beberapa Target
     pub started_at: u64, pub finished_at: u64,   // unix seconds
     pub findings: Vec<Finding>,
-    #[serde(default)] pub attack_paths: Vec<AttackPath>,  // diisi oleh zwei paths / zwei attack
+    #[serde(default)] pub attack_paths: Vec<AttackPath>,  // diisi oleh zwei / zwei paths / zwei attack
+    #[serde(default)] pub baseline_hidden: Option<usize>, // v3: jumlah Finding yang dihapus --baseline; None = tidak dipakai
     #[serde(default)] pub applied_context: Vec<String>,   // koreksi Assumption dari zwei.toml
     #[serde(default)] pub suppressed: Vec<Suppression>,
 }
@@ -271,6 +281,7 @@ crypto_lifetime = "long"        # short | long; tanpa nilai = short (lihat Kesia
 
 [context.host."web-01"]         # hostname dari HostInfo (v0.2)
 cloud_firewall = true           # port non-loopback diblokir firewall cloud
+runs_this_repo = true           # M7P: repo ini berjalan di host ini; false = jangan rangkai keduanya
 
 [scope]                         # pengganti zwei-scope.toml (v0.2)
 contact = "security@contoh.id"
@@ -612,7 +623,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 - **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
 - **Konteks dan supresi:** kalau ada `applied_context` atau `suppressed`, header menampilkan penanda kecil, dan `?` menampilkan daftarnya.
 - **Coverage:** kalau scan Code Partial, header menampilkan `partial`, dan `?` menampilkan jumlah dan daftar file yang terlewat. Teks dan Markdown selalu menampilkan Coverage.
-- **Attack paths (v0.3):** tab baru, lihat Jalur serangan.
+- **Attack paths (M7P):** tab baru, lihat Jalur serangan.
 
 **Keybindings**
 
@@ -627,7 +638,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 | `f` | Menu filter: severity minimum, confidence minimum, tampilkan Finding yang lulus (default: disembunyikan), urutan (severity atau Area), dan reset. `↑` `↓` pilih, `←` `→` ubah |
 | `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo). Tanpa shell, dijalankan dari folder home supaya config editor di repo tidak ikut termuat, dan hanya untuk file biasa di dalam repo |
 | `r` | Scan ulang dengan mode yang sama |
-| `R` | Hanya di `zwei host`: scan ulang dengan sudo (suspend TUI → `sudo -v` → kembali) |
+| `R` | Di `zwei host`, dan di `zwei` kalau Host ikut dipindai: scan ulang Host dengan sudo (suspend TUI → `sudo -v` → kembali) |
 | `e` | Menu ekspor: Markdown atau JSON, di direktori kerja (file baru bermode 0600, tidak pernah menimpa; di Windows memakai izin foldernya) |
 | `?` | Popup bantuan, konteks yang diterapkan, dan supresi |
 | `q`, `Ctrl+C` | Keluar |
@@ -645,7 +656,7 @@ Baris tombol di bawah hanya menampilkan tombol yang berlaku di panel yang sedang
 ## CLI `zwei`
 
 ```text
-zwei                                    # repo di folder ini + Coding Agents user ini → TUI
+zwei [--no-host]                        # semua Area di mesin ini: repo di folder ini + Coding Agents + Host → TUI
 zwei code <PATH> [--history] [--rules FILE] [--online] [--allow-root]
 zwei code update-db                     # unduh/refresh dump OSV (v0.3)
 zwei coding-agents [--shell-history]    # Coding Agents user ini saja
@@ -653,7 +664,8 @@ zwei host [--ssh user@server] [--remote-path PATH] [--host-scanner PATH] [--only
 zwei web init | verify                  # buat token verifikasi / cek Verified Target (v0.2)
 zwei web scan [--mode passive|active]   # v0.2 / active v0.4
 zwei web api --spec openapi.yaml [--allow-write]   # v0.4, token dari env
-zwei paths --report host.json code.json web.json   # v0.3
+zwei paths FILE...                      # gabungkan Report JSON dan rangkai Attack Path (M7P)
+zwei diff OLD NEW                       # Finding dan Attack Path: closed, open, new, unknown (M7P)
 zwei attack [--active-probes]           # v0.4
 zwei --report FILE                      # buka laporan tanpa scan
 ```
@@ -685,7 +697,34 @@ Semua Area memakai satu format `Finding`. Jadi pelaporan dibangun sekali di `zwe
 
 Ini sisi "menyerang" Zweihander. Finding dari semua Area dirangkai menjadi jalur serangan yang masuk akal: dari mana penyerang masuk, ke mana ia bisa berpindah, dan apa dampaknya. Setelah itu, celahnya bisa dibuktikan dengan cara aman. Eksploitasi sungguhan tetap di luar cakupan.
 
-**1. Jalur serangan (v0.3, tanpa jaringan)**
+**1. Jalur serangan (tanpa jaringan; sebagian di M7P, sisanya v0.3)**
+
+Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)) hanya punya lima jenis **Attack Path**:
+
+| Attack Path | Finding pendukung | Muncul di |
+| --- | --- | --- |
+| Secret di repo → akun provider | Secrets untuk cloud, Git host, pembayaran, dan provider LLM | `zwei`, `zwei code` |
+| Password database di repo → isi database | URL database di Secrets + `config.compose_db_port_public`, atau + database di `network.exposed_services` / `firewall.docker_bypass` | `zwei`, `zwei code`; `zwei paths` kalau repo dan server di mesin berbeda |
+| Konten jahat → kredensial di mesin developer | `coding_agents.lethal_trifecta`, diperkuat `ai_leak.instruction_*` | `zwei`, `zwei coding-agents` |
+| Repo yang menjalankan perintah saat dibuka → mesin developer | `ai_leak.repo_open_*` | `zwei`, `zwei code` |
+| Layanan server terbuka → root di server | Docker API di `network.exposed_services` | `zwei`, `zwei host` |
+
+- Hanya Finding berstatus gagal yang dipakai. Finding yang disupresi, dilewati, atau lulus tidak pernah membentuk Attack Path.
+- Hubungan antara repo dan host tidak bisa dipastikan, jadi jalurnya membawa Assumption "this repo runs on this host" dan confidence turun satu tingkat. `runs_this_repo = true` menghapus Assumption itu, `false` menghapus jalurnya. Keduanya tercatat di `applied_context`.
+- Attack Path tidak mengubah severity Finding, exit code, `--fail-on`, atau SARIF. Markdown memuat 5 jalur teratas tanpa Fingerprint.
+
+**Membandingkan dua Report (`zwei diff`).** Finding dicocokkan lewat Fingerprint, dan hasilnya salah satu dari empat:
+
+- **closed**: gagal di Report lama dan tidak ada atau lulus di Report baru, dan scan baru memeriksa bagian itu.
+- **open**: gagal di keduanya.
+- **new**: gagal hanya di Report baru. Rename file menghasilkan satu closed dan satu new, karena Fingerprint memuat path.
+- **unknown**: tidak ada di Report baru, tetapi tidak bisa dipastikan tertutup: Area-nya tidak dipindai, file-nya termasuk yang terlewat di Coverage (atau daftar file terlewat tidak lengkap), Rule-nya `skipped` atau `error`, Finding-nya disupresi, Report baru dibuat dengan `--baseline`, atau versi `zwei` kedua Report berbeda. Alasannya selalu ditampilkan.
+
+Untuk secret, closed berarti nilainya tidak ada lagi di file, bukan bahwa secret-nya sudah aman: nilainya bisa masih ada di riwayat git. Karena itu closed untuk Secrets selalu disertai pengingat untuk merotasi.
+
+Attack Path disebut closed hanya kalau minimal satu Finding pendukungnya closed dan jalurnya tidak terbentuk lagi. Report untuk Target yang berbeda ditolak dengan exit code 2. Exit code `zwei diff` adalah 0 walaupun ada Finding baru.
+
+Rancangan lengkapnya:
 
 - **Model graf.** Node adalah kemampuan atau aset (mis. "bisa membaca `/.env`", "punya kredensial DB", "shell sebagai user X", "akses baca DB produksi"). Edge adalah Finding yang memungkinkan perpindahan dari satu node ke node lain. Jalur berawal di Exposure Outside (`internet`, `repo`, `content`) dan berakhir di aset bernilai (database, kunci cloud, wallet, data pelanggan).
 - **Aturan korelasi eksplisit** di `rules/attack-paths.toml`: Finding X memberi kemampuan Y, dengan syarat tertentu. Kunci korelasi: secret yang sama di beberapa tempat (dibandingkan lewat hash, bukan nilainya, dan hanya untuk secret berentropi tinggi), host/port yang sama, user yang sama. Langkah merujuk Finding lewat Fingerprint. Tidak ada jalur tanpa aturan yang mendasarinya, jadi tidak ada korelasi karangan.
@@ -828,7 +867,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan, kecuali bagian M14 yang ditarik ke M7P.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -839,6 +878,8 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M6W | Semua item | URL repo GitHub sebagai input |
 | M7 | Semua item. `zwei host` hanya untuk host lokal. Binary `zwei-host` ikut di archive rilis Linux musl | `--ssh` (M8) |
 | M7W | Semua item | Coding Agents di Windows native, binary arm64, tanda tangan digital |
+| M7A | Semua item | — |
+| M7P | Semua item: lima jenis Attack Path, `zwei paths`, `zwei diff` | Sisa M14 (Web, laporan HTML, CVSS), Attack Path di versi web |
 
 ### v0.1
 
@@ -937,6 +978,31 @@ Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, aku
 - [ ] CI menjalankan test `zwei-core`, `zwei-code`, dan `zwei-tui` di Windows pada setiap push ke `dev` dan `main`.
 - [ ] Release berisi `zwei-<tag>-x86_64-pc-windows-msvc.zip` yang jalan tanpa Visual C++ Redistributable, tercantum di `SHA256SUMS`, dan punya attestation. README menyebut cakupan Windows dan peringatan SmartScreen.
 
+**M7A — Satu perintah untuk semua Area**
+
+Dirilis sebagai v0.2.7. Tanpa jaringan dan tanpa Rule baru.
+
+- [ ] `zwei` memindai Code, Coding Agents, dan Host sesuai "Host di dalam `zwei`", dengan satu progress dan satu Report. Di macOS, WSL, dan Windows hasilnya sama dengan v0.2.6.
+- [ ] `sudo` tidak pernah dipanggil tanpa `R` (test dengan `sudo` palsu); `--no-host` mengeluarkan Host.
+- [ ] Host Scanner yang belum terpasang, ditolak, atau gagal ditangani seperti di poin 4, tanpa menghilangkan hasil Area lain (test).
+- [ ] `install.sh` menerima `--host`: `zwei-host` dari arsip yang sama dipasang ke `/usr/local/bin` milik root, dan sudo hanya dipakai untuk langkah itu, setelah hash cocok. Tanpa `--host`, sudo tidak pernah dipanggil.
+- [ ] README dan CHANGELOG menyebut bahwa `zwei --fail-on` ikut menghitung Finding Host kalau `zwei-host` terpasang. `zwei code` tidak berubah.
+- [ ] Diuji di VM Ubuntu dengan `zwei-host` terpasang: `zwei`, lalu `R`.
+
+**M7P — Jalur serangan dan perbandingan Report ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))**
+
+Dirilis sebagai v0.3.0. Tanpa jaringan dan tanpa Rule baru.
+
+- [ ] Syarat sebelum kode: v0.2.6 dicoba di repo milik minimal 3 developer lain dengan izin mereka, dan Finding yang salah atau membingungkan sudah dicatat dan ditindaklanjuti.
+- [ ] Lima jenis Attack Path di `rules/attack-paths.toml`, masing-masing dengan fixture yang harus dan yang tidak boleh memicu, teks en dan id, serta teknik MITRE ATT&CK yang diverifikasi ke sumber resmi.
+- [ ] `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host` menampilkan Attack Path dari Area yang mereka pindai; `zwei paths` menggabungkan beberapa Report JSON.
+- [ ] Hubungan repo dan host membawa Assumption dan menurunkan confidence; `runs_this_repo` mengoreksinya dan tercatat di `applied_context` (test).
+- [ ] Severity, exit code, `--fail-on`, dan SARIF sama dengan dan tanpa Attack Path (test).
+- [ ] `zwei diff` membedakan closed, open, new, dan unknown; setiap penyebab unknown punya fixture.
+- [ ] `REPORT_VERSION` 3 mencatat pemakaian `--baseline` dan Assumption pada Attack Path. Laporan versi 1 dan 2 tetap bisa dibuka, dan `zwei diff` memberi tahu kalau Report lama tidak mencatat pemakaian `--baseline`.
+- [ ] Tab "Attack paths" di TUI, dan 5 jalur teratas di Markdown tanpa Fingerprint.
+- [ ] Demo: satu repo contoh dengan secret palsu, dari jalur yang terbentuk sampai `zwei diff` menyatakannya closed.
+
 **M8 — Mode SSH**
 
 - [ ] `zwei host --ssh user@server` menjalankan Host Scanner yang sudah terpasang lewat `/usr/bin/ssh`, dengan Finding tampil live.
@@ -979,7 +1045,9 @@ Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, aku
 - [ ] Pemeriksaan budget alert dan spend limit untuk minimal Cloudflare, AWS, dan satu provider LLM, hanya dengan `--online` dan token read-only dari environment variable.
 - [ ] Test membuktikan tidak ada request tulis; token tidak pernah masuk laporan.
 
-**M14 — Jalur serangan dan laporan HTML**
+**M14 — Jalur serangan lanjutan dan laporan HTML**
+
+Sebagian sudah dikerjakan di M7P. Yang tersisa di sini: korelasi dengan Web, korelasi secret lewat hash, dan laporan HTML.
 
 - [ ] `rules/attack-paths.toml` dengan aturan korelasi Code + Coding Agents + Host + Web; korelasi secret lewat hash, bukan nilai, dan hanya untuk secret berentropi tinggi.
 - [ ] `zwei paths` menggabungkan beberapa laporan JSON dan menghasilkan `AttackPath` dengan MITRE ATT&CK, skor, confidence, dan "putus di sini".
@@ -1012,7 +1080,7 @@ Demo Area Code yang berjalan 100% di tab browser. Tidak ada upload, backend, aku
 
 ## Perlu diverifikasi
 
-Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sumber resmi sebelum Rule terkait ditulis: tautan insiden Oktober–November 2026; nama class dan opsi framework LLM App; key config Coding Agent; key `wrangler.toml`/`wrangler.jsonc` dan Terraform; API dan scope token read-only provider untuk Cloud Account; perilaku hitung baris PostgREST untuk Probe BaaS; versi minimum OpenSSL, Go, dan Node yang menyalakan `X25519MLKEM768` secara default.
+Tidak ada pertanyaan desain yang masih terbuka. Fakta berikut harus dicek ke sumber resmi sebelum Rule terkait ditulis: tautan insiden Oktober–November 2026; nama class dan opsi framework LLM App; key config Coding Agent; ID teknik MITRE ATT&CK untuk Attack Path; key `wrangler.toml`/`wrangler.jsonc` dan Terraform; API dan scope token read-only provider untuk Cloud Account; perilaku hitung baris PostgREST untuk Probe BaaS; versi minimum OpenSSL, Go, dan Node yang menyalakan `X25519MLKEM768` secara default.
 
 ## Tips sesi Claude Code
 
