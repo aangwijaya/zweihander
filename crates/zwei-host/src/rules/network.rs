@@ -85,8 +85,8 @@ static EXPOSED_SERVICES: RuleDef = RuleDef {
         "Layanan sensitif listen di alamat non-loopback",
     ),
     description: (
-        "Checks whether sensitive services listen on a non-loopback address on their default ports: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, and admin panels such as Coolify 8000, Portainer 9000/9443, pgAdmin 5050 and Adminer/phpMyAdmin 8080. The socket owner process is compared with the service's programs; a port alone is only a hint. Exposure assumes no cloud firewall in front of the host.",
-        "Memeriksa apakah layanan sensitif listen di alamat non-loopback pada port default-nya: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, dan panel admin seperti Coolify 8000, Portainer 9000/9443, pgAdmin 5050, serta Adminer/phpMyAdmin 8080. Proses pemilik socket dibandingkan dengan program layanan; nomor port hanya petunjuk. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
+        "Checks whether sensitive services listen on a non-loopback address on their default ports: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, Ollama 11434, and admin panels such as Coolify 8000, Portainer 9000/9443, pgAdmin 5050 and Adminer/phpMyAdmin 8080. The socket owner process is compared with the service's programs; a port alone is only a hint. Exposure assumes no cloud firewall in front of the host.",
+        "Memeriksa apakah layanan sensitif listen di alamat non-loopback pada port default-nya: Docker API 2375, etcd 2379, Telnet 23, MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, Elasticsearch 9200, Memcached 11211, VNC 5900, Ollama 11434, dan panel admin seperti Coolify 8000, Portainer 9000/9443, pgAdmin 5050, serta Adminer/phpMyAdmin 8080. Proses pemilik socket dibandingkan dengan program layanan; nomor port hanya petunjuk. Exposure mengasumsikan tidak ada cloud firewall di depan host.",
     ),
     remediation: (
         "Bind sensitive services to 127.0.0.1 or a private network, require authentication, and block their ports at the firewall; use SSH tunnels or a reverse proxy for remote access.",
@@ -195,6 +195,12 @@ const SENSITIVE_SERVICES: &[ServiceSpec] = &[
             "qemu-system-aarch64",
             "qemu-kvm",
         ],
+        udp: false,
+    },
+    ServiceSpec {
+        port: 11434,
+        name: "Ollama",
+        programs: &["ollama"],
         udp: false,
     },
     ServiceSpec {
