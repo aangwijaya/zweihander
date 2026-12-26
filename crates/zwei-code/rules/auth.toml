@@ -75,7 +75,7 @@ category = "auth"
 severity = "high"
 confidence = "high"
 exposure = "internet"
-files = ["settings.py", "settings/*.py"]
+files = ["settings.py", "**/settings/*.py"]
 pattern = '''(?m)^SECRET_KEY\s*=\s*["'](django-insecure-[^"'\n]+)["']'''
 secret_group = 1
 cwe = ["CWE-798"]

@@ -279,12 +279,17 @@ fn django_insecure_secret_key_fires_on_settings_paths_only() {
     assert_fires(DJANGO, name, "settings.py");
     assert_fires(DJANGO, name, "settings/prod.py");
     assert_fires(DJANGO, name, "project/settings.py");
+    assert_fires(DJANGO, name, "project/settings/base.py");
+    assert_fires(DJANGO, name, "mysite/settings/prod.py");
     assert_clean(DJANGO, name, "app.py");
     assert_clean(DJANGO, name, "project/other.py");
+    assert_clean(DJANGO, name, "mysite/settings_other/prod.py");
 
     let safe = "django_insecure_secret_key/safe/settings.py";
     assert_clean(DJANGO, safe, "settings.py");
     assert_clean(DJANGO, safe, "settings/prod.py");
+    assert_clean(DJANGO, safe, "project/settings/base.py");
+    assert_clean(DJANGO, safe, "mysite/settings/prod.py");
 }
 
 #[test]
@@ -316,40 +321,47 @@ fn auth_rules_respect_their_file_globs() {
 #[test]
 fn session_and_django_secrets_are_masked_everywhere() {
     const SESSION_SECRET: &str = "FAKEsessionSecret1234567890";
+    const SESSION_MASK: &str = "FAKE…(27)";
     const DJANGO_SECRET: &str = "django-insecure-FAKEexamplekey1234567890";
-    let cases: &[(&str, &str, &str, &str)] = &[
+    const DJANGO_MASK: &str = "djan…(40)";
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
         (
             "src/app.js",
             "session_secret_in_code/vulnerable_double.js",
             SESSION,
             SESSION_SECRET,
+            SESSION_MASK,
         ),
         (
             "src/app.ts",
             "session_secret_in_code/vulnerable_single.ts",
             SESSION,
             SESSION_SECRET,
+            SESSION_MASK,
         ),
         (
             "src/app.js",
             "session_secret_in_code/vulnerable_multiline.js",
             SESSION,
             SESSION_SECRET,
+            SESSION_MASK,
         ),
         (
             "settings.py",
             "django_insecure_secret_key/vulnerable/settings.py",
             DJANGO,
             DJANGO_SECRET,
+            DJANGO_MASK,
         ),
         (
             "settings/prod.py",
             "django_insecure_secret_key/vulnerable/settings.py",
             DJANGO,
             DJANGO_SECRET,
+            DJANGO_MASK,
         ),
     ];
-    for &(path, name, rule_id, secret) in cases {
+    for &(path, name, rule_id, secret, expected_evidence) in cases {
         let report = scan_report(&[(path.to_string(), fixture(name))]);
         let hits: Vec<&Finding> = report
             .findings
@@ -373,9 +385,10 @@ fn session_and_django_secrets_are_masked_everywhere() {
                 !evidence.contains(secret),
                 "{name}: evidence leaked: {evidence}"
             );
-            assert!(
-                evidence.contains("…("),
-                "{name}: evidence is not masked: {evidence}"
+            assert_eq!(
+                finding.evidence,
+                vec![expected_evidence.to_string()],
+                "{name}: evidence must be the masked secret itself"
             );
         }
         let json = serde_json::to_string(&report).expect("serialize report");
