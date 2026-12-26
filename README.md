@@ -65,14 +65,22 @@ Every code scan says how complete it was. Text files over 1 MiB, files it cannot
 
 ## Install scripts
 
-[`install.sh`](scripts/install.sh) and [`install.ps1`](scripts/install.ps1) need no sudo or admin rights. They download the archive of their own Release, compare it with `SHA256SUMS`, and install nothing when the hash differs. Run them again to update.
+[`install.sh`](scripts/install.sh) and [`install.ps1`](scripts/install.ps1) need no admin rights, except that `install.sh --host` uses `sudo` for its one install step. They download the archive of their own Release, compare it with `SHA256SUMS`, and install nothing when the hash differs. Run them again to update.
+
+On Linux, add `--host` to also install the [Host Scanner](#host) as `/usr/local/bin/zwei-host` (owner `root:root`, mode 0755):
+
+```sh
+curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh -s -- --host
+```
+
+`sudo` is used only for that step, after the hash is checked and `zwei` is installed. Without `--host`, `sudo` is never called. If `sudo` is missing or refused, `zwei` stays installed and the script prints the command to run again and exits 1.
 
 | | Installs | `PATH` | Uninstall |
 |---|---|---|---|
-| Linux | `~/.local/bin/zwei` | prints the line to add when the folder is missing | delete the file |
+| Linux | `~/.local/bin/zwei`; with `--host` also `/usr/local/bin/zwei-host` | prints the line to add when the folder is missing | delete `~/.local/bin/zwei` (with `--host`: `sudo rm /usr/local/bin/zwei-host`) |
 | Windows | `%LOCALAPPDATA%\Programs\zwei\zwei.exe` | adds the folder for your user | delete the folder and its `PATH` entry |
 
-The [Host Scanner](#host) is not installed, because it must be owned by root; it is in the Linux archive.
+Without `--host`, the [Host Scanner](#host) stays in the Linux archive to install by hand.
 
 The hash catches a broken download, not a Release that someone tampered with, because the script, the archive and the hashes come from the same place. The build attestation shows that a file was built from this repo. To check it first, download `install.sh` or an archive from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and run `gh attestation verify <file> --repo aangwijaya/zweihander`.
 
@@ -101,11 +109,19 @@ Zweihander reads files; it does not run your code, call your services or look at
 
 The Host Scanner, `zwei-host`, is a static, read-only binary that audits a Linux server from the inside: accounts, SSH, filesystem, network, kernel, firewall (including Docker ports published past UFW) and deployed apps. It opens no port, uses no network and never changes what it audits. It ships next to `zwei` in each release archive.
 
-Install it owned by root, in a folder only root can write:
+Install it owned by root, in a folder only root can write, with the install script's `--host` option:
+
+```sh
+curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh -s -- --host
+```
+
+Or install it by hand from a release archive:
 
 ```sh
 sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/
 ```
+
+To uninstall the Host Scanner, run `sudo rm /usr/local/bin/zwei-host`.
 
 Then `zwei` includes the host, on Linux but not on WSL. It never calls `sudo` by itself, so Rules that need root are `skipped`; in the TUI, `R` asks for your sudo password and rescans with root. `zwei --fail-on` counts Host Findings too, so in CI use `zwei code` or `--no-host` to leave the host out. When the Host Scanner is refused or fails, the rest is still reported, with the reason and exit 3.
 
