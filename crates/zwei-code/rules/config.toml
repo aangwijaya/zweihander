@@ -152,3 +152,50 @@ source = "https://docs.spring.io/spring-boot/reference/actuator/endpoints.html"
 message = { en = "Spring actuator exposes sensitive endpoints", id = "Actuator Spring mengekspos endpoint sensitif" }
 remediation = { en = "Expose only the actuator endpoints you need (for example health) and restrict them to internal access.", id = "Ekspos hanya endpoint actuator yang dibutuhkan (misalnya health) dan batasi ke akses internal." }
 description = { en = "Exposing env, heapdump, or all actuator endpoints leaks configuration and memory contents.", id = "Mengekspos env, heapdump, atau semua endpoint actuator membocorkan konfigurasi dan isi memori." }
+
+[[rule]]
+id = "config.compose_ollama_port_public"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+# The host part is required: a bare "- 11434" is more often under `expose:` than `ports:`.
+pattern = '''(?m)^[ \t]*-[ \t]*["']?(?:0\.0\.0\.0:)?[0-9]{1,5}:11434(?:/tcp)?["']?[ \t]*(?:#.*)?$'''
+assumption = "no cloud firewall"
+cwe = ["CWE-306"]
+source = "https://docs.ollama.com/api/authentication; https://docs.ollama.com/faq; https://github.com/ollama/ollama/blob/main/Dockerfile"
+message = { en = "Ollama API port is published on all interfaces", id = "Port API Ollama dipublikasikan ke semua antarmuka" }
+remediation = { en = "Bind port 11434 to 127.0.0.1 or keep Ollama on an internal network behind an authenticating proxy.", id = "Ikat port 11434 ke 127.0.0.1 atau simpan Ollama di jaringan internal di belakang proxy yang memerlukan autentikasi." }
+description = { en = "Ollama's local API requires no authentication, so anyone who can reach the port can run models.", id = "API lokal Ollama tidak memerlukan autentikasi, jadi siapa pun yang bisa menjangkau port itu bisa menjalankan model." }
+
+[[rule]]
+id = "config.open_webui_auth_disabled"
+category = "config"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*"]
+not_files = ["*.example", "*.sample", "*.template"]
+pattern = '''(?im)^[ \t]*(?:-[ \t]*)?["']?WEBUI_AUTH["']?[ \t]*[=:][ \t]*["']?(?:false|0|no|off)?["']?[ \t]*(?:#.*)?$'''
+assumption = "the Open WebUI port is reachable from the network"
+cwe = ["CWE-306"]
+source = "https://docs.openwebui.com/reference/env-configuration (WEBUI_AUTH); https://github.com/open-webui/open-webui/blob/main/backend/open_webui/env.py"
+message = { en = "Open WebUI authentication is disabled", id = "Autentikasi Open WebUI dimatikan" }
+remediation = { en = "Set WEBUI_AUTH=True and put Open WebUI behind an authenticating proxy if it must be reachable.", id = "Setel WEBUI_AUTH=True dan letakkan Open WebUI di belakang proxy yang memerlukan autentikasi jika harus bisa dijangkau." }
+description = { en = "Without authentication, anyone who reaches Open WebUI can use the local AI stack and its connected models and data.", id = "Tanpa autentikasi, siapa pun yang menjangkau Open WebUI bisa memakai susunan AI lokal beserta model dan datanya." }
+
+[[rule]]
+id = "config.compose_dangerous_capability"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "local"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+# Only items under `cap_add:` (list or flow form). `cap_drop:` with the same names is safe.
+pattern = '''(?im)^[ \t]*cap_add:[ \t]*(?:\[[^\]\r\n]*\b(?:CAP_)?(?:ALL|SYS_ADMIN|SYS_MODULE|SYS_PTRACE)\b|(?:#[^\r\n]*)?\r?\n(?:[ \t]*(?:-[ \t]*["']?(?:CAP_)?[A-Z_]+["']?[ \t]*)?(?:#[^\r\n]*)?\r?\n)*?[ \t]*-[ \t]*["']?(?:CAP_)?(?:ALL|SYS_ADMIN|SYS_MODULE|SYS_PTRACE)["']?[ \t]*(?:#.*)?$)'''
+cwe = ["CWE-250"]
+source = "https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities; https://docs.docker.com/reference/compose-file/container-spec/#cap_add"
+message = { en = "Compose service adds a dangerous Linux capability", id = "Service Compose menambahkan capability Linux berbahaya" }
+remediation = { en = "Remove ALL, SYS_ADMIN, SYS_MODULE and SYS_PTRACE from cap_add; grant only the narrow capability the container needs.", id = "Hapus ALL, SYS_ADMIN, SYS_MODULE, dan SYS_PTRACE dari cap_add; berikan hanya capability sempit yang dibutuhkan kontainer." }
+description = { en = "These capabilities weaken container isolation and can lead to host compromise.", id = "Capability ini melemahkan isolasi kontainer dan bisa berujung kompromi host." }

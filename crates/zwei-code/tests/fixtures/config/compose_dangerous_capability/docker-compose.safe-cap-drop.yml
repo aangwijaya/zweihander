@@ -1,0 +1,6 @@
+services:
+  mcp:
+    image: example/mcp:1.0
+    cap_drop:
+      - NET_ADMIN
+      - SYS_ADMIN
