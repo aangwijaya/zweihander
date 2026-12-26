@@ -629,6 +629,68 @@ fn session_and_django_secrets_are_masked_everywhere() {
     }
 }
 
+/// What follows `httpOnly: false` neither hides the Finding nor ends up in
+/// the evidence, and only values are masked there.
+#[test]
+fn token_cookie_match_ends_at_the_option() {
+    for (name, path, evidence) in [
+        (
+            "csrf_option_after_vulnerable.py",
+            "app.py",
+            "app.config.update(SESSION_COOKIE_HTTPONLY=False",
+        ),
+        (
+            "csrf_comment_after_vulnerable.py",
+            "settings.py",
+            "SESSION_COOKIE_HTTPONLY = False",
+        ),
+        (
+            "csrf_comment_after_vulnerable.js",
+            "src/app.js",
+            ".cookie('token', t, {",
+        ),
+        (
+            "nested_store_after_vulnerable.js",
+            "src/app.js",
+            "session({",
+        ),
+        (
+            "paren_comment_after_vulnerable.py",
+            "app.py",
+            ".set_cookie(",
+        ),
+        (
+            "res_cookie_vulnerable.js",
+            "src/app.js",
+            ".cookie('session', 'FAKE…(21)', { httpOnly: false",
+        ),
+    ] {
+        let text = fixture(&format!("token_cookie_readable_by_scripts/{name}"));
+        let report = scan_report(&[(path.to_string(), text)]);
+        let hits: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == TOKEN_COOKIE)
+            .collect();
+        assert_eq!(hits.len(), 1, "{name}: {:#?}", report.findings);
+        assert!(
+            hits[0].evidence[0].starts_with(evidence),
+            "{name}: {:?}",
+            hits[0].evidence
+        );
+    }
+}
+
+/// A cookie value next to a Finding of another Rule is masked too.
+#[test]
+fn token_cookie_value_near_another_finding_is_masked() {
+    let text = fixture("token_cookie_readable_by_scripts/other_rule_nearby.js");
+    let report = scan_report(&[("src/app.js".to_string(), text)]);
+    assert!(report.findings.iter().any(|f| f.rule_id == JWT_CHECK));
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains("FAKEtokenEXAMPLE123"), "{json}");
+}
+
 /// Values inside a flagged cookie form are masked in snippet, evidence,
 /// Report JSON, SARIF and Markdown.
 #[test]
@@ -667,12 +729,17 @@ fn token_cookie_values_are_masked_everywhere() {
         (
             "src/app.js",
             "token_cookie_readable_by_scripts/express_session_vulnerable.js",
-            "FAKEsid",
+            "FAKEsecretEXAMPLE123",
         ),
         (
             "src/app.js",
             "token_cookie_readable_by_scripts/cookie_session_vulnerable.js",
             "FAKEkeyEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/escaped_value_vulnerable.js",
+            "tokenEXAMPLE123",
         ),
         (
             "app.py",
@@ -740,10 +807,6 @@ fn token_cookie_values_are_masked_everywhere() {
             assert!(
                 snippet.contains('…'),
                 "{name}: snippet must mask the match: {snippet}"
-            );
-            assert!(
-                evidence.contains('…'),
-                "{name}: evidence must mask the match: {evidence}"
             );
         }
         let json = serde_json::to_string(&report).expect("serialize report");

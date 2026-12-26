@@ -2,9 +2,10 @@
 //!
 //! Detection stays in the Rules; this catches any other Finding whose
 //! snippet or plain evidence covers a value under a key such as `API_TOKEN`
-//! or `POSTGRES_PASSWORD`, or a password inside a URL or after a short flag of a
-//! known command (`mysql -p…`). Values that are already
-//! masked, references, placeholders, numbers, booleans and null stay readable.
+//! or `POSTGRES_PASSWORD`, a password inside a URL or after a short flag of a
+//! known command (`mysql -p…`), or the literal value of a session or token
+//! cookie. Values that are already masked, references, placeholders, numbers,
+//! booleans and null stay readable.
 
 use std::sync::LazyLock;
 
@@ -268,6 +269,48 @@ fn command_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
                 base + value.start() + quotes,
                 spans,
             );
+        }
+    }
+}
+
+/// Calls that hold the value of a cookie, or the keys that sign it, as a string
+/// literal. Group 1 is the literal, or the list of keys.
+static COOKIE_VALUES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const LITERAL: &str = r#"("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`$]*`)"#;
+    const SENSITIVE: &str = r"(?i:token|jwt|session|sid|auth|[_-]at\b)";
+    let quoted = format!(r#"["'][^"'\n]*{SENSITIVE}[^"'\n]*["']"#);
+    let name = format!(r"(?:{quoted}|[\w.]*{SENSITIVE}[\w.]*)");
+    [
+        format!(
+            r"(?:\.cookie|\bcookies(?:\(\))?\)?\.set|\.set_cookie)\(\s*(?:key\s*=\s*)?{name}\s*,\s*{LITERAL}"
+        ),
+        format!(r"\bsetCookie\(\s*(?:\w+\s*,\s*)?{quoted}\s*,\s*{LITERAL}"),
+        format!(r"\bcookies(?:\(\))?\)?\.set\(\s*\{{[^{{}}]*?\bvalue\s*:\s*{LITERAL}"),
+        format!(
+            r"\.set_cookie\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\bvalue\s*=\s*{LITERAL}"
+        ),
+        r"\bcookieSession\(\s*\{[^{}]*?\bkeys\s*:\s*\[([^\]]*)\]".to_string(),
+    ]
+    .iter()
+    .map(|call| Regex::new(call).expect("fixed pattern"))
+    .collect()
+});
+
+static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`]*)`"#).expect("fixed pattern")
+});
+
+/// Adds the literal values found by [`COOKIE_VALUES`], without their quotes.
+fn cookie_spans(text: &str, spans: &mut Vec<Span>) {
+    for call in COOKIE_VALUES.iter() {
+        for found in call.captures_iter(text) {
+            let Some(group) = found.get(1) else { continue };
+            for literal in LITERALS.captures_iter(group.as_str()) {
+                if let Some(value) = literal.iter().skip(1).flatten().next() {
+                    let start = group.start() + value.start();
+                    spans.push((start, start + value.len()));
+                }
+            }
         }
     }
 }
@@ -648,7 +691,8 @@ fn is_mask_form(value: &str) -> bool {
 /// The values that [`sanitize_line`] cannot tie to their key, as sorted,
 /// disjoint ranges of `text`: the word after a flag such as `--password`, a
 /// value on a later line than its key, the items of an array or list under a
-/// sensitive key, and the `value` beside a sensitive `name` or `key`.
+/// sensitive key, the `value` beside a sensitive `name` or `key`, and the
+/// literal value of a session or token cookie.
 ///
 /// Hiding a harmless value under a sensitive name is accepted; showing a
 /// sensitive one is not.
@@ -666,6 +710,7 @@ pub(crate) fn separated_values(text: &str) -> Vec<Span> {
     finder.pairs();
     finder.sensitive_keys();
     finder.array_items();
+    cookie_spans(text, &mut finder.spans);
     merge(finder.spans)
 }
 

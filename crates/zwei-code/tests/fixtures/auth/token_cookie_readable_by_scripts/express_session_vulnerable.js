@@ -1,1 +1,1 @@
-app.use(session({ name: 'FAKEsid', cookie: { httpOnly: false } }));
+app.use(session({ name: 'sid', secret: 'FAKEsecretEXAMPLE123', cookie: { httpOnly: false } }));

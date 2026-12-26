@@ -1,5 +1,4 @@
 response.set_cookie(
-    key="session",
-    httponly=False,
+    "session", httponly=False,
     value="FAKEcookievalueEXAMPLE123",
 )
