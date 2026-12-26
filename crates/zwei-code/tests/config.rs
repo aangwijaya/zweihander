@@ -1,7 +1,8 @@
-//! Acceptance tests for M2.6 and M7B.5: config Rules (debug in production,
-//! production source maps, Dockerfile user, exposed database ports, compose
-//! Docker socket and privileged mode, Flask debugger, Django allowed hosts,
-//! Spring actuator exposure).
+//! Acceptance tests for M2.6, M7B.5 and M7B.6: config Rules (debug in
+//! production, production source maps, Dockerfile user, exposed database
+//! ports, compose Docker socket and privileged mode, Flask debugger, Django
+//! allowed hosts, Spring actuator exposure, public Ollama port, disabled Open
+//! WebUI auth, dangerous compose capabilities).
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,9 @@ const COMPOSE_PRIVILEGED: &str = "config.compose_privileged";
 const FLASK_DEBUGGER: &str = "config.flask_debugger";
 const DJANGO_ANY_HOST: &str = "config.django_any_host";
 const SPRING_ACTUATOR: &str = "config.spring_actuator_exposed";
+const COMPOSE_OLLAMA: &str = "config.compose_ollama_port_public";
+const OPEN_WEBUI_AUTH: &str = "config.open_webui_auth_disabled";
+const COMPOSE_CAPABILITY: &str = "config.compose_dangerous_capability";
 
 fn fixture(rule: &str, name: &str) -> String {
     let path: PathBuf = [
@@ -373,6 +377,27 @@ fn m7b_config_rules_have_expected_metadata() {
             Exposure::Internet,
             "CWE-200",
         ),
+        (
+            COMPOSE_OLLAMA,
+            Severity::High,
+            Confidence::High,
+            Exposure::Internet,
+            "CWE-306",
+        ),
+        (
+            OPEN_WEBUI_AUTH,
+            Severity::High,
+            Confidence::Medium,
+            Exposure::Internet,
+            "CWE-306",
+        ),
+        (
+            COMPOSE_CAPABILITY,
+            Severity::High,
+            Confidence::High,
+            Exposure::Local,
+            "CWE-250",
+        ),
     ];
     for &(id, severity, confidence, exposure, cwe) in expected {
         let rule = rules
@@ -410,6 +435,451 @@ fn m7b_config_rules_have_expected_metadata() {
         flask.assumption.as_deref(),
         Some("this code runs in production")
     );
+
+    let assumptions = [
+        (COMPOSE_OLLAMA, Some("no cloud firewall")),
+        (
+            OPEN_WEBUI_AUTH,
+            Some("the Open WebUI port is reachable from the network"),
+        ),
+        (COMPOSE_CAPABILITY, None),
+    ];
+    for (id, assumption) in assumptions {
+        let rule = rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .unwrap_or_else(|| panic!("missing embedded rule `{id}`"));
+        assert_eq!(rule.assumption.as_deref(), assumption, "{id}");
+    }
+
+    let sources = [
+        (
+            COMPOSE_OLLAMA,
+            "https://docs.ollama.com/api/authentication; https://docs.ollama.com/faq; https://github.com/ollama/ollama/blob/main/Dockerfile",
+        ),
+        (
+            OPEN_WEBUI_AUTH,
+            "https://docs.openwebui.com/reference/env-configuration (WEBUI_AUTH); https://github.com/open-webui/open-webui/blob/main/backend/open_webui/env.py",
+        ),
+        (
+            COMPOSE_CAPABILITY,
+            "https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities; https://docs.docker.com/reference/compose-file/container-spec/#cap_add",
+        ),
+    ];
+    for (id, source) in sources {
+        let rule = rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .unwrap_or_else(|| panic!("missing embedded rule `{id}`"));
+        assert_eq!(rule.source.as_deref(), Some(source), "{id}");
+    }
+}
+
+#[test]
+fn compose_ollama_port_public_flags_public_ports_and_ignores_safe_forms() {
+    let vulnerable = [
+        "docker-compose.vulnerable-quoted.yml",
+        "docker-compose.vulnerable-unquoted.yml",
+        "docker-compose.vulnerable-all-interfaces.yml",
+        "docker-compose.vulnerable-host-port-tcp-comment.yml",
+    ];
+    for name in vulnerable {
+        for path in [
+            "docker-compose.yml",
+            "docker-compose.prod.yaml",
+            "compose.yml",
+            "compose.override.yaml",
+        ] {
+            let found = scan_fixture("compose_ollama_port_public", name, path);
+            let hits = of_rule(&found, COMPOSE_OLLAMA);
+            assert_eq!(hits.len(), 1, "{name} at {path}: {found:#?}");
+            let f = hits[0];
+            assert_eq!(f.severity, Severity::High, "{name} at {path}");
+            assert_eq!(f.confidence, Confidence::Medium, "{name} at {path}");
+            assert_eq!(f.exposure, Exposure::Internet, "{name} at {path}");
+            assert_eq!(f.cwe, vec!["CWE-306".to_string()], "{name} at {path}");
+            assert_eq!(
+                f.assumptions,
+                vec!["no cloud firewall".to_string()],
+                "{name} at {path}"
+            );
+        }
+    }
+
+    let safe = [
+        "docker-compose.safe-loopback.yml",
+        "docker-compose.safe-expose.yml",
+        "docker-compose.safe-other-container-port.yml",
+        "docker-compose.safe-ollama-base-url.yml",
+        "docker-compose.safe-ollama-host.yml",
+        "docker-compose.safe-long-host-port.yml",
+    ];
+    for name in safe {
+        let found = scan_fixture("compose_ollama_port_public", name, "docker-compose.yml");
+        assert!(
+            of_rule(&found, COMPOSE_OLLAMA).is_empty(),
+            "{name}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn open_webui_auth_disabled_flags_off_values_and_ignores_safe_forms() {
+    let vulnerable = [
+        (
+            "docker-compose.vulnerable-list-false.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-mapping-quoted.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-mapping-false.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-quoted-list-comment.yml",
+            "docker-compose.yml",
+        ),
+        ("dotenv.vulnerable-zero.env", ".env"),
+        ("dotenv.vulnerable-empty.env", ".env"),
+        ("dotenv.vulnerable-no.env", ".env"),
+        ("dotenv.vulnerable-off.env", ".env"),
+    ];
+    for (name, path) in vulnerable {
+        let found = scan_fixture("open_webui_auth_disabled", name, path);
+        let hits = of_rule(&found, OPEN_WEBUI_AUTH);
+        assert_eq!(hits.len(), 1, "{name} at {path}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name} at {path}");
+        assert_eq!(f.confidence, Confidence::Low, "{name} at {path}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name} at {path}");
+        assert_eq!(f.cwe, vec!["CWE-306".to_string()], "{name} at {path}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the Open WebUI port is reachable from the network".to_string()],
+            "{name} at {path}"
+        );
+    }
+
+    let dotenv = scan_fixture(
+        "open_webui_auth_disabled",
+        "dotenv.vulnerable-zero.env",
+        ".env.production",
+    );
+    assert_eq!(of_rule(&dotenv, OPEN_WEBUI_AUTH).len(), 1, "{dotenv:#?}");
+
+    let safe = [
+        ("docker-compose.safe-list-true.yml", "docker-compose.yml"),
+        ("docker-compose.safe-mapping-true.yml", "docker-compose.yml"),
+        ("docker-compose.safe-comment.yml", "docker-compose.yml"),
+        (
+            "docker-compose.safe-trusted-enabled.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.safe-trusted-header.yml",
+            "docker-compose.yml",
+        ),
+        ("dotenv.safe-example.env", ".env.example"),
+    ];
+    for (name, path) in safe {
+        let found = scan_fixture("open_webui_auth_disabled", name, path);
+        assert!(
+            of_rule(&found, OPEN_WEBUI_AUTH).is_empty(),
+            "{name} at {path}: {found:#?}"
+        );
+    }
+
+    let elsewhere = scan_text(
+        &embedded_rules().expect("embedded rules load"),
+        "app.py",
+        "WEBUI_AUTH=False\n",
+        Lang::En,
+    );
+    assert!(
+        of_rule(&elsewhere, OPEN_WEBUI_AUTH).is_empty(),
+        "{elsewhere:#?}"
+    );
+}
+
+#[test]
+fn compose_dangerous_capability_flags_only_cap_add_and_ignores_safe_forms() {
+    let vulnerable = [
+        "docker-compose.vulnerable-anythingllm.yml",
+        "docker-compose.vulnerable-net-raw-then-sys-ptrace.yml",
+        "docker-compose.vulnerable-flow-all.yml",
+        "docker-compose.vulnerable-flow-cap-sys-module.yml",
+        "docker-compose.vulnerable-comment-then-lowercase.yml",
+    ];
+    for name in vulnerable {
+        let found = scan_fixture("compose_dangerous_capability", name, "docker-compose.yml");
+        let hits = of_rule(&found, COMPOSE_CAPABILITY);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::High, "{name}");
+        assert_eq!(f.exposure, Exposure::Local, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-250".to_string()], "{name}");
+        assert!(f.assumptions.is_empty(), "{name}: {:#?}", f.assumptions);
+    }
+
+    let safe = [
+        "docker-compose.safe-cap-drop.yml",
+        "docker-compose.safe-net-admin-net-raw.yml",
+        "docker-compose.safe-add-then-drop.yml",
+        "docker-compose.safe-volume-all.yml",
+        "docker-compose.safe-sys-adminx.yml",
+    ];
+    for name in safe {
+        let found = scan_fixture("compose_dangerous_capability", name, "docker-compose.yml");
+        assert!(
+            of_rule(&found, COMPOSE_CAPABILITY).is_empty(),
+            "{name}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn local_ai_rule_fixtures_give_the_same_result_through_scan_files_with_crlf() {
+    let vulnerable = [
+        (
+            "compose_ollama_port_public",
+            "docker-compose.vulnerable-quoted.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.vulnerable-unquoted.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.vulnerable-all-interfaces.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.vulnerable-host-port-tcp-comment.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.vulnerable-list-false.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.vulnerable-mapping-quoted.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.vulnerable-mapping-false.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.vulnerable-quoted-list-comment.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-zero.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-empty.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-no.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-off.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.vulnerable-anythingllm.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.vulnerable-net-raw-then-sys-ptrace.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.vulnerable-flow-all.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.vulnerable-flow-cap-sys-module.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.vulnerable-comment-then-lowercase.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+    ];
+    for (dir, name, path, rule) in vulnerable {
+        let text = fixture(dir, name);
+        let lf = scan_report(&[(path.to_string(), text.clone())]);
+        let crlf = scan_report(&[(path.to_string(), text.replace('\n', "\r\n"))]);
+        assert_eq!(of_rule(&lf.findings, rule).len(), 1, "{dir}/{name}");
+        assert_eq!(of_rule(&crlf.findings, rule).len(), 1, "{dir}/{name} CRLF");
+        assert_eq!(lf.findings, crlf.findings, "{dir}/{name}: Findings differ");
+        assert_eq!(
+            lf.suppressed, crlf.suppressed,
+            "{dir}/{name}: Suppressions differ"
+        );
+    }
+
+    let safe = [
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-loopback.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-expose.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-other-container-port.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-ollama-base-url.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-ollama-host.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "compose_ollama_port_public",
+            "docker-compose.safe-long-host-port.yml",
+            "docker-compose.yml",
+            COMPOSE_OLLAMA,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.safe-list-true.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.safe-mapping-true.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.safe-comment.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.safe-trusted-enabled.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "docker-compose.safe-trusted-header.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.safe-example.env",
+            ".env.example",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.safe-cap-drop.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.safe-net-admin-net-raw.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.safe-add-then-drop.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.safe-volume-all.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+        (
+            "compose_dangerous_capability",
+            "docker-compose.safe-sys-adminx.yml",
+            "docker-compose.yml",
+            COMPOSE_CAPABILITY,
+        ),
+    ];
+    for (dir, name, path, rule) in safe {
+        let text = fixture(dir, name);
+        let lf = scan_report(&[(path.to_string(), text.clone())]);
+        let crlf = scan_report(&[(path.to_string(), text.replace('\n', "\r\n"))]);
+        assert!(
+            of_rule(&lf.findings, rule).is_empty(),
+            "{dir}/{name}: {:#?}",
+            lf.findings
+        );
+        assert!(
+            of_rule(&crlf.findings, rule).is_empty(),
+            "{dir}/{name} CRLF: {:#?}",
+            crlf.findings
+        );
+        assert_eq!(lf.findings, crlf.findings, "{dir}/{name}: Findings differ");
+    }
 }
 
 #[test]

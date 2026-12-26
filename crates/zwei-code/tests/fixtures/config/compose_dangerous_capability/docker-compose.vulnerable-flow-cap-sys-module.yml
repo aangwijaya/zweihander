@@ -1,0 +1,4 @@
+services:
+  mcp:
+    image: example/mcp:1.0
+    cap_add: ["CAP_SYS_MODULE"]

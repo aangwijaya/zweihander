@@ -1,0 +1,6 @@
+services:
+  mcp:
+    image: example/mcp:1.0
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
