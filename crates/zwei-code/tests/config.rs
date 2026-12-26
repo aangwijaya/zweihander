@@ -641,6 +641,60 @@ fn compose_dangerous_capability_flags_only_cap_add_and_ignores_safe_forms() {
     }
 }
 
+/// Other ways to write the same setting: a port from a variable, a flow list,
+/// IPv6, an empty value, and every capability in the list form.
+#[test]
+fn local_ai_rules_read_other_compose_forms() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "compose_ollama_port_public",
+            COMPOSE_OLLAMA,
+            &[
+                "vulnerable-ipv6",
+                "vulnerable-variable-port",
+                "vulnerable-variable-no-default",
+                "vulnerable-flow",
+                "vulnerable-flow-second",
+                "safe-variable-loopback",
+                "safe-variable-address",
+                "safe-flow-loopback",
+                "safe-flow-expose",
+            ],
+        ),
+        (
+            "open_webui_auth_disabled",
+            OPEN_WEBUI_AUTH,
+            &[
+                "vulnerable-default-false",
+                "vulnerable-mapping-empty-string",
+                "vulnerable-list-empty",
+                "safe-mapping-from-shell",
+                "safe-list-from-shell",
+                "safe-default-true",
+            ],
+        ),
+        (
+            "compose_dangerous_capability",
+            COMPOSE_CAPABILITY,
+            &[
+                "vulnerable-list-cap-prefix",
+                "vulnerable-list-all",
+                "vulnerable-list-sys-module",
+            ],
+        ),
+    ];
+    for &(dir, rule, names) in cases {
+        for name in names {
+            let text = fixture(dir, &format!("docker-compose.{name}.yml"));
+            let want = usize::from(name.starts_with("vulnerable"));
+            for text in [text.replace('\n', "\r\n"), text] {
+                let report = scan_report(&[("docker-compose.yml".to_string(), text)]);
+                assert_eq!(of_rule(&report.findings, rule).len(), want, "{dir}/{name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn local_ai_rule_fixtures_give_the_same_result_through_scan_files_with_crlf() {
     let vulnerable = [

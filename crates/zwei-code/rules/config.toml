@@ -161,7 +161,8 @@ confidence = "high"
 exposure = "internet"
 files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
 # The host part is required: a bare "- 11434" is more often under `expose:` than `ports:`.
-pattern = '''(?m)^[ \t]*-[ \t]*["']?(?:0\.0\.0\.0:)?[0-9]{1,5}:11434(?:/tcp)?["']?[ \t]*(?:#.*)?$'''
+# A port may come from a variable. The long form (`published:`) is not read.
+pattern = '''(?m)^[ \t]*-[ \t]*["']?(?:(?:0\.0\.0\.0|\[::\]):)?(?:[0-9]{1,5}|\$\{\w+:?-[0-9]{1,5}\}|\$\{\w*PORT\w*\}):11434(?:/tcp)?["']?[ \t]*(?:#.*)?$|^[ \t]*ports:[ \t]*\[(?:[^\]\n]*,)?[ \t]*["']?(?:(?:0\.0\.0\.0|\[::\]):)?(?:[0-9]{1,5}|\$\{\w+:?-[0-9]{1,5}\}|\$\{\w*PORT\w*\}):11434(?:/tcp)?["']?[ \t]*[,\]]'''
 assumption = "no cloud firewall"
 cwe = ["CWE-306"]
 source = "https://docs.ollama.com/api/authentication; https://docs.ollama.com/faq; https://github.com/ollama/ollama/blob/main/Dockerfile"
@@ -177,7 +178,8 @@ confidence = "medium"
 exposure = "internet"
 files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*"]
 not_files = ["*.example", "*.sample", "*.template"]
-pattern = '''(?im)^[ \t]*(?:-[ \t]*)?["']?WEBUI_AUTH["']?[ \t]*[=:][ \t]*["']?(?:false|0|no|off)?["']?[ \t]*(?:#.*)?$'''
+# `WEBUI_AUTH:` without a value takes it from the shell, so it is not "off".
+pattern = '''(?im)^[ \t]*(?:-[ \t]*)?["']?WEBUI_AUTH["']?[ \t]*(?:=[ \t]*["']?(?:false|0|no|off|\$\{\w+:?-(?:false|0|no|off)\})?["']?|:[ \t]*(?:["']?(?:false|0|no|off|\$\{\w+:?-(?:false|0|no|off)\})["']?|""|\'\'))[ \t]*(?:#.*)?$'''
 assumption = "the Open WebUI port is reachable from the network"
 cwe = ["CWE-306"]
 source = "https://docs.openwebui.com/reference/env-configuration (WEBUI_AUTH); https://github.com/open-webui/open-webui/blob/main/backend/open_webui/env.py"
