@@ -179,10 +179,28 @@ fn every_acceptance_shape_of_run_is_scanned() {
 }
 
 #[test]
+fn run_values_on_following_lines_are_scanned() {
+    for name in [
+        "injection_run_plain_continuation.yml",
+        "injection_run_value_next_line.yml",
+        "injection_run_quoted_continuation.yml",
+    ] {
+        let found = scan_fixture(name);
+        let injection = only(&found, SCRIPT_INJECTION_ID);
+        assert_eq!(injection.severity, Severity::Medium, "{name}");
+    }
+    let found = scan_fixture("run_gh_pr_checkout_continuation.yml");
+    let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
+    assert_eq!(checkout.severity, Severity::High);
+    assert_eq!(checkout.confidence, Confidence::Medium);
+}
+
+#[test]
 fn env_next_to_run_before_or_after_is_safe() {
     for name in [
         "script_injection_env_before.yml",
         "script_injection_env_after.yml",
+        "script_injection_env_after_block.yml",
     ] {
         let found = scan_fixture(name);
         assert!(found.is_empty(), "{name}: {found:#?}");
@@ -204,6 +222,20 @@ fn on_word_list_map_and_quoted_are_recognized() {
         assert_eq!(checkout.confidence, Confidence::High, "{name}");
         assert!(checkout.assumptions.is_empty(), "{name}: {checkout:#?}");
     }
+}
+
+#[test]
+fn flow_style_on_lists_across_lines_are_recognized() {
+    for name in ["on_inline_list_multiline.yml", "on_block_flow_list.yml"] {
+        let found = scan_fixture(name);
+        let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
+        assert_eq!(checkout.severity, Severity::High, "{name}");
+        assert_eq!(checkout.confidence, Confidence::High, "{name}");
+        assert!(checkout.assumptions.is_empty(), "{name}: {checkout:#?}");
+    }
+    let found = scan_fixture("injection_flow_on_pull_request.yml");
+    let injection = only(&found, SCRIPT_INJECTION_ID);
+    assert_eq!(injection.severity, Severity::Medium);
 }
 
 #[test]
@@ -277,8 +309,44 @@ fn checkout_rules_cover_versions_events_and_assumptions() {
 }
 
 #[test]
+fn checkout_v7_refusal_covers_only_pull_request_target_and_workflow_run() {
+    for name in [
+        "untrusted_checkout_v7_issue_comment.yml",
+        "untrusted_checkout_v7_two_triggers.yml",
+    ] {
+        let found = scan_fixture(name);
+        let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
+        assert_eq!(checkout.severity, Severity::High, "{name}");
+        assert_eq!(checkout.confidence, Confidence::High, "{name}");
+        assert!(checkout.assumptions.is_empty(), "{name}: {checkout:#?}");
+    }
+
+    let template = "on: [pull_request_target, workflow_run]\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          ref: ${{ github.head_ref }}\n";
+    let found = check_text(".github/workflows/ci.yml", template);
+    assert!(of(&found, UNTRUSTED_CHECKOUT_ID).is_empty(), "{found:#?}");
+}
+
+#[test]
+fn checkout_ref_block_scalar_and_merge_commit_are_untrusted() {
+    for name in [
+        "untrusted_checkout_ref_block.yml",
+        "untrusted_checkout_merge_commit.yml",
+    ] {
+        let found = scan_fixture(name);
+        let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
+        assert_eq!(checkout.severity, Severity::High, "{name}");
+        assert_eq!(checkout.confidence, Confidence::High, "{name}");
+        assert!(checkout.assumptions.is_empty(), "{name}: {checkout:#?}");
+    }
+}
+
+#[test]
 fn run_based_untrusted_checkout_is_medium_confidence() {
-    for name in ["run_gh_pr_checkout.yml", "run_git_fetch_pr.yml"] {
+    for name in [
+        "run_gh_pr_checkout.yml",
+        "run_git_fetch_pr.yml",
+        "run_git_fetch_pull_shorthand.yml",
+    ] {
         let found = scan_fixture(name);
         let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
         assert_eq!(checkout.severity, Severity::High, "{name}");
@@ -289,6 +357,8 @@ fn run_based_untrusted_checkout_is_medium_confidence() {
         scan_fixture("run_git_fetch_safe.yml").is_empty(),
         "a fetch of main is not a pull request ref"
     );
+    let safe = scan_fixture("run_git_fetch_safe_api.yml");
+    assert!(safe.is_empty(), "{safe:#?}");
 }
 
 #[test]
@@ -455,11 +525,90 @@ fn action_not_pinned_fingerprint_does_not_change_when_lines_move() {
     let b_line = b.location.as_ref().expect("location").line;
     assert_eq!(b_line, a_line + 2);
     assert!(b.evidence[0].starts_with(&format!("{path}:15 ")));
+
+    let swapped = original.replace(
+        "      - uses: someorg/unpinned@v1\n      - uses: otherorg/short@abc123",
+        "      - uses: otherorg/short@abc123\n      - uses: someorg/unpinned@v1",
+    );
+    assert_ne!(swapped, original);
+    let reordered = check_workflows(&[(path.to_string(), swapped)], Lang::En);
+    let c = only(&reordered, ACTION_NOT_PINNED_ID);
+    assert_eq!(a.fingerprint, c.fingerprint);
+
+    let added = original.replacen(
+        "      - uses: actions/checkout@v4\n",
+        "      - uses: aaa/extra@v1\n      - uses: actions/checkout@v4\n",
+        1,
+    );
+    let with_extra = check_workflows(&[(path.to_string(), added)], Lang::En);
+    let d = only(&with_extra, ACTION_NOT_PINNED_ID);
+    assert_eq!(a.fingerprint, d.fingerprint);
+}
+
+#[test]
+fn action_after_step_block_scalar_is_reported() {
+    let path = ".github/workflows/action_not_pinned_after_block_scalar.yml";
+    let found = scan_fixture("action_not_pinned_after_block_scalar.yml");
+    let finding = only(&found, ACTION_NOT_PINNED_ID);
+    assert_eq!(finding.evidence, vec![format!("{path}:9 third/party@v1")]);
+}
+
+#[test]
+fn suppression_removes_unpinned_places_before_aggregation() {
+    let path = ".github/workflows/action_not_pinned_partial_ignore.yml";
+    let text = fixture("action_not_pinned_partial_ignore.yml");
+    let report = scan_report(&[(path, &text)], None);
+    let finding = only(&report.findings, ACTION_NOT_PINNED_ID);
+    assert_eq!(
+        finding.evidence,
+        vec![format!("{path}:9 second/action@v2")],
+        "{finding:#?}"
+    );
+    let loc = finding.location.as_ref().expect("location");
+    assert_eq!(loc.file, path);
+    assert_eq!(loc.line, 9);
+    assert_eq!(report.suppressed.len(), 1, "{:#?}", report.suppressed);
+    let suppressed = &report.suppressed[0];
+    assert_eq!(suppressed.rule_id, ACTION_NOT_PINNED_ID);
+    assert!(
+        suppressed
+            .source
+            .starts_with(&format!("zwei-ignore {path}:7")),
+        "{suppressed:#?}"
+    );
+    assert_eq!(suppressed.reason, "reviewed first action");
+
+    let first_path = ".github/workflows/action_not_pinned_first.yml";
+    let second_path = ".github/workflows/action_not_pinned_second.yml";
+    let first = fixture("action_not_pinned_first.yml");
+    let second = fixture("action_not_pinned_second.yml");
+    let report = scan_report(
+        &[(first_path, &first), (second_path, &second)],
+        Some(".github/workflows/action_not_pinned_first.yml\n"),
+    );
+    let finding = only(&report.findings, ACTION_NOT_PINNED_ID);
+    assert_eq!(
+        finding.evidence,
+        vec![format!("{second_path}:7 zzz/second@v2")],
+        "{finding:#?}"
+    );
+    assert_eq!(report.suppressed.len(), 1, "{:#?}", report.suppressed);
+    assert_eq!(report.suppressed[0].rule_id, ACTION_NOT_PINNED_ID);
+    assert_eq!(
+        report.suppressed[0].source,
+        ".zweiignore: .github/workflows/action_not_pinned_first.yml"
+    );
 }
 
 #[test]
 fn crlf_gives_the_same_findings_and_fingerprints_as_lf() {
-    for name in ["all_rules.yml", "action_not_pinned_many.yml"] {
+    for name in [
+        "all_rules.yml",
+        "action_not_pinned_many.yml",
+        "on_inline_list_multiline.yml",
+        "untrusted_checkout_ref_block.yml",
+        "run_git_fetch_pull_shorthand.yml",
+    ] {
         let path = format!(".github/workflows/{name}");
         let lf = fixture(name);
         let crlf = lf.replace('\n', "\r\n");
@@ -539,7 +688,10 @@ fn empty_cut_off_and_tab_indented_files_do_not_panic() {
         "",
         "on:\n",
         "on: [\n",
+        "on: [push,\n",
+        "on:\n  [push,\n",
         "\"on\":\n",
+        "on: pull_request_target\njobs:\n  x:\n    steps:\n      - run:\n          echo ${{",
         "on: pull_request_target\njobs:\n  x:\n    steps:\n      - run: |",
         "on: pull_request_target\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.head_ref",
         "on: pull_request_target\njobs:\n  x:\n    steps:\n      - name: \"unterminated\n",

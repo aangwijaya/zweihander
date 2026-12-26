@@ -12,7 +12,7 @@
 
 use zwei_core::fingerprint::Matched;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, FindingBuilder, Location, Severity,
+    Area, Category, Confidence, Exposure, Finding, FindingBuilder, Location, Severity, Suppression,
 };
 
 use crate::rules::Lang;
@@ -148,8 +148,29 @@ pub fn is_workflow_path(path: &str) -> bool {
 /// ([`ACTION_NOT_PINNED_ID`], one Finding per repo). Pure: no filesystem, no
 /// network, and nothing is executed.
 pub fn check_workflows(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
+    aggregate_unpinned(collect_workflow_findings(files, lang), lang)
+}
+
+/// Like [`check_workflows`], but applies `zwei-ignore` and `.zweiignore`
+/// before aggregating unpinned actions, so ignoring one action or one file
+/// never drops the other unpinned actions in the repo. Returns the remaining
+/// Findings and one [`Suppression`] per suppressed place.
+pub fn check_workflows_suppressed(
+    files: &[(String, String)],
+    lang: Lang,
+    text_of: impl Fn(&str) -> Option<String>,
+    zweiignore: Option<&str>,
+) -> (Vec<Finding>, Vec<Suppression>) {
+    let raw = collect_workflow_findings(files, lang);
+    if raw.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (kept, dropped) = crate::suppress::apply(raw, text_of, zweiignore);
+    (aggregate_unpinned(kept, lang), dropped)
+}
+
+fn collect_workflow_findings(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
     let mut out = Vec::new();
-    let mut unpinned = Vec::new();
     for (path, text) in files {
         if !is_workflow_path(path) {
             continue;
@@ -160,16 +181,34 @@ pub fn check_workflows(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
             let data = parse_step(&step);
             check_step(path, &data, &triggers, lang, &mut out);
         }
-        collect_unpinned(path, &lines, &mut unpinned);
+        collect_unpinned(path, &lines, lang, &mut out);
     }
-    if !unpinned.is_empty() {
-        unpinned.sort_by(|a, b| {
-            a.file
-                .cmp(&b.file)
-                .then_with(|| a.line.cmp(&b.line))
-                .then_with(|| a.display.cmp(&b.display))
+    out
+}
+
+fn aggregate_unpinned(findings: Vec<Finding>, lang: Lang) -> Vec<Finding> {
+    let mut places = Vec::new();
+    let mut out = Vec::new();
+    for finding in findings {
+        if finding.rule_id == ACTION_NOT_PINNED_ID {
+            places.push(finding);
+        } else {
+            out.push(finding);
+        }
+    }
+    if !places.is_empty() {
+        places.sort_by(|a, b| {
+            let place = |f: &Finding| {
+                f.location
+                    .as_ref()
+                    .map(|l| (l.file.clone(), l.line))
+                    .unwrap_or_default()
+            };
+            place(a)
+                .cmp(&place(b))
+                .then_with(|| a.evidence.cmp(&b.evidence))
         });
-        out.push(not_pinned_finding(&unpinned, lang));
+        out.push(not_pinned_finding(&places, lang));
     }
     out.sort_by(|a, b| {
         let place = |f: &Finding| {
@@ -477,8 +516,14 @@ fn parse_triggers(lines: &[Line]) -> Vec<String> {
         {
             if key.eq_ignore_ascii_case("on") {
                 let mut triggers = Vec::new();
-                if value.trim().is_empty() {
+                let trimmed = strip_comment(&value).trim().to_string();
+                if trimmed.is_empty() {
                     parse_on_block(lines, i + 1, &mut triggers);
+                } else if (trimmed.starts_with('[') || trimmed.starts_with('{'))
+                    && !flow_closed(&trimmed)
+                {
+                    let joined = collect_flow_value(&trimmed, lines, i + 1);
+                    parse_on_inline(&joined, &mut triggers);
                 } else {
                     parse_on_inline(&value, &mut triggers);
                 }
@@ -509,6 +554,68 @@ fn push_trigger(triggers: &mut Vec<String>, raw: &str) {
     }
 }
 
+/// True once a flow collection opened with `[` or `{` is balanced, ignoring
+/// brackets inside quotes.
+fn flow_closed(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut depth = 0i32;
+    let mut saw_open = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(b'"') => {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'[' | b'{' => {
+                    depth += 1;
+                    saw_open = true;
+                }
+                b']' | b'}' => depth -= 1,
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    saw_open && depth <= 0
+}
+
+/// Joins a flow collection that starts on the key line with the following
+/// lines until its brackets balance.
+fn collect_flow_value(first: &str, lines: &[Line], mut start: usize) -> String {
+    let mut joined = strip_comment(first).trim().to_string();
+    while !flow_closed(&joined) && start < lines.len() {
+        let line = &lines[start];
+        if !is_ignored(line) {
+            let part = strip_comment(&line.content).trim();
+            if !part.is_empty() {
+                joined.push(' ');
+                joined.push_str(part);
+            }
+        }
+        start += 1;
+    }
+    joined
+}
+
 fn parse_on_inline(value: &str, triggers: &mut Vec<String>) {
     let v = value.trim();
     if v.starts_with('[') && v.ends_with(']') {
@@ -535,6 +642,12 @@ fn parse_on_block(lines: &[Line], start: usize, triggers: &mut Vec<String>) {
         return;
     }
     let first = &lines[i];
+    let first_flow = strip_comment(&first.content).trim().to_string();
+    if first_flow.starts_with('[') || first_flow.starts_with('{') {
+        let joined = collect_flow_value(&first_flow, lines, i + 1);
+        parse_on_inline(&joined, triggers);
+        return;
+    }
     if first.content.starts_with('-') && line_after_dash(first).is_some() {
         let item_indent = first.indent;
         while i < lines.len() {
@@ -579,28 +692,37 @@ fn parse_on_block(lines: &[Line], start: usize, triggers: &mut Vec<String>) {
     }
 }
 
+fn is_risky_trigger(trigger: &str) -> bool {
+    matches!(
+        trigger,
+        "pull_request_target" | "workflow_run" | "issue_comment"
+    )
+}
+
 struct TriggerInfo {
     triggers: Vec<String>,
     risky: bool,
-    protected: bool,
 }
 
 impl TriggerInfo {
     fn new(triggers: Vec<String>) -> Self {
-        let risky = triggers.iter().any(|t| {
-            matches!(
-                t.as_str(),
-                "pull_request_target" | "workflow_run" | "issue_comment"
-            )
-        });
-        let protected = triggers
-            .iter()
-            .any(|t| matches!(t.as_str(), "pull_request_target" | "workflow_run"));
-        TriggerInfo {
-            triggers,
-            risky,
-            protected,
+        let risky = triggers.iter().any(|t| is_risky_trigger(t));
+        TriggerInfo { triggers, risky }
+    }
+
+    /// True when every risky trigger in the workflow is one whose default
+    /// checkout (v7 and later) refuses fork code: `pull_request_target` and
+    /// `workflow_run`. `issue_comment` is not covered by that refusal.
+    fn v7_refuses_all_risky(&self) -> bool {
+        let mut any = false;
+        for trigger in &self.triggers {
+            if matches!(trigger.as_str(), "pull_request_target" | "workflow_run") {
+                any = true;
+            } else if trigger == "issue_comment" {
+                return false;
+            }
         }
+        any
     }
 
     fn only_push_or_pull(&self) -> bool {
@@ -776,44 +898,46 @@ fn step_scalar(
     kind: &'static str,
 ) -> (Option<ScalarValue>, usize) {
     let line = &lines[index];
-    if is_block_scalar(value) {
-        let mut segments = Vec::new();
-        let mut j = index + 1;
-        while j < lines.len() {
-            let next = &lines[j];
-            if next.content.trim().is_empty() {
-                segments.push((next.number, String::new()));
-                j += 1;
-                continue;
-            }
-            if next.indent <= line.indent {
-                break;
-            }
-            segments.push((next.number, next.content.clone()));
-            j += 1;
+    let block = is_block_scalar(value);
+    let mut segments = Vec::new();
+    if !block {
+        let cleaned = clean_inline(value);
+        if !cleaned.is_empty() {
+            segments.push((line.number, cleaned));
         }
-        return (
-            Some(ScalarValue {
-                kind,
-                key_line: line.number,
-                segments,
-            }),
-            j,
-        );
     }
-    let cleaned = clean_inline(value);
-    if cleaned.is_empty() {
-        (None, index + 1)
-    } else {
-        (
-            Some(ScalarValue {
-                kind,
-                key_line: line.number,
-                segments: vec![(line.number, cleaned)],
-            }),
-            index + 1,
-        )
+    let mut j = index + 1;
+    while j < lines.len() {
+        let next = &lines[j];
+        let trimmed = next.content.trim();
+        if trimmed.is_empty() {
+            if block || !segments.is_empty() {
+                segments.push((next.number, String::new()));
+            }
+            j += 1;
+            continue;
+        }
+        if next.indent <= line.indent {
+            break;
+        }
+        if !block && trimmed.starts_with('#') {
+            j += 1;
+            continue;
+        }
+        segments.push((next.number, next.content.clone()));
+        j += 1;
     }
+    if !block && segments.iter().all(|(_, text)| text.trim().is_empty()) {
+        return (None, j);
+    }
+    (
+        Some(ScalarValue {
+            kind,
+            key_line: line.number,
+            segments,
+        }),
+        j,
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -878,11 +1002,21 @@ fn parse_with(
                 i = next;
             }
             "ref" | "repository" => {
+                let kind = if key_lower == "ref" {
+                    "ref"
+                } else {
+                    "repository"
+                };
+                let (scalar, next) = step_scalar(lines, i, &val, kind);
+                let value = scalar
+                    .as_ref()
+                    .map(|scalar| scalar_text(scalar).trim().to_string())
+                    .unwrap_or_default();
                 refs.push(WithValue {
                     key: key_lower,
-                    value: clean_inline(&val),
+                    value,
                 });
-                i += 1;
+                i = next;
             }
             "allow-unsafe-pr-checkout" => {
                 if clean_inline(&val).eq_ignore_ascii_case("true") {
@@ -1106,7 +1240,7 @@ fn checkout_finding(
     let mut older = false;
     match checkout_major(reference) {
         Some(major) => {
-            if major >= 7 && triggers.protected && !allow_unsafe {
+            if major >= 7 && triggers.v7_refuses_all_risky() && !allow_unsafe {
                 return None;
             }
         }
@@ -1220,6 +1354,144 @@ fn command_words(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Splits a shell script into commands at newlines, `;`, `&&`, `||` and `|`,
+/// respecting simple quotes and `${{ }}` expressions. Backslash-newline
+/// continuations are joined first.
+fn shell_commands(text: &str) -> Vec<String> {
+    let normalized = text.replace("\\\n", " ").replace("\\\r\n", " ");
+    let bytes = normalized.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut expr_depth = 0usize;
+    let push = |out: &mut Vec<String>, from: usize, to: usize| {
+        let command = normalized[from..to].trim();
+        if !command.is_empty() {
+            out.push(command.to_string());
+        }
+    };
+    while i < bytes.len() {
+        if quote.is_none() && bytes[i..].starts_with(b"${{") {
+            expr_depth += 1;
+            i += 3;
+            continue;
+        }
+        if expr_depth > 0 && bytes[i..].starts_with(b"}}") {
+            expr_depth -= 1;
+            i += 2;
+            continue;
+        }
+        let b = bytes[i];
+        match quote {
+            Some(b'"') => {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    quote = None;
+                }
+                i += 1;
+            }
+            None if expr_depth == 0 => match b {
+                b'"' | b'\'' => {
+                    quote = Some(b);
+                    i += 1;
+                }
+                b'\n' | b';' => {
+                    push(&mut out, start, i);
+                    i += 1;
+                    start = i;
+                }
+                b'&' if bytes.get(i + 1) == Some(&b'&') => {
+                    push(&mut out, start, i);
+                    i += 2;
+                    start = i;
+                }
+                b'|' if bytes.get(i + 1) == Some(&b'|') => {
+                    push(&mut out, start, i);
+                    i += 2;
+                    start = i;
+                }
+                b'|' => {
+                    push(&mut out, start, i);
+                    i += 1;
+                    start = i;
+                }
+                _ => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    push(&mut out, start, bytes.len());
+    out
+}
+
+/// A pull request ref written as `pull/<number or expression>/head` (or
+/// `/merge`), the refspec commonly fetched instead of `refs/pull/`.
+fn shorthand_pr_ref(normalized: &str) -> Option<String> {
+    let bytes = normalized.as_bytes();
+    let mut from = 0;
+    while let Some(relative) = normalized[from..].find("pull/") {
+        let start = from + relative;
+        let before_ok = start == 0
+            || !matches!(
+                bytes[start - 1],
+                b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'/'
+            );
+        if before_ok {
+            let rest = &normalized[start + 5..];
+            for (suffix, label) in [("/head", "pull/<n>/head"), ("/merge", "pull/<n>/merge")] {
+                if let Some(pos) = rest.find(suffix) {
+                    let after = rest.as_bytes().get(pos + suffix.len()).copied();
+                    let end_ok = after.is_none_or(|b| !is_ident_byte(b));
+                    if pos > 0 && end_ok {
+                        return Some(label.to_string());
+                    }
+                }
+            }
+        }
+        from = start + 5;
+    }
+    None
+}
+
+fn fetch_pr_ref(args: &str) -> Option<String> {
+    if let Some(reference) = first_pr_ref(args) {
+        return Some(reference.to_string());
+    }
+    let collapsed = args
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    shorthand_pr_ref(&collapsed)
+}
+
+fn fetch_reference(text: &str) -> Option<String> {
+    for command in shell_commands(text) {
+        let tokens: Vec<&str> = command.split_whitespace().collect();
+        let Some(git_pos) = tokens.iter().position(|t| *t == "git") else {
+            continue;
+        };
+        let Some(fetch_pos) = tokens[git_pos + 1..].iter().position(|t| *t == "fetch") else {
+            continue;
+        };
+        let args = tokens[git_pos + 1 + fetch_pos + 1..].join(" ");
+        if let Some(reference) = fetch_pr_ref(&args) {
+            return Some(reference);
+        }
+    }
+    None
+}
+
 fn run_untrusted_checkout(run: &ScalarValue) -> Option<String> {
     let text = scalar_text(run);
     let words = command_words(&text);
@@ -1227,9 +1499,7 @@ fn run_untrusted_checkout(run: &ScalarValue) -> Option<String> {
     if words.contains("gh pr checkout") {
         parts.push("gh pr checkout".to_string());
     }
-    if words.contains("git fetch")
-        && let Some(reference) = first_pr_ref(&text)
-    {
+    if let Some(reference) = fetch_reference(&text) {
         parts.push(format!("git fetch {reference}"));
     }
     if parts.is_empty() {
@@ -1404,12 +1674,6 @@ fn script_injection_finding(
 
 // ---- rule 3: actions not pinned ----
 
-struct Unpinned {
-    file: String,
-    line: u32,
-    display: String,
-}
-
 fn is_full_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -1442,7 +1706,7 @@ fn unpinned_action(uses: &str) -> Option<String> {
     Some(uses.to_string())
 }
 
-fn collect_unpinned(path: &str, lines: &[Line], out: &mut Vec<Unpinned>) {
+fn collect_unpinned(path: &str, lines: &[Line], lang: Lang, out: &mut Vec<Finding>) {
     let mut i = 0;
     while i < lines.len() {
         let line = &lines[i];
@@ -1450,23 +1714,29 @@ fn collect_unpinned(path: &str, lines: &[Line], out: &mut Vec<Unpinned>) {
             i += 1;
             continue;
         }
-        let mapping = match line.content.strip_prefix('-') {
-            Some(rest) if rest.is_empty() || rest.starts_with([' ', '\t']) => rest,
-            _ => line.content.as_str(),
+        let (mapping, key_indent) = match line_after_dash(line) {
+            Some((prop_indent, rest)) => (rest, prop_indent),
+            None => (line.content.clone(), line.indent),
         };
-        if let Some((key, value)) = split_mapping(mapping) {
+        if let Some((key, value)) = split_mapping(&mapping) {
             if key.eq_ignore_ascii_case("uses") {
                 let cleaned = clean_inline(&value);
                 if unpinned_action(&cleaned).is_some() {
-                    out.push(Unpinned {
-                        file: path.to_string(),
-                        line: line.number,
-                        display: cleaned,
-                    });
+                    let found = base(
+                        &ACTION_NOT_PINNED,
+                        Severity::Low,
+                        lang,
+                        path,
+                        line.number,
+                        &cleaned,
+                    )
+                    .evidence(&format!("{path}:{} {cleaned}", line.number))
+                    .fail();
+                    out.push(found);
                 }
             }
             if is_block_scalar(&value) {
-                i = skip_block_scalar(lines, i + 1, line.indent);
+                i = skip_block_scalar(lines, i + 1, key_indent);
                 continue;
             }
         }
@@ -1474,24 +1744,33 @@ fn collect_unpinned(path: &str, lines: &[Line], out: &mut Vec<Unpinned>) {
     }
 }
 
-fn not_pinned_finding(unpinned: &[Unpinned], lang: Lang) -> Finding {
-    let first = &unpinned[0];
-    let mut builder = base(
-        &ACTION_NOT_PINNED,
+fn not_pinned_finding(places: &[Finding], lang: Lang) -> Finding {
+    let first = &places[0];
+    let location = first.location.clone().unwrap_or(Location {
+        file: String::new(),
+        line: 1,
+        column: 1,
+        snippet: Vec::new(),
+    });
+    let mut builder = Finding::new(
+        ACTION_NOT_PINNED.id,
+        Area::Code,
+        Category::SupplyChain,
         Severity::Low,
-        lang,
-        &first.file,
-        first.line,
-        &first.display,
-    );
-    for item in unpinned.iter().take(MAX_ACTION_EVIDENCE) {
-        builder = builder.evidence(&format!("{}:{} {}", item.file, item.line, item.display));
+        Exposure::Repo,
+        pick(ACTION_NOT_PINNED.title, lang),
+    )
+    .describe(pick(ACTION_NOT_PINNED.description, lang))
+    .fix(pick(ACTION_NOT_PINNED.remediation, lang))
+    .cwe(ACTION_NOT_PINNED.cwe)
+    .place(location);
+    for place in places.iter().take(MAX_ACTION_EVIDENCE) {
+        if let Some(evidence) = place.evidence.first() {
+            builder = builder.evidence(evidence);
+        }
     }
-    if unpinned.len() > MAX_ACTION_EVIDENCE {
-        builder = builder.evidence(&format!(
-            "and {} more",
-            unpinned.len() - MAX_ACTION_EVIDENCE
-        ));
+    if places.len() > MAX_ACTION_EVIDENCE {
+        builder = builder.evidence(&format!("and {} more", places.len() - MAX_ACTION_EVIDENCE));
     }
     builder.fail()
 }

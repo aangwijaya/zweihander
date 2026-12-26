@@ -420,20 +420,20 @@ pub(crate) fn scan_files_with_repo_root(
         suppressed.extend(dropped);
     }
 
-    let workflow_found = workflows::check_workflows(&files, opts.lang);
-    if !workflow_found.is_empty() {
-        let (kept, dropped) = suppress::apply(
-            workflow_found,
-            |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
-            zweiignore,
-        );
-        for finding in &kept {
+    let (workflow_found, workflow_dropped) = workflows::check_workflows_suppressed(
+        &files,
+        opts.lang,
+        |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+        zweiignore,
+    );
+    if !workflow_found.is_empty() || !workflow_dropped.is_empty() {
+        for finding in &workflow_found {
             emit(ScanEvent::Finding {
                 finding: finding.clone(),
             });
         }
-        findings.extend(kept);
-        suppressed.extend(dropped);
+        findings.extend(workflow_found);
+        suppressed.extend(workflow_dropped);
     }
 
     let rls_found = rls::check_rls(&files, opts.lang);
