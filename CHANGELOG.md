@@ -2,7 +2,8 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
-## Unreleased
+## 0.2.7
+2026-12-26
 - `zwei` kini juga memindai Host kalau `zwei-host` terpasang (Linux, bukan WSL), dalam satu Report dan satu progres dengan Code dan Coding Agents. Tanpa root dan tanpa pernah memanggil `sudo`; di TUI, `R` memindai ulang dengan root. `--no-host` mengeluarkan Host
 - CI: `zwei --fail-on` ikut menghitung Finding Host kalau `zwei-host` terpasang, jadi exit code bisa berubah; pakai `--no-host` untuk hasil seperti sebelumnya. `zwei code` tidak berubah
 - `zwei-host` yang belum terpasang hanya memberi satu baris cara memasangnya. Kalau ditolak atau gagal, Area lain tetap dilaporkan, alasannya ditampilkan, dan exit code-nya 3
