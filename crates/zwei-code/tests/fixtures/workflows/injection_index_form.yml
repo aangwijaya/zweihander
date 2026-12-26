@@ -1,0 +1,7 @@
+name: index form
+on: issues
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event['issue'][ 'title' ] }} ${{ github['head_ref'] }}"

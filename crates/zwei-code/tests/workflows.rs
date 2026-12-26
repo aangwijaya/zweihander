@@ -300,6 +300,8 @@ fn checkout_rules_cover_versions_events_and_assumptions() {
     for name in [
         "untrusted_checkout_repository.yml",
         "untrusted_checkout_workflow_run.yml",
+        "untrusted_checkout_head_branch.yml",
+        "untrusted_checkout_index_form.yml",
         "untrusted_checkout_refs_pull.yml",
     ] {
         let found = scan_fixture(name);
@@ -346,6 +348,7 @@ fn run_based_untrusted_checkout_is_medium_confidence() {
         "run_gh_pr_checkout.yml",
         "run_git_fetch_pr.yml",
         "run_git_fetch_pull_shorthand.yml",
+        "run_checkout_after_hash_in_quotes.yml",
     ] {
         let found = scan_fixture(name);
         let checkout = only(&found, UNTRUSTED_CHECKOUT_ID);
@@ -357,8 +360,25 @@ fn run_based_untrusted_checkout_is_medium_confidence() {
         scan_fixture("run_git_fetch_safe.yml").is_empty(),
         "a fetch of main is not a pull request ref"
     );
-    let safe = scan_fixture("run_git_fetch_safe_api.yml");
-    assert!(safe.is_empty(), "{safe:#?}");
+    for safe in [
+        "run_git_fetch_safe_api.yml",
+        "run_checkout_in_shell_comment.yml",
+        // `pull_request` from a fork has no secrets.
+        "run_gh_pr_checkout_pull_request.yml",
+        "run_git_fetch_pr_pull_request.yml",
+    ] {
+        let found = scan_fixture(safe);
+        assert!(found.is_empty(), "{safe}: {found:#?}");
+    }
+}
+
+#[test]
+fn index_form_of_an_expression_is_the_same_value() {
+    let found = scan_fixture("injection_index_form.yml");
+    assert_eq!(
+        only(&found, SCRIPT_INJECTION_ID).evidence,
+        ["run: github.event.issue.title", "run: github.head_ref"]
+    );
 }
 
 #[test]

@@ -1264,11 +1264,31 @@ fn checkout_finding(
     Some(builder.fail())
 }
 
+/// `s` in lower case without whitespace, with `['name']` written as `.name`:
+/// GitHub reads both forms of an expression the same way.
 fn squash(s: &str) -> String {
-    s.chars()
+    let text = s
+        .chars()
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(open) = rest.find("['") {
+        let name = &rest[open + 2..];
+        let end = name.bytes().take_while(|b| is_ident_byte(*b)).count();
+        out.push_str(&rest[..open]);
+        if end > 0 && name[end..].starts_with("']") {
+            out.push('.');
+            out.push_str(&name[..end]);
+            rest = &name[end + 2..];
+        } else {
+            out.push_str("['");
+            rest = name;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -1492,8 +1512,30 @@ fn fetch_reference(text: &str) -> Option<String> {
     None
 }
 
+/// `text` without shell comments: a `#` at the start of a word, outside quotes.
+fn without_shell_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut quote = None;
+        let mut before = ' ';
+        let end = line.char_indices().find_map(|(at, c)| {
+            match quote {
+                Some(q) if c == q && before != '\\' => quote = None,
+                None if matches!(c, '"' | '\'') && before != '\\' => quote = Some(c),
+                None if c == '#' && before.is_whitespace() => return Some(at),
+                _ => {}
+            }
+            before = c;
+            None
+        });
+        out.push_str(&line[..end.unwrap_or(line.len())]);
+        out.push('\n');
+    }
+    out
+}
+
 fn run_untrusted_checkout(run: &ScalarValue) -> Option<String> {
-    let text = scalar_text(run);
+    let text = without_shell_comments(&scalar_text(run));
     let words = command_words(&text);
     let mut parts = Vec::new();
     if words.contains("gh pr checkout") {
@@ -1592,11 +1634,7 @@ fn is_free_text_path(path: &str) -> bool {
 }
 
 fn free_text_paths(inner: &str) -> Vec<String> {
-    let norm: String = inner
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let norm = squash(inner);
     let bytes = norm.as_bytes();
     let mut out = Vec::new();
     let mut from = 0;
