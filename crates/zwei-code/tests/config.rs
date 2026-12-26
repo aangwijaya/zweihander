@@ -538,8 +538,14 @@ fn open_webui_auth_disabled_flags_off_values_and_ignores_safe_forms() {
             "docker-compose.vulnerable-mapping-false.yml",
             "docker-compose.yml",
         ),
+        (
+            "docker-compose.vulnerable-quoted-list-comment.yml",
+            "docker-compose.yml",
+        ),
         ("dotenv.vulnerable-zero.env", ".env"),
         ("dotenv.vulnerable-empty.env", ".env"),
+        ("dotenv.vulnerable-no.env", ".env"),
+        ("dotenv.vulnerable-off.env", ".env"),
     ];
     for (name, path) in vulnerable {
         let found = scan_fixture("open_webui_auth_disabled", name, path);
@@ -682,6 +688,12 @@ fn local_ai_rule_fixtures_give_the_same_result_through_scan_files_with_crlf() {
         ),
         (
             "open_webui_auth_disabled",
+            "docker-compose.vulnerable-quoted-list-comment.yml",
+            "docker-compose.yml",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
             "dotenv.vulnerable-zero.env",
             ".env",
             OPEN_WEBUI_AUTH,
@@ -689,6 +701,18 @@ fn local_ai_rule_fixtures_give_the_same_result_through_scan_files_with_crlf() {
         (
             "open_webui_auth_disabled",
             "dotenv.vulnerable-empty.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-no.env",
+            ".env",
+            OPEN_WEBUI_AUTH,
+        ),
+        (
+            "open_webui_auth_disabled",
+            "dotenv.vulnerable-off.env",
             ".env",
             OPEN_WEBUI_AUTH,
         ),
