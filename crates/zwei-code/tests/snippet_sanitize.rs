@@ -1283,3 +1283,63 @@ fn a_url_password_is_in_no_part_of_the_report() {
         assert!(!output.contains("url_pw"), "password in a report");
     }
 }
+
+#[test]
+fn masks_the_password_after_a_short_flag_of_a_known_command() {
+    assert_cases(&[
+        (
+            "mysql",
+            "exec(`mysql -u root -pFAKEpw7 ${db}`)",
+            "exec(`mysql -u root -p…(7) ${db}`)",
+        ),
+        (
+            "mysqldump, quoted",
+            "mysqldump -p'FAKE pw 8' db",
+            "mysqldump -p'…(9)' db",
+        ),
+        (
+            "digits",
+            "mariadb -p123456 -h host",
+            "mariadb -p…(6) -h host",
+        ),
+        (
+            "sshpass",
+            "sshpass -p FAKEpw7 ssh h",
+            "sshpass -p …(7) ssh h",
+        ),
+        (
+            "redis-cli",
+            "redis-cli -h h -a FAKEpw7 ping",
+            "redis-cli -h h -a …(7) ping",
+        ),
+        (
+            "mongosh",
+            "mongosh -u a -p FAKEpw7 db",
+            "mongosh -u a -p …(7) db",
+        ),
+        (
+            "curl",
+            "curl -s -u admin:FAKEpw7 https://h",
+            "curl -s -u admin:…(7) https://h",
+        ),
+        (
+            "curl, long flag and quotes",
+            "curl --user 'admin:FAKEpw7' https://h",
+            "curl --user 'admin:…(7)' https://h",
+        ),
+    ]);
+    for readable in [
+        "mysql -u root -p db",
+        "mysql -P3306 -h host",
+        "mysql -p$PASS db",
+        "mysql -p${PASS} db",
+        "mysql --protocol=tcp",
+        "mkdir -p FAKE/dir",
+        "docker run -p 8080:80 nginx",
+        "mysql -u root db | grep -pattern",
+        "curl -u admin https://h",
+        "curl -s https://h:8080/x",
+    ] {
+        assert_eq!(sanitize_line(readable), readable);
+    }
+}

@@ -92,6 +92,23 @@ fn install_can_change_versions_fires_on_ci_and_dockerfile() {
             "install_can_change_versions/Dockerfile.npm-install-flags",
             "Dockerfile",
         ),
+        // npm ignores the flag, so the versions can still change.
+        (
+            "install_can_change_versions/Dockerfile.npm-frozen",
+            "Dockerfile",
+        ),
+        (
+            "install_can_change_versions/Dockerfile.yarn-bare",
+            "Dockerfile",
+        ),
+        (
+            "install_can_change_versions/Dockerfile.after-and",
+            "Dockerfile",
+        ),
+        (
+            "install_can_change_versions/Dockerfile.mount-cache",
+            "Dockerfile",
+        ),
         (
             "install_can_change_versions/ci.yml",
             ".github/workflows/ci.yml",
@@ -121,8 +138,12 @@ fn install_can_change_versions_ignores_safe_forms() {
             "Dockerfile",
         ),
         (
-            "install_can_change_versions/Dockerfile.npm-frozen",
+            "install_can_change_versions/Dockerfile.not-an-install",
             "Dockerfile",
+        ),
+        (
+            "install_can_change_versions/setup_node_cache.yml",
+            ".github/workflows/ci.yml",
         ),
         (
             "install_can_change_versions/Dockerfile.yarn-immutable",

@@ -417,6 +417,7 @@ fn compose_docker_socket_flags_short_and_long_volumes() {
     for name in [
         "docker-compose.vulnerable-short.yml",
         "docker-compose.vulnerable-long.yml",
+        "docker-compose.vulnerable-run.yml",
     ] {
         let vuln = scan_fixture("compose_docker_socket", name, "docker-compose.yml");
         assert_eq!(of_rule(&vuln, COMPOSE_SOCKET).len(), 1, "{name}: {vuln:#?}");
@@ -527,6 +528,7 @@ fn spring_actuator_exposed_flags_properties_and_yaml_forms() {
         ),
         ("application-vulnerable.yml", "application.yml"),
         ("application-vulnerable-env.yml", "application.yml"),
+        ("application-vulnerable-heapdump.yml", "application.yml"),
     ] {
         let vuln = scan_fixture("spring_actuator_exposed", name, path);
         assert_eq!(

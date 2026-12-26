@@ -14,10 +14,14 @@ severity = "low"
 confidence = "medium"
 exposure = "repo"
 files = ["Dockerfile", "Dockerfile.*", "*.Dockerfile", ".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml"]
-allow = ['''--(?:frozen-lockfile|immutable)\b''']
-pattern = '''(?m)\b(?:npm[ \t]+(?:install|i)|yarn(?:[ \t]+install)?)(?:[ \t]+--?[\w-]+(?:=\S+)?)*[ \t]*(?:$|&&|;|\\|\|)'''
+# npm has no such flag, so only yarn is let through.
+allow = ['''\byarn\b[^\n]*--(?:frozen-lockfile|immutable|version|help)\b''']
+# Only where a command starts, so `cache: yarn` and `npm install -g yarn` do not
+# count. A bare `yarn` in a list may be a build matrix, so it needs `run:`,
+# `RUN`, `&&`, `;` or a line of its own.
+pattern = '''(?m)(?:^[ \t]*(?:-[ \t]+)?(?:(?:RUN|run:)[ \t]+(?:--\S+[ \t]+)*)?|&&[ \t]*|;[ \t]*)(?:npm[ \t]+(?:install|i)|yarn[ \t]+install)(?:[ \t]+--?[\w-]+(?:=\S+)?)*[ \t]*(?:$|&&|;|\\|\|)|(?:^[ \t]*(?:(?:-[ \t]+)?run:[ \t]+|RUN[ \t]+(?:--\S+[ \t]+)*)?|&&[ \t]*|;[ \t]*)yarn(?:[ \t]+--[\w-]+(?:=\S+)?)*[ \t]*(?:$|&&|;|\\|\|)'''
 cwe = ["CWE-829"]
 source = "https://docs.npmjs.com/cli/v10/commands/npm-ci; https://yarnpkg.com/cli/install"
 message = { en = "Dependency install can change resolved versions", id = "Instalasi dependency bisa mengubah versi yang dipakai" }
-remediation = { en = "Use a frozen lockfile install (`npm ci`, `npm install --frozen-lockfile`, `yarn install --immutable`) in CI and Dockerfiles.", id = "Gunakan instalasi lockfile beku (`npm ci`, `npm install --frozen-lockfile`, `yarn install --immutable`) di CI dan Dockerfile." }
+remediation = { en = "Use a frozen lockfile install (`npm ci`, `yarn install --immutable`, or `--frozen-lockfile` in Yarn 1) in CI and Dockerfiles.", id = "Gunakan instalasi lockfile beku (`npm ci`, `yarn install --immutable`, atau `--frozen-lockfile` di Yarn 1) di CI dan Dockerfile." }
 description = { en = "Installing without a frozen lockfile can resolve newer versions than the ones reviewed or tested.", id = "Instalasi tanpa lockfile beku bisa memakai versi lebih baru daripada yang sudah ditinjau atau diuji." }

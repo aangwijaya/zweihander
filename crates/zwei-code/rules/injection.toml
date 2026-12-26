@@ -18,7 +18,8 @@ severity = "high"
 confidence = "low"
 exposure = "internet"
 files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.py"]
-pattern = '''\b(?:exec|execSync|execAsync)\(\s*`[^`]*\$\{|\bos\.(?:system|popen)\(\s*(?:f["']|["'][^"'\n]*["']\s*(?:%|\+|\.format\())|\bsubprocess\.\w+\(\s*f["'][^\n]*\bshell\s*=\s*True\b'''
+# `.exec(` alone is mostly `RegExp.exec`, so it needs the usual module names.
+pattern = '''(?:(?m:^)|[^.\w$\n])exec\(\s*`[^`]*\$\{|\b(?:child_process|childProcess|cp)\.exec\(\s*`[^`]*\$\{|\b(?:execSync|execAsync)\(\s*`[^`]*\$\{|\bos\.(?:system|popen)\(\s*(?:f["']|["'][^"'\n]*["']\s*(?:%|\+|\.format\())|\bsubprocess\.\w+\(\s*f["'][^\n]*\bshell\s*=\s*True\b'''
 cwe = ["CWE-78"]
 source = "https://nodejs.org/api/child_process.html; https://docs.python.org/3/library/subprocess.html"
 message = { en = "Shell command is built from a variable", id = "Perintah shell disusun dari variabel" }

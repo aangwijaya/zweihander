@@ -111,6 +111,14 @@ fn shell_command_from_variable_fires_on_js_and_python_forms() {
             "src/run.js",
         ),
         (
+            "shell_command_from_variable/js_child_process_exec_vulnerable.js",
+            "src/run.js",
+        ),
+        (
+            "shell_command_from_variable/js_await_exec_vulnerable.js",
+            "src/run.js",
+        ),
+        (
             "shell_command_from_variable/js_execsync_vulnerable.js",
             "src/run.js",
         ),
@@ -302,4 +310,15 @@ fn crlf_gives_the_same_result_as_lf() {
     assert!(lf.findings.iter().any(|f| f.rule_id == SQL));
     assert_eq!(lf.findings, crlf.findings, "Findings differ");
     assert_eq!(lf.suppressed, crlf.suppressed, "Suppressions differ");
+}
+
+/// The call starts where the evidence says, not on the line before.
+#[test]
+fn shell_finding_points_at_the_call() {
+    let found = scan(
+        "shell_command_from_variable/js_exec_vulnerable.js",
+        "src/run.js",
+    );
+    let shell = found.iter().find(|f| f.rule_id == SHELL).expect("Finding");
+    assert_eq!(shell.location.as_ref().expect("location").line, 3);
 }

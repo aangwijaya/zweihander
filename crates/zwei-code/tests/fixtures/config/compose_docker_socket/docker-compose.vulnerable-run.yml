@@ -1,0 +1,5 @@
+services:
+  agent:
+    image: example/agent
+    volumes:
+      - /run/docker.sock:/var/run/docker.sock:ro
