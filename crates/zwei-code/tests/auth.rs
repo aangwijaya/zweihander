@@ -400,6 +400,22 @@ fn token_cookie_readable_by_scripts_fires_on_each_form() {
             "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
             "src/app.js",
         ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_keys_after_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_value_after_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_value_after_one_line_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_value_after_multiline_vulnerable.py",
+            "app.py",
+        ),
     ] {
         assert_fires(TOKEN_COOKIE, name, path);
     }
@@ -672,6 +688,26 @@ fn token_cookie_values_are_masked_everywhere() {
             "src/app.js",
             "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
             "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookie_session_keys_after_vulnerable.js",
+            "FAKEsigningkeyEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/object_form_value_after_vulnerable.js",
+            "FAKEcookievalueEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_value_after_one_line_vulnerable.py",
+            "FAKEcookievalueEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_value_after_multiline_vulnerable.py",
+            "FAKEcookievalueEXAMPLE123",
         ),
     ];
     for &(path, name, value) in cases {
