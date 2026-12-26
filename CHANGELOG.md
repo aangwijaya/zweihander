@@ -2,10 +2,18 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
-## Unreleased
-- AI leak: `ai_leak.gitignore_env` dan `ai_leak.gitignore_agent_history` hanya berjalan di root repo git; folder tanpa `.git` dan subfolder repo tidak lagi mendapat Finding. Riwayat Coding Agent berstatus `info` kalau repo tidak punya jejak aider atau SpecStory, dan gagal Medium kalau ada. Di web, root dengan `.git` atau `.gitignore` dianggap repo
-- Supply chain: workflow GitHub Actions di `.github/workflows/*.yml` dan `*.yaml` kini diperiksa tanpa crate YAML. Tiga Rule baru: `supply_chain.workflow_untrusted_checkout` (High) untuk checkout kode PR di workflow dengan `pull_request_target`, `workflow_run`, atau `issue_comment`, `supply_chain.workflow_script_injection` (High, Medium untuk `pull_request`/`push` saja) untuk teks bebas di `${{ }}` dalam `run:` atau `script:`, dan `supply_chain.action_not_pinned` (Low, satu Finding per repo) untuk action pihak ketiga yang tidak dipatok ke SHA penuh. Nilai lewat `env:` tetap aman, dan hasil CRLF sama dengan LF
-- Supply chain: `supply_chain.dependency_from_url` (Medium, CWE-829) menandai dependency dari URL git atau tarball tanpa SHA commit penuh di `package.json` dan `requirements*.txt`, dan `supply_chain.lockfile_missing` (Low, CWE-1357) menandai `package.json` ber-dependency tanpa lockfile di folder itu atau di atasnya. Lockfile yang dilewati walk tetap dihitung hadir, walk yang kena limit tidak melaporkan lockfile hilang, dan token di URL disamarkan dari evidence
+## 0.2.8
+2026-12-27
+- CI: ada 24 Rule baru untuk kode, dan yang High bisa membuat `zwei --fail-on high` gagal di repo yang sebelumnya lulus. Fingerprint Finding lama tidak berubah, jadi baseline lama tetap berlaku
+- Supply chain, GitHub Actions: checkout kode PR di workflow yang memegang secret (High), teks bebas dari PR atau issue di dalam `run:` atau `script:` (High, Medium kalau hanya `pull_request` atau `push`), dan action pihak ketiga yang tidak dipatok ke SHA penuh (Low, satu Finding per repo)
+- Supply chain, dependency: sumber dari URL git atau tarball tanpa SHA penuh di `package.json` dan `requirements*.txt` (Medium), `package.json` tanpa lockfile (Low), serta `npm install`, `yarn install`, dan sejenisnya tanpa lockfile beku di CI dan Dockerfile (Low)
+- Auth: JWT dengan algoritma `none`, CORS semua origin bersama cookie, serta secret `express-session` dan Django `SECRET_KEY` di kode (High); pemeriksaan JWT yang dimatikan, serta cookie session atau token dengan `httpOnly` yang dimatikan (Medium)
+- Injection: perintah shell dan query SQL yang disusun dari string dengan variabel (High)
+- Crypto: verifikasi TLS yang dimatikan, serta `Math.random()` atau `random` untuk token, OTP, atau ID (Medium)
+- Config: docker-compose dengan `privileged`, socket Docker, atau capability berbahaya di `cap_add`, dan Spring Actuator yang terbuka (High); debugger Flask (Medium); `ALLOWED_HOSTS` Django untuk semua host (Low). Mode debug di dalam folder `settings/` kini ditemukan di folder mana pun
+- AI lokal: port Ollama 11434 yang dipublikasikan ke semua interface dan `WEBUI_AUTH` yang dimatikan di Open WebUI (High). Host Scanner kini mengenali Ollama yang listen di alamat non-loopback
+- AI leak: `.gitignore` hanya diperiksa di root repo git, dan riwayat Coding Agent hanya gagal kalau repo punya jejaknya; selain itu statusnya `info`
+- Keamanan laporan: password di URL (`scheme://user:password@host`), token di URL dependency, nilai cookie session yang ditulis di kode, dan password setelah flag pendek perintah yang dikenal (`mysql -p`, `curl -u`) kini disamarkan
 
 ## 0.2.7
 2026-12-26
