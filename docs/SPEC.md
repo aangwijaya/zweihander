@@ -111,7 +111,7 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`. Laporan versi lama tetap bisa dibaca (`--report`, `--baseline`); laporan dari versi yang lebih baru ditolak dengan exit code 3.
 
 ```rust
-pub const REPORT_VERSION: u32 = 2;   // 2: Coverage di Target::Codebase
+pub const REPORT_VERSION: u32 = 2;   // 2: Coverage di Target::Codebase; M7P menaikkannya ke 3 (field bertanda v3)
 
 #[serde(rename_all = "lowercase")]
 pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
@@ -169,6 +169,7 @@ pub struct Finding {
     pub owasp: Vec<String>,          // mis. ["A07:2021", "LLM01:2025"], opsional
     pub cvss: Option<String>,        // vektor CVSS v3.1 base, ditampilkan sebagai estimasi
     pub needs_root: bool,
+    #[serde(default)] pub service: Option<String>, // v3: layanan yang dimaksud, kata tetap: postgres, mysql, redis, mongodb, elasticsearch, memcached, docker_api
 }
 
 pub struct HttpEvidence {
@@ -203,10 +204,14 @@ pub struct AttackStep {
     pub fingerprints: Vec<String>,  // Finding pendukung
     pub gains: String,              // kemampuan yang didapat, mis. "cred.db"
     pub technique: String,          // MITRE ATT&CK, mis. "T1552.001"
+    #[serde(default)] pub text: String,       // v3: satu kalimat untuk manusia
 }
 
 pub struct AttackPath {
-    pub id: String, pub entry: Exposure, pub target_asset: String,
+    pub id: String,                 // tetap antar-scan: "<jenis>:<aset>" atau "<jenis>:<aset>:<hostname>"
+    pub entry: Exposure, pub target_asset: String,
+    pub title: String, pub attacker: String,          // v3
+    pub missing_control: String, pub impact: String,  // v3
     pub steps: Vec<AttackStep>, pub score: u8, pub confidence: Confidence,
     pub break_here: String,         // langkah termurah untuk memutus jalur
     pub assumptions: Vec<String>,   // v3: hubungan antar-Finding yang tidak bisa dipastikan
@@ -635,7 +640,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 - **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
 - **Konteks dan supresi:** kalau ada `applied_context` atau `suppressed`, header menampilkan penanda kecil, dan `?` menampilkan daftarnya.
 - **Coverage:** kalau scan Code Partial, header menampilkan `partial`, dan `?` menampilkan jumlah dan daftar file yang terlewat. Teks dan Markdown selalu menampilkan Coverage.
-- **Attack paths (M7P):** tab baru, lihat Jalur serangan.
+- **Attack paths (M7P):** baris `4 Attack paths` di View. Panel Findings menampilkan daftar jalur, dan Detail menampilkan lima bagiannya sebagai rantai vertikal. `Enter` pada satu langkah membuka Finding pendukungnya.
 
 **Keybindings**
 
@@ -645,7 +650,7 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 | `←` `→` / `h` `l`, `Tab` | Pindah panel: View, Findings, Detail. `Tab` berputar |
 | `Enter` | Masuk lebih dalam. Di View: buka-tutup Area atau pindah ke Findings; di Findings dan Detail: popup detail |
 | `Esc` | Kembali satu langkah: tutup popup, lalu hapus pencarian, lalu pindah ke panel di kirinya |
-| `1` `2` `3` | Langsung pilih All / Outside / Inside |
+| `1` `2` `3` `4` | Langsung pilih All / Outside / Inside / Attack paths (`4` sejak M7P) |
 | `/` | Mode cari live (rule id, judul, deskripsi, evidence); `Enter` terapkan, `Esc` hapus |
 | `f` | Menu filter: severity minimum, confidence minimum, tampilkan Finding yang lulus (default: disembunyikan), urutan (severity atau Area), dan reset. `↑` `↓` pilih, `←` `→` ubah |
 | `x` | Buka file Finding Code di `$EDITOR +line` (suspend TUI seperti alur sudo). Tanpa shell, dijalankan dari folder home supaya config editor di repo tidak ikut termuat, dan hanya untuk file biasa di dalam repo |
@@ -717,15 +722,18 @@ Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))
 | --- | --- | --- |
 | Secret di repo → akun provider | Secrets untuk cloud, Git host, pembayaran, dan provider LLM | `zwei`, `zwei code` |
 | Password database di repo → isi database | URL database di Secrets + `config.compose_db_port_public`, atau + database di `network.exposed_services` / `firewall.docker_bypass` | `zwei`, `zwei code`; `zwei paths` kalau repo dan server di mesin berbeda |
-| Konten jahat → kredensial di mesin developer | `coding_agents.lethal_trifecta`, diperkuat `ai_leak.instruction_*` | `zwei`, `zwei coding-agents` |
-| Repo yang menjalankan perintah saat dibuka → mesin developer | `ai_leak.repo_open_*` | `zwei`, `zwei code` |
-| Layanan server terbuka → root di server | Docker API di `network.exposed_services` | `zwei`, `zwei host` |
+| Konten jahat → kredensial di mesin developer | `coding_agents.lethal_trifecta` dengan severity High ke atas, diperkuat `ai_leak.instruction_*` | `zwei`, `zwei coding-agents` |
+| Repo yang menjalankan perintah saat dibuka → mesin developer | `ai_leak.repo_open_network`, `ai_leak.repo_open_download_run` | `zwei`, `zwei code` |
+| Layanan server terbuka → root di server | Docker API tanpa verifikasi TLS (Critical) di `network.exposed_services` | `zwei`, `zwei host` |
 | Kontributor luar → secret di CI | `supply_chain.workflow_untrusted_checkout`, `supply_chain.workflow_script_injection` dengan severity High | `zwei`, `zwei code` |
 
 - Hanya Finding berstatus gagal yang dipakai. Finding yang disupresi, dilewati, atau lulus tidak pernah membentuk Attack Path.
+- Password database hanya dirangkai dengan port layanan yang sama (`Finding.service`), misalnya URL `postgres://` dengan PostgreSQL yang terbuka.
 - Hubungan antara repo dan host tidak bisa dipastikan, jadi jalurnya membawa Assumption "this repo runs on this host" dan confidence turun satu tingkat. `runs_this_repo = true` menghapus Assumption itu, `false` menghapus jalurnya. Keduanya tercatat di `applied_context`.
 - Setiap jalur selalu punya lima bagian: penyerang, langkah, kontrol yang hilang, dampak, dan "putus di sini".
 - Laporan memuat daftar **"Pertanyaan untuk pemilik"**: setiap Assumption dari Finding gagal dan Attack Path ditulis satu kali, dengan jumlah Finding yang bergantung padanya dan setelan `zwei.toml` yang menjawabnya kalau ada.
+- Confidence jalur adalah yang terendah di antara langkahnya. Kalau satu langkah didukung beberapa Finding, yang dipakai adalah yang tertinggi. Skor = dampak (1–10) × kemudahan (1–10), dan kedua angkanya ditulis di aturan.
+- Dengan `--baseline`, jalur dirangkai dulu dari semua Finding gagal, lalu hanya ditampilkan kalau minimal satu pendukungnya tidak ada di baseline.
 - Attack Path tidak mengubah severity Finding, exit code, `--fail-on`, atau SARIF. Markdown memuat 5 jalur teratas tanpa Fingerprint.
 
 **Membandingkan dua Report (`zwei diff`).** Finding dicocokkan lewat Fingerprint, dan hasilnya salah satu dari empat:
@@ -737,7 +745,7 @@ Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))
 
 Untuk secret, closed berarti nilainya tidak ada lagi di file, bukan bahwa secret-nya sudah aman: nilainya bisa masih ada di riwayat git. Karena itu closed untuk Secrets selalu disertai pengingat untuk merotasi.
 
-Attack Path disebut closed hanya kalau minimal satu Finding pendukungnya closed dan jalurnya tidak terbentuk lagi. Report untuk Target yang berbeda ditolak dengan exit code 2. Exit code `zwei diff` adalah 0 walaupun ada Finding baru.
+Attack Path disebut closed hanya kalau minimal satu Finding pendukungnya closed dan jalurnya tidak terbentuk lagi. Report untuk host, user, atau akun yang berbeda, atau tanpa satu pun jenis Target yang sama, ditolak dengan exit code 2. Path repo yang berbeda hanya diberi catatan, karena repo yang sama bisa berada di folder lain di CI. Exit code `zwei diff` adalah 0 walaupun ada Finding baru.
 
 Rancangan lengkapnya:
 
@@ -1027,7 +1035,7 @@ Dirilis sebagai v0.3.0. Tanpa jaringan dan tanpa Rule baru.
 - [ ] `zwei diff` membedakan closed, open, new, dan unknown; setiap penyebab unknown punya fixture.
 - [ ] `REPORT_VERSION` 3 mencatat pemakaian `--baseline` dan Assumption pada Attack Path. Laporan versi 1 dan 2 tetap bisa dibuka, dan `zwei diff` memberi tahu kalau Report lama tidak mencatat pemakaian `--baseline`.
 - [ ] "Pertanyaan untuk pemilik" di teks, Markdown, dan TUI.
-- [ ] Tab "Attack paths" di TUI, dan 5 jalur teratas di Markdown tanpa Fingerprint.
+- [ ] Baris "Attack paths" di TUI, dan 5 jalur teratas di Markdown tanpa Fingerprint.
 - [ ] Demo: satu repo contoh dengan secret palsu, dari jalur yang terbentuk sampai `zwei diff` menyatakannya closed.
 
 **M8 — Mode SSH**
