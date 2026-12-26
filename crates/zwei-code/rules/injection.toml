@@ -1,0 +1,40 @@
+# Rule Injection for Area Code (category `injection`).
+#
+# Shell commands and SQL queries built by interpolating variables into a
+# string, from M7B. Regex cannot follow data flow, so these Rules match the
+# shape of the call and report low confidence.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "injection.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/injection.
+#
+# Deliberately left out: `innerHTML`, `{@html}` and `dangerouslySetInnerHTML`
+# fire in 50 files of the real projects; they wait for an AST.
+
+[[rule]]
+id = "injection.shell_command_from_variable"
+category = "injection"
+severity = "high"
+confidence = "low"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.py"]
+pattern = '''\b(?:exec|execSync|execAsync)\(\s*`[^`]*\$\{|\bos\.(?:system|popen)\(\s*(?:f["']|["'][^"'\n]*["']\s*(?:%|\+|\.format\())|\bsubprocess\.\w+\(\s*f["'][^\n]*\bshell\s*=\s*True\b'''
+cwe = ["CWE-78"]
+source = "https://nodejs.org/api/child_process.html; https://docs.python.org/3/library/subprocess.html"
+message = { en = "Shell command is built from a variable", id = "Perintah shell disusun dari variabel" }
+remediation = { en = "Pass arguments as an array to execFile, spawn, or subprocess instead of building a command string.", id = "Kirim argumen sebagai array ke execFile, spawn, atau subprocess alih-alih menyusun string perintah." }
+description = { en = "A variable interpolated into a shell command can inject extra commands when it comes from untrusted input.", id = "Variabel yang disisipkan ke perintah shell bisa menyuntikkan perintah tambahan saat berasal dari input tak tepercaya." }
+
+[[rule]]
+id = "injection.sql_from_variable"
+category = "injection"
+severity = "high"
+confidence = "low"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.py"]
+pattern = '''(?i)\.(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe)\(\s*(?:`\s*(?:select|insert|update|delete)\b[^`]*\$\{|f"{1,3}\s*(?:select|insert|update|delete)\b[^"\n]*\{|f'{1,3}\s*(?:select|insert|update|delete)\b[^'\n]*\{|["']\s*(?:select|insert|update|delete)\b[^"'\n]*["']\s*(?:\+|%\s*[(\w]|\.format\())'''
+cwe = ["CWE-89"]
+source = "https://node-postgres.com/features/queries; https://www.prisma.io/docs/orm/prisma-client/using-raw-sql/raw-queries"
+message = { en = "SQL query is built from a variable", id = "Query SQL disusun dari variabel" }
+remediation = { en = "Use parameterized queries or tagged templates instead of concatenating or formatting values into SQL.", id = "Gunakan query berparameter atau tagged template alih-alih menyambung atau memformat nilai ke SQL." }
+description = { en = "A variable interpolated into SQL can change the query when it comes from untrusted input.", id = "Variabel yang disisipkan ke SQL bisa mengubah query saat berasal dari input tak tepercaya." }

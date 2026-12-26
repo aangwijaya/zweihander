@@ -1,7 +1,9 @@
 # Rule Config for Area Code (category `config`).
 #
 # Debug mode in production config, published source maps, Dockerfile running
-# as root, docker-compose exposing database ports on 0.0.0.0.
+# as root, docker-compose exposing database ports on 0.0.0.0 or the Docker
+# socket, privileged Compose services, Flask debugger, Django ALLOWED_HOSTS
+# wildcard, and exposed Spring actuator endpoints.
 #
 # Same schema as rules/secrets.toml (see the comment block there and
 # "Mesin Rule" in docs/SPEC.md). Ids start with "config.".
@@ -15,7 +17,7 @@ category = "config"
 severity = "medium"
 confidence = "high"
 exposure = "internet"
-files = ["settings.py", "settings/prod*.py", ".env.production", "*.env.production"]
+files = ["settings.py", "**/settings/prod*.py", ".env.production", "*.env.production"]
 pattern = '''(?i)\bDEBUG\s*=\s*(?:true|1)\b'''
 assumption = "this config is used in production"
 cwe = ["CWE-489"]
@@ -79,3 +81,74 @@ cwe = ["CWE-200"]
 message = { en = "Database port is published on all interfaces", id = "Port database dipublikasikan ke semua antarmuka" }
 remediation = { en = "Bind database ports to 127.0.0.1 or expose them only through an internal network.", id = "Ikat port database ke 127.0.0.1 atau hanya ekspos lewat jaringan internal." }
 description = { en = "Anyone on the network can reach the database service directly.", id = "Siapa pun di jaringan bisa menjangkau layanan database langsung." }
+
+[[rule]]
+id = "config.compose_docker_socket"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "local"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+pattern = '''(?m)^[ \t]*(?:-[ \t]*["']?|source:[ \t]*["']?)(?:/var)?/run/docker\.sock\b'''
+cwe = ["CWE-250"]
+source = "https://docs.docker.com/reference/compose-file/services/#volumes"
+message = { en = "Compose service mounts the Docker socket", id = "Service Compose me-mount socket Docker" }
+remediation = { en = "Do not mount /var/run/docker.sock into a container; use a restricted API proxy or a rootless alternative if access is required.", id = "Jangan mount /var/run/docker.sock ke dalam kontainer; gunakan proxy API terbatas atau alternatif rootless jika akses diperlukan." }
+description = { en = "Access to the Docker socket lets the container control the host daemon.", id = "Akses ke socket Docker memungkinkan kontainer mengendalikan daemon host." }
+
+[[rule]]
+id = "config.compose_privileged"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "local"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+pattern = '''(?m)^[ \t]*privileged:[ \t]*["']?true\b'''
+cwe = ["CWE-250"]
+source = "https://docs.docker.com/reference/compose-file/services/#privileged"
+message = { en = "Compose service runs privileged", id = "Service Compose berjalan privileged" }
+remediation = { en = "Remove privileged: true; grant only the specific capabilities or devices the service needs.", id = "Hapus privileged: true; berikan hanya capability atau device spesifik yang dibutuhkan service." }
+description = { en = "A privileged container has almost all host capabilities and weakens container isolation.", id = "Kontainer privileged punya hampir semua capability host dan melemahkan isolasi kontainer." }
+
+[[rule]]
+id = "config.flask_debugger"
+category = "config"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+files = ["*.py"]
+pattern = '''\bapp\.run\([^()\n]*\bdebug\s*=\s*True\b'''
+assumption = "this code runs in production"
+cwe = ["CWE-489"]
+source = "https://flask.palletsprojects.com/en/stable/api/#flask.Flask.run"
+message = { en = "Flask debugger is enabled", id = "Debugger Flask aktif" }
+remediation = { en = "Run with debug off and debug=False in production; use a WSGI server instead of app.run.", id = "Jalankan dengan debug mati dan debug=False di produksi; gunakan server WSGI alih-alih app.run." }
+description = { en = "The Flask debugger exposes an interactive console and tracebacks when reachable.", id = "Debugger Flask membuka konsol interaktif dan traceback saat bisa dijangkau." }
+
+[[rule]]
+id = "config.django_any_host"
+category = "config"
+severity = "low"
+confidence = "high"
+exposure = "internet"
+files = ["settings.py", "**/settings/*.py"]
+pattern = '''(?m)^ALLOWED_HOSTS\s*=\s*\[\s*["']\*["']'''
+cwe = ["CWE-644"]
+source = "https://docs.djangoproject.com/en/stable/ref/settings/#allowed-hosts"
+message = { en = "Django accepts any host", id = "Django menerima host apa pun" }
+remediation = { en = "List the hostnames your site serves in ALLOWED_HOSTS instead of using a wildcard.", id = "Daftar hostname yang dilayani situs di ALLOWED_HOSTS alih-alih memakai wildcard." }
+description = { en = "A wildcard ALLOWED_HOSTS accepts requests for any hostname, enabling host header attacks.", id = "ALLOWED_HOSTS wildcard menerima request untuk hostname apa pun, sehingga membuka serangan host header." }
+
+[[rule]]
+id = "config.spring_actuator_exposed"
+category = "config"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+files = ["application*.properties", "application*.yml", "application*.yaml"]
+pattern = '''(?m)^[ \t]*management\.endpoints\.web\.exposure\.include[ \t]*[=:][^\n]*(?:\*|\benv\b|\bheapdump\b)|^[ \t]*exposure:[ \t]*\r?\n[ \t]+include:[^\n]*(?:\*|\benv\b|\bheapdump\b)'''
+cwe = ["CWE-200"]
+source = "https://docs.spring.io/spring-boot/reference/actuator/endpoints.html"
+message = { en = "Spring actuator exposes sensitive endpoints", id = "Actuator Spring mengekspos endpoint sensitif" }
+remediation = { en = "Expose only the actuator endpoints you need (for example health) and restrict them to internal access.", id = "Ekspos hanya endpoint actuator yang dibutuhkan (misalnya health) dan batasi ke akses internal." }
+description = { en = "Exposing env, heapdump, or all actuator endpoints leaks configuration and memory contents.", id = "Mengekspos env, heapdump, atau semua endpoint actuator membocorkan konfigurasi dan isi memori." }

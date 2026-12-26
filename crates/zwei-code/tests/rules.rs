@@ -20,7 +20,7 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-const EMBEDDED_FILES: [&str; 7] = [
+const EMBEDDED_FILES: [&str; 9] = [
     "secrets.toml",
     "client.toml",
     "config.toml",
@@ -28,6 +28,8 @@ const EMBEDDED_FILES: [&str; 7] = [
     "llm-app.toml",
     "crypto.toml",
     "auth.toml",
+    "injection.toml",
+    "supply-chain.toml",
 ];
 
 fn expected_embedded_ids() -> Vec<String> {

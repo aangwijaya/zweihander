@@ -1,0 +1,23 @@
+# Rule Supply chain for Area Code (category `supply_chain`).
+#
+# Install commands in CI and Dockerfiles that can resolve versions other than
+# the reviewed lockfile, from M7B.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "supply_chain.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/supply_chain.
+
+[[rule]]
+id = "supply_chain.install_can_change_versions"
+category = "supply_chain"
+severity = "low"
+confidence = "medium"
+exposure = "repo"
+files = ["Dockerfile", "Dockerfile.*", "*.Dockerfile", ".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml"]
+allow = ['''--(?:frozen-lockfile|immutable)\b''']
+pattern = '''(?m)\b(?:npm[ \t]+(?:install|i)|yarn(?:[ \t]+install)?)(?:[ \t]+--?[\w-]+(?:=\S+)?)*[ \t]*(?:$|&&|;|\\|\|)'''
+cwe = ["CWE-829"]
+source = "https://docs.npmjs.com/cli/v10/commands/npm-ci; https://yarnpkg.com/cli/install"
+message = { en = "Dependency install can change resolved versions", id = "Instalasi dependency bisa mengubah versi yang dipakai" }
+remediation = { en = "Use a frozen lockfile install (`npm ci`, `npm install --frozen-lockfile`, `yarn install --immutable`) in CI and Dockerfiles.", id = "Gunakan instalasi lockfile beku (`npm ci`, `npm install --frozen-lockfile`, `yarn install --immutable`) di CI dan Dockerfile." }
+description = { en = "Installing without a frozen lockfile can resolve newer versions than the ones reviewed or tested.", id = "Instalasi tanpa lockfile beku bisa memakai versi lebih baru daripada yang sudah ditinjau atau diuji." }
