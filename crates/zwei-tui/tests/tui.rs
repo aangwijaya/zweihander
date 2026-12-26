@@ -837,7 +837,7 @@ fn fake_repo() -> (Dir, Dir) {
 fn piped_stdout_is_text_without_escape_codes() {
     let (home, repo) = fake_repo();
     let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
-        .arg("--allow-root")
+        .args(["--allow-root", "--no-host"])
         .current_dir(&repo.0)
         .env(zwei_tui::os::HOME, &home.0)
         .stdin(Stdio::null())
@@ -867,7 +867,7 @@ fn run_in_pty(extra: &str) -> Option<(Option<i32>, String)> {
     }
     let (home, repo) = fake_repo();
     let cmd = format!(
-        "stty rows 30 cols 100; exec '{}' --allow-root{extra}",
+        "stty rows 30 cols 100; exec '{}' --allow-root --no-host{extra}",
         env!("CARGO_BIN_EXE_zwei")
     );
     let mut child = Command::new(script)

@@ -35,7 +35,7 @@ pub enum Action {
     None,
     Quit,
     Rescan,
-    /// `R` in `zwei host`: leave the TUI, `sudo -v`, rescan as root.
+    /// `R` when Host is scanned: leave the TUI, `sudo -v`, rescan as root.
     SudoRescan,
     Export(ExportFormat),
     /// Open `file` (the real path, not the escaped one) at `line`.
@@ -159,7 +159,7 @@ pub struct App {
     /// The scanned repo as the header shows it (resolved, `~` for home), when
     /// this session scanned one; a saved Report keeps its own path.
     code_root: Option<String>,
-    /// A live `zwei host` session: `R` rescans with sudo.
+    /// A live session with the Host Scanner: `R` rescans with sudo.
     sudo_rescan: bool,
 
     panel: Panel,
@@ -381,7 +381,8 @@ impl App {
     pub fn set_code_root(&mut self, shown: String) {
         self.code_root = Some(shown);
     }
-    /// Turn on `R` (rescan with sudo); only a live `zwei host` session does.
+    /// Turn on `R` (rescan with sudo); only a live session with the
+    /// Host Scanner does.
     pub fn set_sudo_rescan(&mut self, on: bool) {
         self.sudo_rescan = on;
     }

@@ -62,6 +62,32 @@ impl Trust<'static> {
     }
 }
 
+/// The machine as `zwei` without a subcommand sees it.
+///
+/// [`Machine::system`] is the only one the `zwei` binary uses: no flag or
+/// environment variable changes it. Only tests build another one, with a fake
+/// Host Scanner and a fake `sudo`.
+pub struct Machine<'a> {
+    /// `linux`, `wsl` or `macos`; Host is part of the scan on `linux` only.
+    pub platform: &'a str,
+    /// Look only here for the Host Scanner instead of at [`DEFAULT_PATHS`].
+    pub scanner: Option<&'a Path>,
+    pub trust: Trust<'a>,
+    /// The `sudo` to run.
+    pub sudo: &'a Path,
+}
+
+impl Machine<'static> {
+    pub fn system() -> Machine<'static> {
+        Machine {
+            platform: zwei_coding_agent::platform::detect(),
+            scanner: None,
+            trust: Trust::system(),
+            sudo: Path::new(SUDO),
+        }
+    }
+}
+
 /// Why the Host Scanner cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindError {
@@ -234,7 +260,12 @@ impl Run {
 /// `interactive` false, `sudo -n -v` only checks for cached credentials.
 /// True when sudo is ready.
 pub fn sudo_validate(interactive: bool) -> bool {
-    let mut cmd = Command::new(SUDO);
+    sudo_validate_with(Path::new(SUDO), interactive)
+}
+
+/// [`sudo_validate`] with the `sudo` of a [`Machine`].
+pub(crate) fn sudo_validate_with(sudo: &Path, interactive: bool) -> bool {
+    let mut cmd = Command::new(sudo);
     if !interactive {
         cmd.arg("-n");
     }
@@ -248,7 +279,19 @@ pub fn sudo_validate(interactive: bool) -> bool {
 /// the Report built from them. stdout is read on this thread, stderr on
 /// another one (kept for the error message).
 pub fn run_scanner(run: &Run, emit: &mut dyn FnMut(ScanEvent)) -> Result<Report, String> {
-    let (program, args) = run.argv();
+    run_scanner_with(Path::new(SUDO), run, emit)
+}
+
+/// [`run_scanner`] with the `sudo` of a [`Machine`].
+pub(crate) fn run_scanner_with(
+    sudo: &Path,
+    run: &Run,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, String> {
+    let (mut program, args) = run.argv();
+    if run.sudo {
+        program = sudo.to_path_buf();
+    }
     let mut child = Command::new(&program)
         .args(&args)
         .env_clear()

@@ -17,7 +17,8 @@ pub enum Format {
 /// What `zwei` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// No subcommand: Coding Agents, plus Code when the folder is in a git repo.
+    /// No subcommand: Coding Agents, Code when the folder is in a git repo, and
+    /// Host when the Host Scanner is installed (Linux, not WSL).
     Default,
     /// `zwei code <PATH>`.
     Code { path: PathBuf },
@@ -49,6 +50,8 @@ pub struct Command {
     pub host_scanner: Option<PathBuf>,
     /// `zwei host` only: run the Host Scanner without sudo.
     pub no_sudo: bool,
+    /// `zwei` without subcommand only: leave Host out.
+    pub no_host: bool,
     /// `zwei host` only: `--only` groups, checked against [`crate::host::GROUPS`].
     pub only: Vec<String>,
 }
@@ -93,7 +96,8 @@ pub const HELP: &str = "\
 zwei: security scanner for code, Coding Agents and hosts
 
 USAGE:
-    zwei [OPTIONS]                     scan Coding Agents (and Code in a git repo)
+    zwei [OPTIONS]                     scan Coding Agents, Code in a git repo, and
+                                       Host when zwei-host is installed
     zwei code <PATH> [OPTIONS]         scan a codebase
     zwei coding-agents [OPTIONS]       scan Coding Agents of this user
     zwei host [OPTIONS]                scan this host with the Host Scanner
@@ -114,6 +118,7 @@ OPTIONS:
     --only LIST                        Host groups: accounts,ssh,fs,network,
                                        kernel,firewall,deploy (zwei host)
     --no-sudo                          run the Host Scanner without root
+    --no-host                          leave Host out (zwei without a command)
     -h, --help                         print this help
     -V, --version                      print the version
 
@@ -182,6 +187,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
     let mut host_scanner: Option<PathBuf> = None;
     let mut only: Option<Vec<String>> = None;
     let mut no_sudo = false;
+    let mut no_host = false;
 
     let mut i = 0;
     while i < rest.len() {
@@ -249,6 +255,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
                 set_once(&mut only, "--only", parse_groups(&v)?)?;
             }
             "--no-sudo" => no_sudo = true,
+            "--no-host" => no_host = true,
             "--ssh" | "--remote-path" => {
                 return err(format!("{arg} is not available yet"));
             }
@@ -272,6 +279,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
     let host_options = host_scanner.is_some() || only.is_some() || no_sudo;
     if kind != Kind::Host && host_options {
         return err("--host-scanner, --only and --no-sudo apply only to `zwei host`");
+    }
+    if no_host && kind != Kind::Default {
+        return err("--no-host applies only to `zwei` without a command");
+    }
+    if no_host && report.is_some() {
+        return err("--no-host does not apply to --report");
     }
     if kind == Kind::Host {
         if rules.is_some() {
@@ -343,6 +356,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         shell_history,
         host_scanner,
         no_sudo,
+        no_host,
         only: only.unwrap_or_default(),
     }))
 }

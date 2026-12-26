@@ -26,7 +26,7 @@ use zwei_core::report::{markdown::to_markdown, sarif::to_sarif};
 use zwei_core::{Area, Target};
 
 use cli::{Command, Format, Mode, Parsed};
-use scan::Failure;
+use scan::{Failure, HostScan};
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAIL_ON: u8 = 1;
@@ -35,6 +35,12 @@ pub const EXIT_ERROR: u8 = 3;
 
 /// Run `zwei` with `args` (without the program name); returns the exit code.
 pub fn run(args: &[String]) -> u8 {
+    run_on(args, &host::Machine::system())
+}
+
+/// [`run`] with another [`host::Machine`] for the Host part of `zwei` without
+/// a subcommand; only tests need it.
+pub fn run_on(args: &[String], machine: &host::Machine) -> u8 {
     let command = match cli::parse(args) {
         Ok(Parsed::Run(command)) => command,
         Ok(Parsed::Help) => {
@@ -57,11 +63,11 @@ pub fn run(args: &[String]) -> u8 {
 
     let interactive =
         command.wants_tui() && io::stdout().is_terminal() && io::stdin().is_terminal();
-    if interactive && let Some(code) = tui::run(&command) {
+    if interactive && let Some(code) = tui::run(&command, machine) {
         return code;
     }
 
-    match run_text(&command) {
+    match run_text(&command, machine) {
         Ok(code) => code,
         Err(failure) => {
             eprintln!("{}", failure.message);
@@ -70,7 +76,8 @@ pub fn run(args: &[String]) -> u8 {
     }
 }
 
-fn run_text(command: &Command) -> Result<u8, Failure> {
+fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
+    let mut incomplete = false;
     let mut report = match &command.mode {
         Mode::Report { file } => scan::read_report(file)?,
         Mode::Code { path } => scan::scan_code(
@@ -100,6 +107,13 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
                     command.allow_root,
                     None,
                 )?);
+            }
+            match default_host(command, machine) {
+                Ok(report) => reports.extend(report),
+                Err(why) => {
+                    eprintln!("{why}");
+                    incomplete = true;
+                }
             }
             scan::merge(reports)
         }
@@ -134,12 +148,32 @@ fn run_text(command: &Command) -> Result<u8, Failure> {
         }
     }
 
+    // Before --fail-on: a scan without its Host part must not look finished.
+    if incomplete {
+        return Ok(EXIT_ERROR);
+    }
     if let Some(threshold) = command.fail_on
         && ci::fails(&report, threshold)
     {
         return Ok(EXIT_FAIL_ON);
     }
     Ok(EXIT_OK)
+}
+
+/// Host for `zwei` without a subcommand: `None` when it is not part of the
+/// scan, an error message when it should have been.
+fn default_host(command: &Command, machine: &host::Machine) -> Result<Option<Report>, String> {
+    match scan::default_host(command, machine) {
+        HostScan::Out => Ok(None),
+        HostScan::NotInstalled => {
+            eprintln!("{}", scan::HOST_NOT_INSTALLED);
+            Ok(None)
+        }
+        HostScan::Refused(why) => Err(why),
+        HostScan::Ready(run) => host::run_scanner_with(machine.sudo, &run, &mut |_| {})
+            .map(Some)
+            .map_err(|m| scan::failed(Area::Host, &m)),
+    }
 }
 
 /// The Code part of `report`: SARIF only holds Code Findings.
