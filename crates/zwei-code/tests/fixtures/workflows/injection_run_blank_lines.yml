@@ -1,0 +1,10 @@
+name: blank lines
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo first
+
+          echo "${{ github.event.issue.title }}"

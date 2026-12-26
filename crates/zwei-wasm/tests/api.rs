@@ -375,6 +375,71 @@ fn relabel_covers_built_in_checks() {
     );
 }
 
+/// Workflow Rules run in the web build too, relabel, and honor suppression.
+#[test]
+fn workflow_rules_run_and_suppress_in_the_web_build() {
+    let workflow = "on: pull_request_target\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.head_ref }}\n      - run: echo \"${{ github.event.issue.title }}\"\n      - uses: third/party@v1\n";
+    let scan = |lang: &str, path: &str, text: &str| {
+        let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");
+        scanner.add_file(path, text.as_bytes()).expect("add_file");
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    let en = scan("en", ".github/workflows/ci.yml", workflow);
+    let ids: Vec<&str> = en.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for want in zwei_code::workflows::WORKFLOW_RULE_IDS {
+        assert!(ids.contains(&want), "{want} missing: {ids:?}");
+    }
+    let id = scan("id", ".github/workflows/ci.yml", workflow);
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&en).unwrap(), "id").unwrap()),
+        id
+    );
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&id).unwrap(), "en").unwrap()),
+        en
+    );
+
+    let inline = workflow.replace(
+        "      - run:",
+        "      # zwei-ignore: supply_chain.workflow_script_injection reviewed\n      - run:",
+    );
+    let suppressed = scan("en", ".github/workflows/ci.yml", &inline);
+    assert!(
+        suppressed
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::workflows::SCRIPT_INJECTION_ID),
+        "{:#?}",
+        suppressed.findings
+    );
+    assert!(
+        suppressed
+            .suppressed
+            .iter()
+            .any(|s| s.rule_id == zwei_code::workflows::SCRIPT_INJECTION_ID),
+        "{:#?}",
+        suppressed.suppressed
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".zweiignore", b".github/workflows/**\n")
+        .expect("add_file zweiignore");
+    scanner
+        .add_file(".github/workflows/ci.yml", workflow.as_bytes())
+        .expect("add_file workflow");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| { !zwei_code::workflows::WORKFLOW_RULE_IDS.contains(&f.rule_id.as_str()) }),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(report.suppressed.len(), 3, "{:#?}", report.suppressed);
+}
+
 fn scan_rls_repo(lang: &str) -> Report {
     let files = repo_files(&fixtures().join("rls_repo"));
     let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");

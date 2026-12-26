@@ -38,6 +38,7 @@ pub mod select;
 pub mod suppress;
 #[cfg(feature = "fs")]
 pub mod walk;
+pub mod workflows;
 
 /// `rule_id` of every [`ScanEvent::Progress`] from Area Code, which reports
 /// progress per file rather than per Rule.
@@ -417,6 +418,22 @@ pub(crate) fn scan_files_with_repo_root(
         }
         findings.extend(kept);
         suppressed.extend(dropped);
+    }
+
+    let (workflow_found, workflow_dropped) = workflows::check_workflows_suppressed(
+        &files,
+        opts.lang,
+        |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+        zweiignore,
+    );
+    if !workflow_found.is_empty() || !workflow_dropped.is_empty() {
+        for finding in &workflow_found {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(workflow_found);
+        suppressed.extend(workflow_dropped);
     }
 
     let rls_found = rls::check_rls(&files, opts.lang);

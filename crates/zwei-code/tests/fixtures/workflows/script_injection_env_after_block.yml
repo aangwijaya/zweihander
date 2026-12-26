@@ -1,0 +1,11 @@
+name: block run then env
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: safe
+        run: |
+          echo "$TITLE"
+        env:
+          TITLE: ${{ github.event.issue.title }}

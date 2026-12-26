@@ -1,0 +1,9 @@
+name: action after block scalar
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - if: |
+          always()
+        uses: third/party@v1

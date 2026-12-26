@@ -1,0 +1,28 @@
+name: many
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: org/action01@v1
+      - uses: org/action02@v1
+      - uses: org/action03@v1
+      - uses: org/action04@v1
+      - uses: org/action05@v1
+      - uses: org/action06@v1
+      - uses: org/action07@v1
+      - uses: org/action08@v1
+      - uses: org/action09@v1
+      - uses: org/action10@v1
+      - uses: org/action11@v1
+      - uses: org/action12@v1
+      - uses: org/action13@v1
+      - uses: org/action14@v1
+      - uses: org/action15@v1
+      - uses: org/action16@v1
+      - uses: org/action17@v1
+      - uses: org/action18@v1
+      - uses: org/action19@v1
+      - uses: org/action20@v1
+      - uses: org/action21@v1
+      - uses: org/action22@v1

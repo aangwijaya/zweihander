@@ -1,0 +1,12 @@
+name: all
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+      - name: Print title
+        run: echo "${{ github.event.issue.title }}"
+      - uses: third/party@v1

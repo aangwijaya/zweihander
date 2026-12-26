@@ -48,6 +48,24 @@ fn no_fail_finding_is_high_or_critical() {
 }
 
 #[test]
+fn repo_workflows_give_no_high_finding() {
+    let report = scan();
+    let bad: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| {
+            f.rule_id.starts_with("supply_chain.")
+                && f.status == Status::Fail
+                && (f.severity == Severity::High || f.severity == Severity::Critical)
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "workflow High Findings must be absent from this repo: {bad:#?}"
+    );
+}
+
+#[test]
 fn no_fail_finding_from_gitignore_rules() {
     let report = scan();
     for rule in ["ai_leak.gitignore_env", "ai_leak.gitignore_agent_history"] {
