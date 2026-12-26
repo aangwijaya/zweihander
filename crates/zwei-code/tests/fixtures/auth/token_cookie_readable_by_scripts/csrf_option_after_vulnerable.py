@@ -1,0 +1,1 @@
+app.config.update(SESSION_COOKIE_HTTPONLY=False, WTF_CSRF_ENABLED=True)

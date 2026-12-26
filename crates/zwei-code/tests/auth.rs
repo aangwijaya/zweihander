@@ -14,6 +14,7 @@ const JWT_CHECK: &str = "auth.jwt_check_disabled";
 const CORS: &str = "auth.cors_any_origin_with_credentials";
 const SESSION: &str = "auth.session_secret_in_code";
 const DJANGO: &str = "auth.django_insecure_secret_key";
+const TOKEN_COOKIE: &str = "auth.token_cookie_readable_by_scripts";
 
 fn fixture(name: &str) -> String {
     let path: PathBuf = [
@@ -97,6 +98,13 @@ fn auth_rules_have_expected_metadata() {
             Confidence::High,
             Exposure::Internet,
             "CWE-798",
+        ),
+        (
+            TOKEN_COOKIE,
+            Severity::Medium,
+            Confidence::Medium,
+            Exposure::Internet,
+            "CWE-1004",
         ),
     ];
     for &(id, severity, confidence, exposure, cwe) in expected {
@@ -314,6 +322,227 @@ fn auth_rules_respect_their_file_globs() {
         "session_secret_in_code/vulnerable_double.js",
         "src/app.py",
     );
+    assert_clean(
+        TOKEN_COOKIE,
+        "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+        "src/app.go",
+    );
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_fires_on_each_form() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_set_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_call_set_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/await_cookies_set_vulnerable.ts",
+            "src/auth.ts",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_helper_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/express_session_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_one_line_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_multiline_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_setting_vulnerable.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_key_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_keyword_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/value_token_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/value_only_token_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/template_value_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_keys_after_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_value_after_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_value_after_one_line_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_value_after_multiline_vulnerable.py",
+            "app.py",
+        ),
+    ] {
+        assert_fires(TOKEN_COOKIE, name, path);
+    }
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_ignores_safe_forms() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/res_cookie_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_set_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_call_set_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/await_cookies_set_safe.ts",
+            "src/auth.ts",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_helper_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/express_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_one_line_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_multiline_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_setting_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_key_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_keyword_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/no_httponly_safe.js",
+            "src/app.js",
+        ),
+    ] {
+        assert_clean(TOKEN_COOKIE, name, path);
+    }
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_ignores_non_token_cookies_and_comments() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/theme_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/redirect_uri_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/author_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/format_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/tokens_seen_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/expires_token_variable_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_comment_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/csrf_setting_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/followed_theme_semicolon_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/followed_theme_newline_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/csrf_cookie_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/has_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/clear_cookie_safe.js",
+            "src/app.js",
+        ),
+    ] {
+        assert_clean(TOKEN_COOKIE, name, path);
+    }
 }
 
 /// No snippet, evidence, Report JSON, SARIF or Markdown of a session or Django
@@ -400,6 +629,195 @@ fn session_and_django_secrets_are_masked_everywhere() {
     }
 }
 
+/// What follows `httpOnly: false` neither hides the Finding nor ends up in
+/// the evidence, and only values are masked there.
+#[test]
+fn token_cookie_match_ends_at_the_option() {
+    for (name, path, evidence) in [
+        (
+            "csrf_option_after_vulnerable.py",
+            "app.py",
+            "app.config.update(SESSION_COOKIE_HTTPONLY=False",
+        ),
+        (
+            "csrf_comment_after_vulnerable.py",
+            "settings.py",
+            "SESSION_COOKIE_HTTPONLY = False",
+        ),
+        (
+            "csrf_comment_after_vulnerable.js",
+            "src/app.js",
+            ".cookie('token', t, {",
+        ),
+        (
+            "nested_store_after_vulnerable.js",
+            "src/app.js",
+            "session({",
+        ),
+        (
+            "paren_comment_after_vulnerable.py",
+            "app.py",
+            ".set_cookie(",
+        ),
+        (
+            "res_cookie_vulnerable.js",
+            "src/app.js",
+            ".cookie('session', 'FAKE…(21)', { httpOnly: false",
+        ),
+    ] {
+        let text = fixture(&format!("token_cookie_readable_by_scripts/{name}"));
+        let report = scan_report(&[(path.to_string(), text)]);
+        let hits: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == TOKEN_COOKIE)
+            .collect();
+        assert_eq!(hits.len(), 1, "{name}: {:#?}", report.findings);
+        assert!(
+            hits[0].evidence[0].starts_with(evidence),
+            "{name}: {:?}",
+            hits[0].evidence
+        );
+    }
+}
+
+/// A cookie value next to a Finding of another Rule is masked too.
+#[test]
+fn token_cookie_value_near_another_finding_is_masked() {
+    let text = fixture("token_cookie_readable_by_scripts/other_rule_nearby.js");
+    let report = scan_report(&[("src/app.js".to_string(), text)]);
+    assert!(report.findings.iter().any(|f| f.rule_id == JWT_CHECK));
+    let json = serde_json::to_string(&report).expect("serialize report");
+    assert!(!json.contains("FAKEtokenEXAMPLE123"), "{json}");
+}
+
+/// Values inside a flagged cookie form are masked in snippet, evidence,
+/// Report JSON, SARIF and Markdown.
+#[test]
+fn token_cookie_values_are_masked_everywhere() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookies_set_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookies_call_set_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/auth.ts",
+            "token_cookie_readable_by_scripts/await_cookies_set_vulnerable.ts",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/object_form_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/set_cookie_helper_vulnerable.js",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/express_session_vulnerable.js",
+            "FAKEsecretEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookie_session_vulnerable.js",
+            "FAKEkeyEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/escaped_value_vulnerable.js",
+            "tokenEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_one_line_vulnerable.py",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_multiline_vulnerable.py",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookie_session_keys_after_vulnerable.js",
+            "FAKEsigningkeyEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/object_form_value_after_vulnerable.js",
+            "FAKEcookievalueEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_value_after_one_line_vulnerable.py",
+            "FAKEcookievalueEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_value_after_multiline_vulnerable.py",
+            "FAKEcookievalueEXAMPLE123",
+        ),
+    ];
+    for &(path, name, value) in cases {
+        let report = scan_report(&[(path.to_string(), fixture(name))]);
+        let hits: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == TOKEN_COOKIE)
+            .collect();
+        assert!(
+            !hits.is_empty(),
+            "{name} at {path}: no `{TOKEN_COOKIE}` Finding"
+        );
+        for finding in hits {
+            let snippet = finding
+                .location
+                .as_ref()
+                .expect("location")
+                .snippet
+                .join("\n");
+            let evidence = finding.evidence.join("\n");
+            assert!(
+                !snippet.contains(value),
+                "{name}: snippet leaked {value}: {snippet}"
+            );
+            assert!(
+                !evidence.contains(value),
+                "{name}: evidence leaked {value}: {evidence}"
+            );
+            assert!(
+                snippet.contains('…'),
+                "{name}: snippet must mask the match: {snippet}"
+            );
+        }
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(value), "{name}: JSON leaked {value}");
+        let sarif = to_sarif(&report);
+        assert!(!sarif.contains(value), "{name}: SARIF leaked {value}");
+        let markdown = to_markdown(&report, Lang::En);
+        assert!(!markdown.contains(value), "{name}: Markdown leaked {value}");
+    }
+}
+
 fn scan_report(files: &[(String, String)]) -> Report {
     let target = Target::Codebase {
         path: ".".into(),
@@ -462,6 +880,7 @@ fn crlf_gives_the_same_result_as_lf() {
     let crlf = scan_report(&crlf_files);
     assert!(lf.findings.iter().any(|f| f.rule_id == SESSION));
     assert!(lf.findings.iter().any(|f| f.rule_id == DJANGO));
+    assert!(lf.findings.iter().any(|f| f.rule_id == TOKEN_COOKIE));
     assert_eq!(lf.findings, crlf.findings, "Findings differ");
     assert_eq!(lf.suppressed, crlf.suppressed, "Suppressions differ");
 }
