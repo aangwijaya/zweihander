@@ -1,0 +1,10 @@
+name: script
+on: pull_request_target
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            console.log('${{ github.event.comment.body }}')

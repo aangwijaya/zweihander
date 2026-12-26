@@ -18,7 +18,7 @@ use zwei_code::select::{
 };
 use zwei_code::{
     LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, UNREADABLE_REASON, open_commands,
-    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with_facts,
+    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with_facts, workflows,
 };
 use zwei_core::coverage::{
     ARCHIVE_DUPLICATE_NAME, ARCHIVE_UNREADABLE, NOT_UTF8, TOO_LARGE, UNREADABLE,
@@ -1129,13 +1129,22 @@ fn texts(lang: Lang) -> Result<BTreeMap<String, Texts>, ApiError> {
         ],
         lang,
     );
+    let workflow_probe = "on: pull_request_target\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.head_ref }}\n      - run: echo \"${{ github.event.issue.title }}\"\n      - uses: third/party@v1\n";
+    let workflow_probe = workflows::check_workflows(
+        &[(
+            ".github/workflows/probe.yml".to_string(),
+            workflow_probe.to_string(),
+        )],
+        lang,
+    );
     let built_in = repo_checks::check_gitignore(&probe_repo, lang)
         .into_iter()
         .chain(open_commands::check_open_commands(
             &[(".vscode/tasks.json".to_string(), probe_tasks.to_string())],
             lang,
         ))
-        .chain(rls_probe);
+        .chain(rls_probe)
+        .chain(workflow_probe);
     for f in built_in {
         out.entry(f.rule_id.clone()).or_insert(Texts {
             title: f.title,
