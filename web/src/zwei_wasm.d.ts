@@ -30,6 +30,7 @@ export class Scanner {
   add_large_file(path: string, head: Uint8Array): void;
   add_unread_file(path: string): void;
   set_depth_limit(): void;
+  set_git_root(): void;
   finish(): string;
   free(): void;
 }

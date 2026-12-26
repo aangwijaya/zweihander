@@ -224,6 +224,13 @@ pub fn scan_files(
 /// UTF-8 file (the reason is a fixed phrase, never contents).
 pub type LeftOut = (String, Result<String, &'static str>);
 
+/// Target plus the explicit repo-root facts of a filesystem or browser scan.
+pub(crate) struct ScanTarget {
+    pub(crate) target: Target,
+    pub(crate) is_git_root: Option<bool>,
+    pub(crate) has_agent_history_trace: Option<bool>,
+}
+
 /// [`scan_files`] plus the open-command files that the walk left out and the
 /// nested git repositories below the root, so their Findings are suppressed
 /// and emitted like any other, before `Finished`. Left-out files and nested
@@ -240,6 +247,61 @@ pub fn scan_files_with(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
+    scan_files_with_facts(
+        files,
+        left_out,
+        nested_repos,
+        target,
+        repo_checks::RepoRootFacts::default(),
+        zweiignore,
+        opts,
+        emit,
+    )
+}
+
+/// [`scan_files_with`] with explicit [`repo_checks::RepoRootFacts`] from a
+/// filesystem or browser scan; `None` fields are inferred from `files`.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_files_with_facts(
+    files: impl IntoIterator<Item = (String, String)>,
+    left_out: impl IntoIterator<Item = LeftOut>,
+    nested_repos: impl IntoIterator<Item = PathBuf>,
+    target: Target,
+    facts: repo_checks::RepoRootFacts,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
+    scan_files_with_repo_root(
+        files,
+        left_out,
+        nested_repos,
+        ScanTarget {
+            target,
+            is_git_root: facts.is_git_root,
+            has_agent_history_trace: facts.has_agent_history_trace,
+        },
+        zweiignore,
+        opts,
+        emit,
+    )
+}
+
+/// [`scan_files_with`] with explicit repo-root facts from a filesystem scan.
+pub(crate) fn scan_files_with_repo_root(
+    files: impl IntoIterator<Item = (String, String)>,
+    left_out: impl IntoIterator<Item = LeftOut>,
+    nested_repos: impl IntoIterator<Item = PathBuf>,
+    scan_target: ScanTarget,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
+    let ScanTarget {
+        target,
+        is_git_root,
+        has_agent_history_trace,
+    } = scan_target;
     let clock = || now(opts);
     let started_at = clock();
     let mut rules = embedded_rules().map_err(ScanError::Rules)?;
@@ -308,7 +370,14 @@ pub fn scan_files_with(
         suppressed.extend(dropped);
     }
 
-    let repo_found = repo_checks::check_gitignore(&files, opts.lang);
+    let repo_found = repo_checks::check_gitignore_with_facts(
+        &files,
+        repo_checks::RepoRootFacts {
+            is_git_root,
+            has_agent_history_trace,
+        },
+        opts.lang,
+    );
     if !repo_found.is_empty() {
         let gitignore = files
             .iter()
@@ -654,8 +723,8 @@ mod fs {
 
     use crate::walk::{self, read_file};
     use crate::{
-        NOT_UTF8_REASON, ScanError, ScanOpts, TOO_LARGE_REASON, check_root, euid_from_status,
-        gitmodules_paths, scan_files_with,
+        NOT_UTF8_REASON, ScanError, ScanOpts, ScanTarget, TOO_LARGE_REASON, check_root,
+        euid_from_status, gitmodules_paths, scan_files_with_repo_root,
     };
 
     /// Maximum size of `.git/HEAD` and a loose ref file.
@@ -719,15 +788,48 @@ mod fs {
             files_scanned: 0,
             coverage,
         };
-        scan_files_with(
+        scan_files_with_repo_root(
             files,
             left_out,
             walked.nested_repos,
-            target,
+            ScanTarget {
+                target,
+                is_git_root: Some(root_is_git_repo(root)),
+                has_agent_history_trace: Some(root_has_agent_history_trace(root)),
+            },
             zweiignore.as_deref(),
             opts,
             emit,
         )
+    }
+
+    /// True when `root` itself holds `.git` as a directory or a file (a
+    /// worktree or submodule). A `.git` in a parent folder does not count,
+    /// and `.git` is never followed or read here.
+    fn root_is_git_repo(root: &Path) -> bool {
+        std::fs::symlink_metadata(root.join(".git"))
+            .map(|meta| meta.is_dir() || meta.is_file())
+            .unwrap_or(false)
+    }
+
+    /// True when the root has an aider or SpecStory trace path, even when the
+    /// walk skips the file (binary, minified, over 1 MiB, not UTF-8). Reads
+    /// only the root directory names, never file contents or subfolders.
+    fn root_has_agent_history_trace(root: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(crate::repo_checks::is_agent_history_trace)
+            {
+                return true;
+            }
+            name == std::ffi::OsStr::new(".specstory")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
     }
 
     /// A repo-root open-command file that exists although the walk left it

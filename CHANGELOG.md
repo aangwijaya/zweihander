@@ -2,6 +2,9 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+- AI leak: `ai_leak.gitignore_env` dan `ai_leak.gitignore_agent_history` hanya berjalan di root repo git; folder tanpa `.git` dan subfolder repo tidak lagi mendapat Finding. Riwayat Coding Agent berstatus `info` kalau repo tidak punya jejak aider atau SpecStory, dan gagal Medium kalau ada. Di web, root dengan `.git` atau `.gitignore` dianggap repo
+
 ## 0.2.7
 2026-12-26
 - `zwei` kini juga memindai Host kalau `zwei-host` terpasang (Linux, bukan WSL), dalam satu Report dan satu progres dengan Code dan Coding Agents. Tanpa root dan tanpa pernah memanggil `sudo`; di TUI, `R` memindai ulang dengan root. `--no-host` mengeluarkan Host

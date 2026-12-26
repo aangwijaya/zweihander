@@ -73,16 +73,87 @@ fn pick(pair: (&'static str, &'static str), lang: Lang) -> &'static str {
     }
 }
 
+/// Facts about the scanned root that the readable file list cannot always
+/// show: a `.git` folder the walk prunes, or a trace path the walk skips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepoRootFacts {
+    /// Whether the root is a git repository root; `None` infers it from
+    /// `files` (a `.git` entry or a root `.gitignore`).
+    pub is_git_root: Option<bool>,
+    /// Whether the root has an aider or SpecStory trace path; `None` infers
+    /// it from `files`.
+    pub has_agent_history_trace: Option<bool>,
+}
+
+/// True when `path` (relative to the repo root) is a trace of aider or
+/// SpecStory: it starts with `.aider` or `.specstory/`.
+pub fn is_agent_history_trace(path: &str) -> bool {
+    path.starts_with(".aider") || path.starts_with(".specstory/")
+}
+
+/// True when the pure input itself looks like the root of a git repository.
+/// A browser cannot always see `.git`, so there a root `.gitignore` also
+/// counts as a repo root. A `.git` entry below the root does not count.
+fn input_is_git_root(files: &[(String, String)]) -> bool {
+    files
+        .iter()
+        .any(|(path, _)| path == ".git" || path == ".gitignore" || path.starts_with(".git/"))
+}
+
+/// True when the repo has a trace of aider or SpecStory: a root path that
+/// starts with `.aider` or `.specstory/`.
+fn has_agent_history_trace(files: &[(String, String)]) -> bool {
+    files.iter().any(|(path, _)| is_agent_history_trace(path))
+}
+
 /// Checks the root `.gitignore` in `files` (`(path relative to the repo
 /// root, text)`; only the exact path `.gitignore` counts, not one in a
-/// subfolder).
+/// subfolder) for the pure/web input.
 ///
-/// Returns one Finding for [`GITIGNORE_ENV_ID`] when any of `.env`,
-/// `.env.local` or `.env.production` is not ignored, and one for
+/// The checks only run when the input looks like the root of a git
+/// repository: it has a `.git` entry or a root `.gitignore`. Returns one
+/// Finding for [`GITIGNORE_ENV_ID`] when any of `.env`, `.env.local` or
+/// `.env.production` is not ignored, and one for
 /// [`GITIGNORE_AGENT_HISTORY_ID`] when any aider history file or
-/// `.specstory/history` is not ignored. Without a root `.gitignore` both
-/// fail and carry no [`Location`]. Negation patterns are honoured.
+/// `.specstory/history` is not ignored. The history Finding fails (Medium)
+/// only when the root has a trace of aider or SpecStory; without a trace its
+/// status is `info`. Without a root `.gitignore` both carry no [`Location`].
+/// Negation patterns are honoured.
 pub fn check_gitignore(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
+    check_gitignore_with_facts(files, RepoRootFacts::default(), lang)
+}
+
+/// [`check_gitignore`] with an explicit `is_git_root` fact, for a filesystem
+/// scan that can check whether the scanned folder itself holds `.git`.
+pub fn check_gitignore_in_root(
+    files: &[(String, String)],
+    is_git_root: bool,
+    lang: Lang,
+) -> Vec<Finding> {
+    check_gitignore_with_facts(
+        files,
+        RepoRootFacts {
+            is_git_root: Some(is_git_root),
+            ..RepoRootFacts::default()
+        },
+        lang,
+    )
+}
+
+/// [`check_gitignore`] with explicit root facts from a filesystem walk or a
+/// browser scan, which can see a pruned `.git` folder or a skipped trace path
+/// that never reaches `files`. `None` fields are inferred from `files`.
+pub fn check_gitignore_with_facts(
+    files: &[(String, String)],
+    facts: RepoRootFacts,
+    lang: Lang,
+) -> Vec<Finding> {
+    let is_git_root = facts
+        .is_git_root
+        .unwrap_or_else(|| input_is_git_root(files));
+    if !is_git_root {
+        return Vec::new();
+    }
     let text = files
         .iter()
         .find(|(path, _)| path == ".gitignore")
@@ -94,7 +165,7 @@ pub fn check_gitignore(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
             .is_some_and(|m| m.matched_path_or_any_parents(path, is_dir).is_ignore())
     };
 
-    let mut env_missing: Vec<&str> = ENV_PATHS
+    let env_missing: Vec<&str> = ENV_PATHS
         .iter()
         .copied()
         .filter(|p| !ignored(p, false))
@@ -107,20 +178,30 @@ pub fn check_gitignore(files: &[(String, String)], lang: Lang) -> Vec<Finding> {
     if !ignored(HISTORY_DIR, true) {
         history_missing.push(HISTORY_DIR);
     }
+    let trace = facts.has_agent_history_trace.unwrap_or(false) || has_agent_history_trace(files);
 
     let mut out = Vec::new();
-    for (id, texts, missing) in [
-        (GITIGNORE_ENV_ID, &ENV_TEXTS, &mut env_missing),
-        (
+    if !env_missing.is_empty() {
+        let line = text.map(|t| marker_line(t, GITIGNORE_ENV_ID));
+        out.push(finding(
+            GITIGNORE_ENV_ID,
+            &ENV_TEXTS,
+            &env_missing,
+            line,
+            lang,
+            true,
+        ));
+    }
+    if !history_missing.is_empty() {
+        let line = text.map(|t| marker_line(t, GITIGNORE_AGENT_HISTORY_ID));
+        out.push(finding(
             GITIGNORE_AGENT_HISTORY_ID,
             &HISTORY_TEXTS,
-            &mut history_missing,
-        ),
-    ] {
-        if !missing.is_empty() {
-            let line = text.map(|t| marker_line(t, id));
-            out.push(finding(id, texts, missing, line, lang));
-        }
+            &history_missing,
+            line,
+            lang,
+            trace,
+        ));
     }
     out
 }
@@ -145,7 +226,14 @@ fn marker_line(text: &str, id: &str) -> u32 {
         .unwrap_or(1)
 }
 
-fn finding(id: &str, texts: &Texts, missing: &[&str], line: Option<u32>, lang: Lang) -> Finding {
+fn finding(
+    id: &str,
+    texts: &Texts,
+    missing: &[&str],
+    line: Option<u32>,
+    lang: Lang,
+    failing: bool,
+) -> Finding {
     let mut b = Finding::new(
         id,
         Area::Code,
@@ -173,5 +261,5 @@ fn finding(id: &str, texts: &Texts, missing: &[&str], line: Option<u32>, lang: L
     } else {
         b = b.evidence(".gitignore missing");
     }
-    b.fail()
+    if failing { b.fail() } else { b.info() }
 }

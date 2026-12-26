@@ -1180,3 +1180,274 @@ fn gitignored_open_command_with_crlf_matches_lf() {
         crlf.findings
     );
 }
+
+const GITIGNORE_ENV: &str = "ai_leak.gitignore_env";
+const GITIGNORE_HISTORY: &str = "ai_leak.gitignore_agent_history";
+
+fn repo_check_fixture(name: &str) -> String {
+    let path = fixtures().join("repo_checks").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+fn git_repo(name: &str) -> TempDir {
+    let dir = temp_dir(name);
+    write(&dir.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&dir.join(".git/refs/heads/main"), &format!("{SHA1}\n"));
+    dir
+}
+
+fn gitignore_findings(report: &Report) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == GITIGNORE_ENV || f.rule_id == GITIGNORE_HISTORY)
+        .collect()
+}
+
+#[test]
+fn scan_codebase_empty_or_without_git_has_no_gitignore_findings() {
+    let empty = temp_dir("gitignore-empty");
+    let (report, _) = scan(&empty);
+    assert!(
+        gitignore_findings(&report).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+
+    let plain = temp_dir("gitignore-no-git");
+    write(
+        &plain.join(".gitignore"),
+        &repo_check_fixture("no_history.gitignore"),
+    );
+    write(&plain.join("app.js"), "const x = 1;\n");
+    let (report, _) = scan(&plain);
+    assert!(
+        gitignore_findings(&report).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn scan_codebase_subfolder_of_a_repo_has_no_gitignore_findings() {
+    let root = git_repo("gitignore-subfolder");
+    write(
+        &root.join(".gitignore"),
+        &repo_check_fixture("no_history.gitignore"),
+    );
+    write(
+        &root.join("sub/.gitignore"),
+        &repo_check_fixture("no_history.gitignore"),
+    );
+    write(&root.join("sub/app.js"), "const x = 1;\n");
+
+    let (root_report, _) = scan(&root);
+    let found = gitignore_findings(&root_report);
+    assert_eq!(found.len(), 1, "{:#?}", root_report.findings);
+    assert_eq!(found[0].rule_id, GITIGNORE_HISTORY);
+    assert_eq!(found[0].status, zwei_core::Status::Info);
+
+    let sub = root.join("sub");
+    let (sub_report, _) = scan(&sub);
+    assert!(
+        gitignore_findings(&sub_report).is_empty(),
+        "{:#?}",
+        sub_report.findings
+    );
+}
+
+#[test]
+fn scan_codebase_git_repo_without_gitignore_fails_env_and_info_history() {
+    let root = git_repo("gitignore-missing");
+    write(&root.join("app.js"), "const x = 1;\n");
+    let (report, _) = scan(&root);
+    let found = gitignore_findings(&report);
+    assert_eq!(found.len(), 2, "{:#?}", report.findings);
+
+    let env = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_ENV)
+        .unwrap_or_else(|| panic!("env Finding missing: {:#?}", report.findings));
+    assert_eq!(env.status, zwei_core::Status::Fail);
+    assert_eq!(env.severity, Severity::Medium);
+    assert!(env.location.is_none());
+
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Info);
+    assert_eq!(history.severity, Severity::Medium);
+    assert!(history.location.is_none());
+}
+
+#[test]
+fn scan_codebase_root_trace_fails_history() {
+    for (trace_path, trace_fixture, ignore_fixture) in [
+        (
+            ".aider.conf.yml",
+            "trace_aider.conf.yml",
+            "no_aider.gitignore",
+        ),
+        (
+            ".specstory/x.md",
+            "trace_specstory.md",
+            "no_specstory.gitignore",
+        ),
+    ] {
+        let root = git_repo("gitignore-trace");
+        write(
+            &root.join(".gitignore"),
+            &repo_check_fixture(ignore_fixture),
+        );
+        write(&root.join(trace_path), &repo_check_fixture(trace_fixture));
+        let (report, _) = scan(&root);
+        let found = gitignore_findings(&report);
+        assert_eq!(found.len(), 1, "{trace_path}: {:#?}", report.findings);
+        assert_eq!(found[0].rule_id, GITIGNORE_HISTORY);
+        assert_eq!(found[0].status, zwei_core::Status::Fail);
+        assert_eq!(found[0].severity, Severity::Medium);
+    }
+}
+
+#[test]
+fn scan_codebase_skipped_trace_files_fail_history() {
+    let long_line = "x".repeat(1001);
+    let too_large = vec![b'x'; 1024 * 1024 + 1];
+    let cases: [(&str, &str, &[u8], &str); 4] = [
+        (
+            ".aider.chat.history.md",
+            "no_aider.gitignore",
+            long_line.as_bytes(),
+            "long line",
+        ),
+        (
+            ".aider.input.history",
+            "no_aider.gitignore",
+            &too_large,
+            "over 1 MiB",
+        ),
+        (
+            ".aider.conf.yml",
+            "no_aider.gitignore",
+            b"model: EXAMPLE\0binary",
+            "binary",
+        ),
+        (
+            ".specstory/x.md",
+            "no_specstory.gitignore",
+            b"caf\xe9\n",
+            "not UTF-8",
+        ),
+    ];
+    for (trace_path, ignore_fixture, bytes, label) in cases {
+        let root = git_repo("gitignore-skipped-trace");
+        write(
+            &root.join(".gitignore"),
+            &repo_check_fixture(ignore_fixture),
+        );
+        let trace = root.join(trace_path);
+        if let Some(parent) = trace.parent() {
+            std::fs::create_dir_all(parent).expect("create trace folder");
+        }
+        std::fs::write(&trace, bytes).expect("write trace");
+        let (report, _) = scan(&root);
+        let found = gitignore_findings(&report);
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{label}: history Finding missing: {:#?}", report.findings));
+        assert_eq!(
+            history.status,
+            zwei_core::Status::Fail,
+            "{label}: {:#?}",
+            report.findings
+        );
+        assert_eq!(history.severity, Severity::Medium, "{label}");
+    }
+}
+
+#[test]
+fn scan_codebase_ignored_trace_has_no_gitignore_finding() {
+    let root = git_repo("gitignore-both");
+    write(
+        &root.join(".gitignore"),
+        &repo_check_fixture("safe.gitignore"),
+    );
+    write(
+        &root.join(".aider.conf.yml"),
+        &repo_check_fixture("trace_aider.conf.yml"),
+    );
+    write(
+        &root.join(".specstory/x.md"),
+        &repo_check_fixture("trace_specstory.md"),
+    );
+    let (report, _) = scan(&root);
+    assert!(
+        gitignore_findings(&report).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn scan_codebase_git_file_counts_as_a_repo() {
+    let root = temp_dir("gitignore-gitfile");
+    write(&root.join(".git"), "gitdir: /nowhere/.git/worktrees/x\n");
+    let (report, _) = scan(&root);
+    let found = gitignore_findings(&report);
+    assert_eq!(found.len(), 2, "{:#?}", report.findings);
+    assert_eq!(
+        found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_ENV)
+            .expect("env Finding")
+            .status,
+        zwei_core::Status::Fail
+    );
+    assert_eq!(
+        found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .expect("history Finding")
+            .status,
+        zwei_core::Status::Info
+    );
+}
+
+#[test]
+fn scan_codebase_never_scans_inside_dot_git() {
+    let root = git_repo("gitignore-dotgit");
+    write(
+        &root.join(".gitignore"),
+        &repo_check_fixture("safe.gitignore"),
+    );
+    write(&root.join("app.js"), "const x = 1;\n");
+    write(
+        &root.join(".git/secret.js"),
+        &format!("const t = \"{}\";\n", fake_github_token()),
+    );
+    let (report, _) = scan(&root);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != "secrets.github_pat"),
+        "{:#?}",
+        report.findings
+    );
+    assert!(
+        report.findings.iter().all(|f| f
+            .location
+            .as_ref()
+            .is_none_or(|l| !l.file.starts_with(".git"))),
+        "{:#?}",
+        report.findings
+    );
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => {
+            assert_eq!(*files_scanned, 2, ".gitignore and app.js only");
+        }
+        other => panic!("unexpected target {other:?}"),
+    }
+}
