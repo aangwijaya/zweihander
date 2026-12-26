@@ -17,11 +17,11 @@ die() {
   exit 1
 }
 
+# The command is this script again: it checks the hash, and a failed download changes nothing.
 host_fail() {
   printf 'zwei-host was not installed: %s\n' "$*" >&2
-  printf 'Install it by hand from the release archive:\n' >&2
-  printf '  curl -fsSL %s/releases/download/%s/%s.tar.gz | tar -xzO %s/zwei-host | sudo install -o root -g root -m 0755 /dev/stdin /usr/local/bin/zwei-host\n' \
-    "$repo" "$tag" "$name" "$name" >&2
+  printf 'Run this again as a user who may use sudo, or as root:\n' >&2
+  printf '  curl -fsSL %s/releases/download/%s/install.sh | sh -s -- --host\n' "$repo" "$tag" >&2
   exit 1
 }
 

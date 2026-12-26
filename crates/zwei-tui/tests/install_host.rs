@@ -300,11 +300,11 @@ fn assert_host_call(s: &Setup, call: &str, sudo_command: bool) {
     );
 }
 
+/// This Release's script again, so the hash is checked before anything runs as root.
 fn manual_command() -> String {
     format!(
-        "curl -fsSL https://github.com/aangwijaya/zweihander/releases/download/{TAG}/\
-         zwei-{TAG}-{X86}.tar.gz | tar -xzO zwei-{TAG}-{X86}/zwei-host | \
-         sudo install -o root -g root -m 0755 /dev/stdin /usr/local/bin/zwei-host"
+        "\n  curl -fsSL https://github.com/aangwijaya/zweihander/releases/download/{TAG}/install.sh \
+         | sh -s -- --host\n"
     )
 }
 
@@ -333,7 +333,12 @@ fn host_option_installs_zwei_and_zwei_host() {
 
 #[test]
 fn without_host_sudo_is_never_called_and_last_line_names_host() {
-    let s = Setup::new();
+    let mut s = Setup::new();
+    // The test machine may have a Host Scanner of its own.
+    s.script = s
+        .script
+        .replace("/usr/local/bin/zwei-host", "/nonexistent/zwei-host")
+        .replace("/usr/bin/zwei-host", "/nonexistent/zwei-host");
     let run = s.run(&[]);
     assert!(run.code == Some(0), "{}", run.text);
     assert_eq!(names(&s.at("home/.local/bin")), ["zwei"]);
@@ -378,12 +383,8 @@ fn refused_sudo_keeps_zwei_and_prints_the_manual_command() {
         run.text
     );
     assert!(run.text.contains(&manual_command()), "{}", run.text);
-    assert!(
-        !run.text
-            .contains("sudo install -o root -g root -m 0755 zwei-host"),
-        "{}",
-        run.text
-    );
+    // Nothing that was not checked may be piped into root.
+    assert!(!run.text.contains("sudo install"), "{}", run.text);
     assert!(
         run.text.contains("export PATH=\"$HOME/.local/bin:$PATH\""),
         "{}",

@@ -73,7 +73,7 @@ On Linux, add `--host` to also install the [Host Scanner](#host) as `/usr/local/
 curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh -s -- --host
 ```
 
-`sudo` is used only for that step, after the hash is checked and `zwei` is installed. Without `--host`, `sudo` is never called. If `sudo` is missing or refused, `zwei` stays installed and the script prints the command to run by hand and exits 1.
+`sudo` is used only for that step, after the hash is checked and `zwei` is installed. Without `--host`, `sudo` is never called. If `sudo` is missing or refused, `zwei` stays installed and the script prints the command to run again and exits 1.
 
 | | Installs | `PATH` | Uninstall |
 |---|---|---|---|
