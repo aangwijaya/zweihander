@@ -1,0 +1,5 @@
+services:
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "${OLLAMA_PORT}:11434"
