@@ -552,6 +552,90 @@ fn scan_codebase_walk_limits_hide_lockfile_missing() {
     );
 }
 
+/// Unusual places for a token: an unescaped password, the path and the
+/// fragment. Ordinary parts of the URL stay readable.
+#[test]
+fn tokens_in_the_path_fragment_or_a_broken_url_are_masked() {
+    let evidence_of = |file: &str, text: String| -> Vec<String> {
+        check_dependencies(&[(file.to_string(), text)], Lang::En)
+            .into_iter()
+            .filter(|f| f.rule_id == DEPENDENCY_FROM_URL_ID)
+            .flat_map(|f| f.evidence)
+            .collect()
+    };
+    let mixed = "FAKEtokEXAMPLE123";
+    let lower = "fake0example0fake0example";
+    let uuid = "00000000-fa4e-fa4e-fa4e-00000000fa4e";
+    for (spec, want) in [
+        (
+            format!("git+https://user:ab/{mixed}@example.invalid/o/r.git"),
+            "git+https://***@example.invalid/o/r.git",
+        ),
+        (
+            format!("git+https://user:ab#{mixed}@example.invalid/o/r.git"),
+            "git+https://***@example.invalid/o/r.git",
+        ),
+        (
+            format!("git+https://user:12/{mixed}.x@example.invalid/o/r.git"),
+            "git+https://***@example.invalid/o/r.git",
+        ),
+        (
+            format!("https://example.invalid/{mixed}/o/x.tgz"),
+            "https://example.invalid/***/o/x.tgz",
+        ),
+        (
+            format!("https://example.invalid/{lower}/o/x.tgz"),
+            "https://example.invalid/***/o/x.tgz",
+        ),
+        (
+            format!("https://example.invalid/{uuid}/o/x.tgz"),
+            "https://example.invalid/***/o/x.tgz",
+        ),
+        (
+            format!("https://example.invalid/x.tgz#access_token={mixed}"),
+            "https://example.invalid/x.tgz",
+        ),
+        (
+            format!("https://example.invalid/x.tgz#{mixed}"),
+            "https://example.invalid/x.tgz",
+        ),
+        (
+            "git+https://example.invalid:8443/o/r.git@main".to_string(),
+            "git+https://example.invalid:8443/o/r.git@main",
+        ),
+        (
+            "git+https://example.invalid/o/my-library-v2-2024.git#main".to_string(),
+            "git+https://example.invalid/o/my-library-v2-2024.git#main",
+        ),
+        (
+            "my-company-2024/my-library-v2-2024#semver:^1.0".to_string(),
+            "my-company-2024/my-library-v2-2024#semver:^1.0",
+        ),
+    ] {
+        let text = serde_json::json!({"dependencies": {"dep": spec}}).to_string();
+        assert_eq!(
+            evidence_of("package.json", text),
+            [format!("dep: {want}")],
+            "{spec}"
+        );
+    }
+
+    // Without a name, requirements take it from the URL.
+    assert_eq!(
+        evidence_of(
+            "requirements.txt",
+            format!(
+                "https://example.invalid/{mixed}\n\
+                 git+https://example.invalid/o/r.git#egg=pkg&token={mixed}\n"
+            ),
+        ),
+        [
+            "***: https://example.invalid/***",
+            "pkg: git+https://example.invalid/o/r.git#egg=pkg",
+        ]
+    );
+}
+
 #[test]
 fn url_tokens_never_reach_evidence_snippet_json_sarif_or_markdown() {
     let files = vec![

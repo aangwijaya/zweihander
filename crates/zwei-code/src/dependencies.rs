@@ -182,19 +182,79 @@ fn is_pinned_commit(spec: &str) -> bool {
     false
 }
 
+/// A path segment at least this long may be a token.
+const PATH_TOKEN_MIN_LEN: usize = 16;
+
+/// The URL without user info and query, and with path segments and fragments
+/// that may hold a token masked.
 fn sanitize_url(raw: &str) -> String {
     let trimmed = raw.trim();
     let Some((prefix, rest)) = split_scheme(trimmed) else {
-        return strip_query(trimmed);
+        return mask_tail(trimmed);
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let kept_authority = match authority.rsplit_once('@') {
-        Some((_, host)) => host,
-        None => authority,
+    let (authority, tail) = rest.split_at(authority_end);
+    if let Some((_, host)) = authority.rsplit_once('@') {
+        return format!("{prefix}{host}{}", mask_tail(tail));
+    }
+    // A password may hold an unescaped `/`, `?` or `#`, so the `@` comes later.
+    // After a port, `@` starts a git reference unless a path follows it.
+    if let Some((_, port)) = authority.split_once(':')
+        && let Some((_, after)) = tail.rsplit_once('@')
+        && (after.contains('/') || !port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return format!("{prefix}***@{}", mask_tail(after));
+    }
+    format!("{prefix}{authority}{}", mask_tail(tail))
+}
+
+/// Path, query and fragment of a URL: the query is dropped, token-like path
+/// segments are masked, and only `#egg=`, `#subdirectory=` and plain
+/// references stay in the fragment.
+fn mask_tail(tail: &str) -> String {
+    let tail = strip_query(tail);
+    let (path, fragment) = match tail.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (tail.as_str(), None),
     };
-    let tail = strip_query(&rest[authority_end..]);
-    format!("{prefix}{kept_authority}{tail}")
+    let mut out = path
+        .split('/')
+        .map(|part| if is_token_like(part) { "***" } else { part })
+        .collect::<Vec<_>>()
+        .join("/");
+    let kept: Vec<&str> = fragment
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| match part.split_once('=') {
+            Some((key, value)) => {
+                matches!(key, "egg" | "subdirectory") && !value.contains(['=', '?'])
+            }
+            None => !part.is_empty() && !is_token_like(part),
+        })
+        .collect();
+    if !kept.is_empty() {
+        out.push('#');
+        out.push_str(&kept.join("&"));
+    }
+    out
+}
+
+/// True for a long run of letters and digits that does not read like a name:
+/// mixed case, no separators, or the shape of a UUID.
+fn is_token_like(part: &str) -> bool {
+    let has = |test: fn(&u8) -> bool| part.as_bytes().iter().any(test);
+    let is_uuid = part.len() == 36
+        && part.split('-').map(str::len).eq([8usize, 4, 4, 4, 12])
+        && part.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+    part.len() >= PATH_TOKEN_MIN_LEN
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && has(u8::is_ascii_digit)
+        && has(u8::is_ascii_alphabetic)
+        && (is_uuid
+            || !has(|b| matches!(b, b'-' | b'_'))
+            || (has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase)))
 }
 
 fn split_scheme(s: &str) -> Option<(&str, &str)> {
@@ -582,7 +642,7 @@ fn check_requirements(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
         let Some(sanitized) = requirement_url_problem(url) else {
             continue;
         };
-        let name = display_name(name.as_deref(), url);
+        let name = display_name(name.as_deref(), &sanitized);
         let matched = format!("{name}: {sanitized}");
         let line_number = u32::try_from(start_line + 1).unwrap_or(u32::MAX);
         let mut finding = base(
