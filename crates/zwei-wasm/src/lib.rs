@@ -114,6 +114,11 @@ impl Scanner {
         self.0.set_depth_limit();
     }
 
+    /// See [`api::Scanner::set_git_root`].
+    pub fn set_git_root(&mut self) {
+        self.0.set_git_root();
+    }
+
     /// See [`api::Scanner::finish`].
     pub fn finish(self) -> Result<String, JsValue> {
         self.0.finish().map_err(js_err)

@@ -160,7 +160,7 @@ struct IgnoreFile {
 /// `gitmodules` is the text of the root `.gitmodules`, if any.
 ///
 /// Returns `{"files": [paths, sorted], "total_bytes": n,
-/// "too_large": [{"path": …, "size": …}], "depth_limit": bool,
+/// "too_large": [{"path": …, "size": …}], "depth_limit": bool, "git_root": bool,
 /// "nested_repos": [paths], "left_out": [{"path": …, "size": …}]}`.
 /// More than [`MAX_FILES`] files or [`MAX_TOTAL_BYTES`] bytes **after** the
 /// walk rules is [`ApiError::UseCli`].
@@ -237,10 +237,16 @@ pub fn select(
         "total_bytes": total_bytes,
         "too_large": too_large,
         "depth_limit": selection.depth_limit,
+        "git_root": listing.iter().any(|e| is_root_git(&e.path)),
         "nested_repos": nested_repos,
         "left_out": left_out,
     })
     .to_string())
+}
+
+/// True for the `.git` entry of the root itself, or a path below it.
+fn is_root_git(path: &str) -> bool {
+    path == ".git" || path.starts_with(".git/")
 }
 
 /// Collects the selected files one at a time, then scans them with
@@ -288,7 +294,7 @@ impl Scanner {
     /// Records a repo-root fact from a path the page handed over, even when
     /// the file is skipped or pruned before `files` sees it.
     fn note_path(&mut self, path: &str) {
-        if path == ".git" || path == ".gitignore" || path.starts_with(".git/") {
+        if is_root_git(path) || path == ".gitignore" {
             self.is_git_root = true;
         }
         if repo_checks::is_agent_history_trace(path) {
@@ -430,6 +436,12 @@ impl Scanner {
     /// not count towards the cap.
     pub fn set_depth_limit(&mut self) {
         self.depth_limit = true;
+    }
+
+    /// Records that `select` saw `.git` in the root: it is pruned, so no other
+    /// call names it.
+    pub fn set_git_root(&mut self) {
+        self.is_git_root = true;
     }
 
     /// Adds one file (`path` relative to the root, with `/`). Every call

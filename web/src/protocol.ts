@@ -15,6 +15,7 @@ export interface Selection {
   total_bytes: number;
   too_large: ListingEntry[];
   depth_limit: boolean;
+  git_root: boolean;
   nested_repos: string[];
   left_out: ListingEntry[];
 }
@@ -119,6 +120,7 @@ export type MainToWorker =
   | { type: "scan-large"; files: ScanFile[] }
   | { type: "scan-unread"; paths: string[] }
   | { type: "scan-depth-limit" }
+  | { type: "scan-git-root" }
   | { type: "scan-left-out"; files: LeftOutScanFile[] }
   | { type: "scan-nested"; paths: string[] }
   | { type: "scan-context"; bytes: ArrayBuffer }
@@ -143,6 +145,7 @@ export type WorkerToMain =
       total_bytes: number;
       too_large: ListingEntry[];
       depth_limit: boolean;
+      git_root: boolean;
       nested_repos: string[];
       left_out: ListingEntry[];
     }
