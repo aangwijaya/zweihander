@@ -488,7 +488,7 @@ fn url_tokens_never_reach_evidence_snippet_json_sarif_or_markdown() {
     ];
     let report = scan_files_report(files, None);
     let found = of(&report.findings, DEPENDENCY_FROM_URL_ID);
-    assert_eq!(found.len(), 4, "{:#?}", report.findings);
+    assert_eq!(found.len(), 8, "{:#?}", report.findings);
 
     let evidence: Vec<&str> = found
         .iter()
@@ -508,6 +508,29 @@ fn url_tokens_never_reach_evidence_snippet_json_sarif_or_markdown() {
     assert!(
         evidence.iter().any(|line| line.contains("tarball-token")
             && line.contains("https://example.invalid/pkg-1.0.0.tgz")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("github-token") && line.contains("github:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("gitlab-token") && line.contains("gitlab:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("bitbucket-token") && line.contains("bitbucket:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence.iter().any(|line| line.contains("git-colon-token")
+            && line.contains("git+ssh:example.invalid/org/repo.git")),
         "{evidence:#?}"
     );
     assert!(

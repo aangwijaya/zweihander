@@ -179,11 +179,9 @@ fn is_pinned_commit(spec: &str) -> bool {
 
 fn sanitize_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    let Some(scheme_end) = trimmed.find("://") else {
+    let Some((prefix, rest)) = split_scheme(trimmed) else {
         return strip_query(trimmed);
     };
-    let prefix_end = scheme_end + 3;
-    let rest = &trimmed[prefix_end..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let kept_authority = match authority.rsplit_once('@') {
@@ -191,7 +189,24 @@ fn sanitize_url(raw: &str) -> String {
         None => authority,
     };
     let tail = strip_query(&rest[authority_end..]);
-    format!("{}{}{}", &trimmed[..prefix_end], kept_authority, tail)
+    format!("{prefix}{kept_authority}{tail}")
+}
+
+fn split_scheme(s: &str) -> Option<(&str, &str)> {
+    if let Some(index) = s.find("://") {
+        let prefix_end = index + 3;
+        return Some((&s[..prefix_end], &s[prefix_end..]));
+    }
+    let (scheme, _) = s.split_once(':')?;
+    let lower = scheme.to_ascii_lowercase();
+    if lower.starts_with("git+")
+        || matches!(lower.as_str(), "git" | "github" | "gitlab" | "bitbucket")
+    {
+        let prefix_end = scheme.len() + 1;
+        Some((&s[..prefix_end], &s[prefix_end..]))
+    } else {
+        None
+    }
 }
 
 fn strip_query(s: &str) -> String {

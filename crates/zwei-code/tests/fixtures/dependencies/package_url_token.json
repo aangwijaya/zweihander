@@ -1,6 +1,10 @@
 {
   "dependencies": {
     "token-package": "git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?access_token=FAKE_TOKEN",
-    "tarball-token": "https://user:FAKE_TOKEN@example.invalid/pkg-1.0.0.tgz?token=FAKE_TOKEN#frag"
+    "tarball-token": "https://user:FAKE_TOKEN@example.invalid/pkg-1.0.0.tgz?token=FAKE_TOKEN#frag",
+    "github-token": "github:user:FAKE_TOKEN@owner/repo",
+    "gitlab-token": "gitlab:user:FAKE_TOKEN@owner/repo",
+    "bitbucket-token": "bitbucket:user:FAKE_TOKEN@owner/repo",
+    "git-colon-token": "git+ssh:user:FAKE_TOKEN@example.invalid/org/repo.git"
   }
 }

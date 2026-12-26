@@ -536,7 +536,7 @@ fn dependency_rules_run_and_accept_skipped_lockfiles_in_the_web_build() {
 
 #[test]
 fn dependency_url_token_is_masked_in_web_json_and_markdown() {
-    let package = r#"{"dependencies":{"token-dep":"git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN"}}"#;
+    let package = r#"{"dependencies":{"token-dep":"git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN","hosted-dep":"github:user:FAKE_TOKEN@owner/repo"}}"#;
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
     scanner
         .add_file("package.json", package.as_bytes())
@@ -549,25 +549,32 @@ fn dependency_url_token_is_masked_in_web_json_and_markdown() {
     let markdown = markdown(&json, "en").expect("markdown");
     assert!(!markdown.contains("FAKE_TOKEN"), "{markdown}");
     let report = parse_report(&json);
-    let finding = report
+    let findings: Vec<&Finding> = report
         .findings
         .iter()
-        .find(|f| f.rule_id == zwei_code::dependencies::DEPENDENCY_FROM_URL_ID)
-        .expect("dependency_from_url finding");
+        .filter(|f| f.rule_id == zwei_code::dependencies::DEPENDENCY_FROM_URL_ID)
+        .collect();
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    let evidence: Vec<&str> = findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().map(String::as_str))
+        .collect();
     assert!(
-        finding
-            .evidence
-            .iter()
-            .any(|line| line.contains("token-dep")
-                && line.contains("git+https://example.invalid/org/repo.git")),
-        "{finding:#?}"
+        evidence.iter().any(|line| line.contains("token-dep")
+            && line.contains("git+https://example.invalid/org/repo.git")),
+        "{evidence:#?}"
     );
     assert!(
-        finding
-            .evidence
+        evidence
+            .iter()
+            .any(|line| line.contains("hosted-dep") && line.contains("github:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
             .iter()
             .all(|line| !line.contains("token=") && !line.contains("user:")),
-        "{finding:#?}"
+        "{evidence:#?}"
     );
 }
 
