@@ -16,13 +16,14 @@ use serde::Deserialize;
 use zwei_core::{Category, Confidence, Exposure, Severity};
 
 /// Built-in Rule files, as `(origin, text)`.
-const EMBEDDED: [(&str, &str); 6] = [
+const EMBEDDED: [(&str, &str); 7] = [
     ("rules/secrets.toml", include_str!("../rules/secrets.toml")),
     ("rules/client.toml", include_str!("../rules/client.toml")),
     ("rules/config.toml", include_str!("../rules/config.toml")),
     ("rules/ai-leak.toml", include_str!("../rules/ai-leak.toml")),
     ("rules/llm-app.toml", include_str!("../rules/llm-app.toml")),
     ("rules/crypto.toml", include_str!("../rules/crypto.toml")),
+    ("rules/auth.toml", include_str!("../rules/auth.toml")),
 ];
 
 /// Text in both report languages.
