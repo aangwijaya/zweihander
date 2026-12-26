@@ -199,7 +199,8 @@ pub enum HostScan {
 
 /// The one line shown for [`HostScan::NotInstalled`].
 pub const HOST_NOT_INSTALLED: &str = "Host not scanned: Host Scanner not installed. To add it: \
-     sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/";
+     curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh \
+     | sh -s -- --host";
 
 /// Host is not scanned on Windows (ADR 0012).
 #[cfg(not(unix))]

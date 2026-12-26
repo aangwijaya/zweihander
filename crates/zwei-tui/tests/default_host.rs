@@ -27,7 +27,7 @@ use zwei_tui::tui::Live;
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 const HOST_RULE: &str = "ssh.password_auth";
-const INSTALL: &str = "sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/";
+const INSTALL: &str = "curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh -s -- --host";
 
 /// A machine in a temp folder: `sbin/zwei-host`, `sudo`, a home with a Coding
 /// Agent, a git repo with a fake secret, and a folder outside any repo.
