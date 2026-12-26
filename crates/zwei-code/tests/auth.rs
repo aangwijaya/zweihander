@@ -613,6 +613,112 @@ fn session_and_django_secrets_are_masked_everywhere() {
     }
 }
 
+/// Values inside a flagged cookie form are masked in snippet, evidence,
+/// Report JSON, SARIF and Markdown.
+#[test]
+fn token_cookie_values_are_masked_everywhere() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookies_set_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookies_call_set_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/auth.ts",
+            "token_cookie_readable_by_scripts/await_cookies_set_vulnerable.ts",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/object_form_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/set_cookie_helper_vulnerable.js",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/express_session_vulnerable.js",
+            "FAKEsid",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/cookie_session_vulnerable.js",
+            "FAKEkeyEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_one_line_vulnerable.py",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "app.py",
+            "token_cookie_readable_by_scripts/set_cookie_multiline_vulnerable.py",
+            "FAKEsessionEXAMPLE123",
+        ),
+        (
+            "src/app.js",
+            "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
+            "FAKEtokenEXAMPLE123",
+        ),
+    ];
+    for &(path, name, value) in cases {
+        let report = scan_report(&[(path.to_string(), fixture(name))]);
+        let hits: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == TOKEN_COOKIE)
+            .collect();
+        assert!(
+            !hits.is_empty(),
+            "{name} at {path}: no `{TOKEN_COOKIE}` Finding"
+        );
+        for finding in hits {
+            let snippet = finding
+                .location
+                .as_ref()
+                .expect("location")
+                .snippet
+                .join("\n");
+            let evidence = finding.evidence.join("\n");
+            assert!(
+                !snippet.contains(value),
+                "{name}: snippet leaked {value}: {snippet}"
+            );
+            assert!(
+                !evidence.contains(value),
+                "{name}: evidence leaked {value}: {evidence}"
+            );
+            assert!(
+                snippet.contains('…'),
+                "{name}: snippet must mask the match: {snippet}"
+            );
+            assert!(
+                evidence.contains('…'),
+                "{name}: evidence must mask the match: {evidence}"
+            );
+        }
+        let json = serde_json::to_string(&report).expect("serialize report");
+        assert!(!json.contains(value), "{name}: JSON leaked {value}");
+        let sarif = to_sarif(&report);
+        assert!(!sarif.contains(value), "{name}: SARIF leaked {value}");
+        let markdown = to_markdown(&report, Lang::En);
+        assert!(!markdown.contains(value), "{name}: Markdown leaked {value}");
+    }
+}
+
 fn scan_report(files: &[(String, String)]) -> Report {
     let target = Target::Codebase {
         path: ".".into(),
