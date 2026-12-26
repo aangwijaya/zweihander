@@ -240,3 +240,21 @@ rule = "supply_chain.install_can_change_versions"
 filter = "allow"
 file = "supply_chain_install_can_change_versions_allow.Dockerfile"
 path = "Dockerfile"
+
+[[case]]
+rule = "auth.token_cookie_readable_by_scripts"
+filter = "allow"
+file = "token_cookie_xsrf_allow.js"
+path = "src/app.js"
+
+[[case]]
+rule = "auth.token_cookie_readable_by_scripts"
+filter = "allow"
+file = "token_cookie_has_session_allow.js"
+path = "src/app.js"
+
+[[case]]
+rule = "auth.token_cookie_readable_by_scripts"
+filter = "allow"
+file = "token_cookie_clear_allow.js"
+path = "src/app.js"

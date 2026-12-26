@@ -83,3 +83,18 @@ source = "https://docs.djangoproject.com/en/stable/ref/settings/#secret-key"
 message = { en = "Django SECRET_KEY starts with django-insecure-", id = "SECRET_KEY Django diawali django-insecure-" }
 remediation = { en = "Generate a new random SECRET_KEY, load it from an environment variable, and rotate the exposed value.", id = "Buat SECRET_KEY acak baru, ambil dari environment variable, lalu rotasi nilai yang sudah terbuka." }
 description = { en = "The django-insecure- prefix marks a generated development key; leaking it lets an attacker forge sessions and signed values.", id = "Awalan django-insecure- menandai kunci pengembangan bawaan; kebocorannya memungkinkan penyerang memalsukan session dan nilai bertanda tangan." }
+
+[[rule]]
+id = "auth.token_cookie_readable_by_scripts"
+category = "auth"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.jsx", "*.tsx", "*.py"]
+pattern = '''(?:\.cookie|\bsetCookie|\bcookies(?:\(\))?\)?\.set)\((?:[^;{}()]|\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\})*?(?:(?i:token|jwt|session(?:_?id|_?cookie)?|[_-]at|[_-]auth|\bauth|\bsid)\b)(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\})*?\{[^{}]*?\bhttpOnly["']?\s*:\s*(?:\w+\s*\?\s*undefined\s*:\s*)?false\b|\bcookies(?:\(\))?\)?\.set\(\s*\{[^{}]*?(?:(?i:token|jwt|session(?:_?id|_?cookie)?|[_-]at|[_-]auth|\bauth|\bsid)\b)[^{}]*?\bhttpOnly["']?\s*:\s*(?:\w+\s*\?\s*undefined\s*:\s*)?false\b|\bsession\(\s*\{[^{}]*\bcookie\s*:\s*\{[^{}]*?\bhttpOnly["']?\s*:\s*(?:\w+\s*\?\s*undefined\s*:\s*)?false\b|\bcookieSession\(\s*\{[^{}]*?\bhttpOnly["']?\s*:\s*(?:\w+\s*\?\s*undefined\s*:\s*)?false\b|\.set_cookie\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?(?:(?i:token|jwt|session(?:_?id|_?cookie)?|[_-]at|[_-]auth|\bauth|\bsid)\b)(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\bhttponly\s*=\s*False\b|(?m:^)[^\n#]*\bSESSION_COOKIE_HTTPONLY["']?\]?\s*[:=]\s*False\b'''
+allow = ['''(?i)csrf|xsrf''', '''(?i)\b(?:has|is)_?(?:token|session|auth)''', '''\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?:""|\'\'|null|undefined)\s*,''']
+cwe = ["CWE-1004"]
+source = "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#httponly-attribute; https://expressjs.com/en/5x/api/response/; https://expressjs.com/en/resources/middleware/session/; https://flask.palletsprojects.com/en/stable/config/; https://docs.djangoproject.com/en/6.0/ref/settings/"
+message = { en = "Session or token cookie is readable by JavaScript", id = "Cookie session atau token bisa dibaca JavaScript" }
+remediation = { en = "Set `httpOnly: true` on session and token cookies; express-session, Flask and Django enable it by default, so turn it on explicitly when overriding cookie options.", id = "Setel `httpOnly: true` pada cookie session dan token; express-session, Flask, dan Django menyalakannya secara default, jadi nyalakan secara eksplisit saat menimpa opsi cookie." }
+description = { en = "Without HttpOnly, any script running on the page, including one injected through an XSS bug, can read the session or token cookie from document.cookie and steal the login. Leave CSRF cookies readable by scripts.", id = "Tanpa HttpOnly, skrip apa pun yang berjalan di halaman, termasuk yang disuntikkan lewat celah XSS, bisa membaca cookie session atau token dari document.cookie dan mencuri login. Biarkan cookie CSRF tetap bisa dibaca skrip." }

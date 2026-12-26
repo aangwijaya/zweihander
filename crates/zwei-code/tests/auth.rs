@@ -14,6 +14,7 @@ const JWT_CHECK: &str = "auth.jwt_check_disabled";
 const CORS: &str = "auth.cors_any_origin_with_credentials";
 const SESSION: &str = "auth.session_secret_in_code";
 const DJANGO: &str = "auth.django_insecure_secret_key";
+const TOKEN_COOKIE: &str = "auth.token_cookie_readable_by_scripts";
 
 fn fixture(name: &str) -> String {
     let path: PathBuf = [
@@ -97,6 +98,13 @@ fn auth_rules_have_expected_metadata() {
             Confidence::High,
             Exposure::Internet,
             "CWE-798",
+        ),
+        (
+            TOKEN_COOKIE,
+            Severity::Medium,
+            Confidence::Medium,
+            Exposure::Internet,
+            "CWE-1004",
         ),
     ];
     for &(id, severity, confidence, exposure, cwe) in expected {
@@ -314,6 +322,211 @@ fn auth_rules_respect_their_file_globs() {
         "session_secret_in_code/vulnerable_double.js",
         "src/app.py",
     );
+    assert_clean(
+        TOKEN_COOKIE,
+        "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+        "src/app.go",
+    );
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_fires_on_each_form() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/res_cookie_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_set_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_call_set_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/await_cookies_set_vulnerable.ts",
+            "src/auth.ts",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_helper_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/express_session_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_one_line_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_multiline_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_setting_vulnerable.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_key_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_keyword_vulnerable.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/value_token_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/value_only_token_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/template_value_vulnerable.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/conditional_httponly_vulnerable.js",
+            "src/app.js",
+        ),
+    ] {
+        assert_fires(TOKEN_COOKIE, name, path);
+    }
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_ignores_safe_forms() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/res_cookie_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_set_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookies_call_set_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/await_cookies_set_safe.ts",
+            "src/auth.ts",
+        ),
+        (
+            "token_cookie_readable_by_scripts/object_form_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_helper_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/express_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/cookie_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_one_line_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/set_cookie_multiline_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_setting_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_key_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/flask_keyword_safe.py",
+            "app.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/no_httponly_safe.js",
+            "src/app.js",
+        ),
+    ] {
+        assert_clean(TOKEN_COOKIE, name, path);
+    }
+}
+
+#[test]
+fn token_cookie_readable_by_scripts_ignores_non_token_cookies_and_comments() {
+    for (name, path) in [
+        (
+            "token_cookie_readable_by_scripts/theme_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/redirect_uri_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/author_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/format_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/tokens_seen_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/expires_token_variable_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/django_comment_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/csrf_setting_safe.py",
+            "settings.py",
+        ),
+        (
+            "token_cookie_readable_by_scripts/followed_theme_semicolon_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/followed_theme_newline_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/csrf_cookie_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/has_session_safe.js",
+            "src/app.js",
+        ),
+        (
+            "token_cookie_readable_by_scripts/clear_cookie_safe.js",
+            "src/app.js",
+        ),
+    ] {
+        assert_clean(TOKEN_COOKIE, name, path);
+    }
 }
 
 /// No snippet, evidence, Report JSON, SARIF or Markdown of a session or Django
@@ -462,6 +675,7 @@ fn crlf_gives_the_same_result_as_lf() {
     let crlf = scan_report(&crlf_files);
     assert!(lf.findings.iter().any(|f| f.rule_id == SESSION));
     assert!(lf.findings.iter().any(|f| f.rule_id == DJANGO));
+    assert!(lf.findings.iter().any(|f| f.rule_id == TOKEN_COOKIE));
     assert_eq!(lf.findings, crlf.findings, "Findings differ");
     assert_eq!(lf.suppressed, crlf.suppressed, "Suppressions differ");
 }
