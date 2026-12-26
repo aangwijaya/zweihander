@@ -223,8 +223,30 @@ pub fn select(
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let left_out: Vec<Value> = selection
-        .left_out
+    let selected_paths: HashSet<&str> = selection
+        .files
+        .iter()
+        .chain(selection.too_large.iter().map(|e| &e.path))
+        .filter_map(|path| path.to_str())
+        .collect();
+    let mut left_out_entries: Vec<Entry> = selection.left_out.clone();
+    let mut left_out_seen: HashSet<String> = left_out_entries
+        .iter()
+        .map(|e| e.path.to_string_lossy().into_owned())
+        .collect();
+    for item in &listing {
+        if dependencies::is_lockfile_path(&item.path)
+            && !selected_paths.contains(item.path.as_str())
+            && left_out_seen.insert(item.path.clone())
+        {
+            left_out_entries.push(Entry {
+                path: PathBuf::from(&item.path),
+                size: item.size,
+            });
+        }
+    }
+    left_out_entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let left_out: Vec<Value> = left_out_entries
         .iter()
         .map(|e| {
             json!({

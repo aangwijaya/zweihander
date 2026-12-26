@@ -1,2 +1,3 @@
 token-req @ git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN
 -e https://user:FAKE_TOKEN@example.invalid/pkg-1.0.0.tgz?token=FAKE_TOKEN#egg=token-editable
+later-token @ https://example.invalid/first-1.0.0.tgz https://user:FAKE_TOKEN@example.invalid/second.tgz?token=FAKE_TOKEN

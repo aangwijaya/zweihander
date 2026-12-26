@@ -162,7 +162,7 @@ fn every_package_json_url_form_is_reported() {
         Lang::En,
     );
     let found = of(&findings, DEPENDENCY_FROM_URL_ID);
-    assert_eq!(found.len(), 10, "{findings:#?}");
+    assert_eq!(found.len(), 12, "{findings:#?}");
     let evidence: Vec<&str> = found
         .iter()
         .flat_map(|f| f.evidence.iter().map(String::as_str))
@@ -176,6 +176,8 @@ fn every_package_json_url_form_is_reported() {
         "from-shorthand",
         "from-http-tarball",
         "from-https-tarball",
+        "from-short-sha",
+        "from-branch",
         "dev-git",
         "optional-github",
     ] {
@@ -211,7 +213,29 @@ fn every_requirements_url_form_is_reported() {
         Lang::En,
     );
     let found = of(&findings, DEPENDENCY_FROM_URL_ID);
-    assert_eq!(found.len(), 8, "{findings:#?}");
+    assert_eq!(found.len(), 11, "{findings:#?}");
+    let evidence: Vec<&str> = found
+        .iter()
+        .flat_map(|f| f.evidence.iter().map(String::as_str))
+        .collect();
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("short-sha-repo") && line.contains("@abc1234")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("branch-ref") && line.contains("@main")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("editable-equals-repo")),
+        "{evidence:#?}"
+    );
     for finding in &found {
         assert!(
             finding
@@ -306,6 +330,44 @@ fn lockfile_missing_needs_a_dependency_entry() {
             "{text}: {findings:#?}"
         );
     }
+}
+
+#[test]
+fn package_json_findings_report_the_line_in_the_right_section() {
+    let findings = check_dependencies(
+        &[(
+            "package.json".to_string(),
+            fixture("package_from_url_vulnerable.json"),
+        )],
+        Lang::En,
+    );
+    let line_of = |name: &str| {
+        of(&findings, DEPENDENCY_FROM_URL_ID)
+            .into_iter()
+            .find(|f| f.evidence.iter().any(|e| e.contains(name)))
+            .and_then(|f| f.location.as_ref().map(|l| l.line))
+    };
+    assert_eq!(line_of("from-git-https"), Some(4));
+    assert_eq!(line_of("from-branch"), Some(13));
+    assert_eq!(line_of("dev-git"), Some(16));
+
+    let duplicate = check_dependencies(
+        &[(
+            "package.json".to_string(),
+            fixture("package_duplicate_sections.json"),
+        )],
+        Lang::En,
+    );
+    let found = of(&duplicate, DEPENDENCY_FROM_URL_ID);
+    assert_eq!(found.len(), 2, "{duplicate:#?}");
+    let line_of = |needle: &str| {
+        found
+            .iter()
+            .find(|f| f.evidence.iter().any(|e| e.contains(needle)))
+            .and_then(|f| f.location.as_ref().map(|l| l.line))
+    };
+    assert_eq!(line_of("/real.git"), Some(10));
+    assert_eq!(line_of("/dev.git"), Some(13));
 }
 
 #[test]
@@ -434,6 +496,23 @@ fn scan_codebase_accepts_large_and_binary_lockfiles() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn scan_codebase_counts_a_symlinked_lockfile_as_present() {
+    let package = fixture("package_lockfile_missing.json");
+    let tmp = Tmp::new();
+    tmp.write("package.json", &package);
+    tmp.write("real-lock.json", "{\n  \"lockfileVersion\": 3\n}\n");
+    std::os::unix::fs::symlink("real-lock.json", tmp.0.join("package-lock.json"))
+        .expect("create symlink");
+    let report = scan_codebase_at(&tmp.0, &ScanOpts::default());
+    assert!(
+        of(&report.findings, LOCKFILE_MISSING_ID).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+}
+
 #[test]
 fn scan_codebase_walk_limits_hide_lockfile_missing() {
     let package = fixture("package_lockfile_missing.json");
@@ -488,7 +567,7 @@ fn url_tokens_never_reach_evidence_snippet_json_sarif_or_markdown() {
     ];
     let report = scan_files_report(files, None);
     let found = of(&report.findings, DEPENDENCY_FROM_URL_ID);
-    assert_eq!(found.len(), 8, "{:#?}", report.findings);
+    assert_eq!(found.len(), 9, "{:#?}", report.findings);
 
     let evidence: Vec<&str> = found
         .iter()
@@ -541,6 +620,12 @@ fn url_tokens_never_reach_evidence_snippet_json_sarif_or_markdown() {
     assert!(
         evidence.iter().any(|line| line.contains("token-editable")
             && line.contains("https://example.invalid/pkg-1.0.0.tgz")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence.iter().any(|line| line.contains("later-token")
+            && line.contains("https://example.invalid/first-1.0.0.tgz")
+            && !line.contains("second.tgz")),
         "{evidence:#?}"
     );
 

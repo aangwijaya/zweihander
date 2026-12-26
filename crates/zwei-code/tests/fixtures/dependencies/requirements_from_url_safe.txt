@@ -7,4 +7,8 @@ hashed==1.0.0 --hash=sha256:0123456789abcdef
 name-hashed @ https://example.invalid/pkg-1.0.0.tar.gz --hash=sha256:0123456789abcdef
 -e .
 file-url @ file:///tmp/local/pkg
+pinned-marker @ git+https://github.com/example/repo.git@0123456789abcdef0123456789abcdef01234567 ; python_version < "3.12"
+pinned-option @ git+https://github.com/example/repo.git@0123456789abcdef0123456789abcdef01234567 --config-settings editable_mode=compat
+-e git+https://github.com/example/editable-pinned.git@0123456789abcdef0123456789abcdef01234567 --config-settings editable_mode=compat
+--editable=git+https://github.com/example/editable-eq-pinned.git@0123456789abcdef0123456789abcdef01234567
 registry>=1.0,<2.0

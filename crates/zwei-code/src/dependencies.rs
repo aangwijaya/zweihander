@@ -139,6 +139,11 @@ fn file_name(path: &str) -> Option<&str> {
     path.rsplit(['/', '\\']).next()
 }
 
+/// True when `path` names a lockfile outside `node_modules`.
+pub fn is_lockfile_path(path: &str) -> bool {
+    !has_node_modules(path) && file_name(path).is_some_and(|name| LOCKFILE_NAMES.contains(&name))
+}
+
 fn is_requirements_path(path: &str) -> bool {
     let Some(name) = file_name(path) else {
         return false;
@@ -281,16 +286,142 @@ fn package_url_problem(raw: &str) -> Option<String> {
     }
 }
 
-fn find_key_line(text: &str, key: &str) -> u32 {
-    let quoted = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
-    text.lines()
-        .enumerate()
-        .find(|(_, line)| {
-            line.find(&quoted)
-                .is_some_and(|index| line[index + quoted.len()..].trim_start().starts_with(':'))
-        })
-        .and_then(|(index, _)| u32::try_from(index + 1).ok())
-        .unwrap_or(1)
+fn line_at(text: &str, pos: usize) -> u32 {
+    u32::try_from(
+        1 + text.as_bytes()[..pos]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+fn skip_json_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+        pos += 1;
+    }
+    pos
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut pos = start + 1;
+    let mut escaped = false;
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            return Some(pos + 1);
+        }
+        pos += 1;
+    }
+    None
+}
+
+fn json_string(text: &str, start: usize) -> Option<(String, usize)> {
+    let end = json_string_end(text.as_bytes(), start)?;
+    let value = serde_json::from_str::<String>(&text[start..end]).ok()?;
+    Some((value, end))
+}
+
+fn skip_json_value(text: &str, mut pos: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    pos = skip_json_ws(bytes, pos);
+    match bytes.get(pos).copied()? {
+        b'"' => json_string_end(bytes, pos),
+        open @ (b'{' | b'[') => {
+            let close = if open == b'{' { b'}' } else { b']' };
+            pos += 1;
+            loop {
+                pos = skip_json_ws(bytes, pos);
+                match bytes.get(pos).copied()? {
+                    byte if byte == close => return Some(pos + 1),
+                    b',' | b':' => pos += 1,
+                    _ => pos = skip_json_value(text, pos)?,
+                }
+            }
+        }
+        _ => {
+            while pos < bytes.len()
+                && !matches!(
+                    bytes[pos],
+                    b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n'
+                )
+            {
+                pos += 1;
+            }
+            Some(pos)
+        }
+    }
+}
+
+fn find_key_in_object(text: &str, open: usize, key: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    if bytes.get(open).copied() != Some(b'{') {
+        return None;
+    }
+    let mut pos = skip_json_ws(bytes, open + 1);
+    let mut found = None;
+    loop {
+        pos = skip_json_ws(bytes, pos);
+        match bytes.get(pos).copied() {
+            Some(b'"') => {}
+            _ => return found,
+        }
+        let key_start = pos;
+        let (name, after) = json_string(text, key_start)?;
+        pos = skip_json_ws(bytes, after);
+        if bytes.get(pos).copied() != Some(b':') {
+            return found;
+        }
+        pos = skip_json_ws(bytes, pos + 1);
+        if name == key {
+            found = Some(line_at(text, key_start));
+        }
+        pos = skip_json_ws(bytes, skip_json_value(text, pos)?);
+        if bytes.get(pos).copied() == Some(b',') {
+            pos = skip_json_ws(bytes, pos + 1);
+        } else {
+            return found;
+        }
+    }
+}
+
+fn find_section_key_line(text: &str, section: &str, key: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    let mut pos = skip_json_ws(bytes, 0);
+    if bytes.get(pos).copied() != Some(b'{') {
+        return None;
+    }
+    pos = skip_json_ws(bytes, pos + 1);
+    let mut found = None;
+    loop {
+        pos = skip_json_ws(bytes, pos);
+        match bytes.get(pos).copied() {
+            Some(b'"') => {}
+            _ => return found,
+        }
+        let (name, after) = json_string(text, pos)?;
+        pos = skip_json_ws(bytes, after);
+        if bytes.get(pos).copied() != Some(b':') {
+            return found;
+        }
+        let value_start = skip_json_ws(bytes, pos + 1);
+        if name == section {
+            found = find_key_in_object(text, value_start, key);
+        }
+        pos = skip_json_ws(bytes, skip_json_value(text, value_start)?);
+        if bytes.get(pos).copied() == Some(b',') {
+            pos = skip_json_ws(bytes, pos + 1);
+        } else {
+            return found;
+        }
+    }
 }
 
 fn check_package_json(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
@@ -313,7 +444,7 @@ fn check_package_json(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
                 continue;
             };
             let matched = format!("{name}: {sanitized}");
-            let line = find_key_line(text, name);
+            let line = find_section_key_line(text, section, name).unwrap_or(1);
             let mut finding = base(&FROM_URL, Severity::Medium, lang, path, line, &matched);
             finding = finding.evidence(&matched);
             out.push(finding.fail());
@@ -442,7 +573,10 @@ fn check_requirements(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
         } else {
             Some((None, line))
         };
-        let Some((name, url)) = parsed else {
+        let Some((name, raw_url)) = parsed else {
+            continue;
+        };
+        let Some(url) = raw_url.split_whitespace().next() else {
             continue;
         };
         let Some(sanitized) = requirement_url_problem(url) else {
@@ -467,10 +601,13 @@ fn check_requirements(path: &str, text: &str, lang: Lang) -> Vec<Finding> {
 
 fn editable_rest(line: &str) -> Option<&str> {
     for prefix in ["--editable", "-e"] {
-        if let Some(rest) = line.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            return Some(rest.trim_start());
+        if let Some(rest) = line.strip_prefix(prefix) {
+            if let Some(rest) = rest.strip_prefix('=') {
+                return Some(rest.trim_start());
+            }
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return Some(rest.trim_start());
+            }
         }
     }
     None

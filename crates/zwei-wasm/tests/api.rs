@@ -535,6 +535,62 @@ fn dependency_rules_run_and_accept_skipped_lockfiles_in_the_web_build() {
 }
 
 #[test]
+fn gitignored_lockfile_counts_as_present_in_web_folder_scan() {
+    let package = r#"{"dependencies":{"local":"^1.0.0"}}"#;
+    let lock = "{\"lockfileVersion\":3}\n";
+    let listing = json!([
+        {"path": "package.json", "size": package.len()},
+        {"path": "package-lock.json", "size": lock.len()},
+    ]);
+    let ignores = json!([{"dir": "", "text": "package-lock.json\n"}]);
+    let selected_json =
+        api::select(&listing.to_string(), &ignores.to_string(), "").expect("select");
+    let selected: Value = serde_json::from_str(&selected_json).expect("selection JSON");
+    let files: Vec<String> = selected["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let left_out: Vec<(String, u64)> = selected["left_out"]
+        .as_array()
+        .expect("left_out")
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().expect("path").to_string(),
+                v["size"].as_u64().expect("size"),
+            )
+        })
+        .collect();
+    assert!(
+        left_out.iter().any(|(path, _)| path == "package-lock.json"),
+        "{selected_json}"
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for path in &files {
+        scanner
+            .add_file(path, package.as_bytes())
+            .expect("add_file");
+    }
+    for (path, size) in &left_out {
+        scanner
+            .add_left_out_file(path, *size, lock.as_bytes())
+            .expect("add_left_out_file");
+    }
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
 fn dependency_url_token_is_masked_in_web_json_and_markdown() {
     let package = r#"{"dependencies":{"token-dep":"git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN","hosted-dep":"github:user:FAKE_TOKEN@owner/repo"}}"#;
     let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");

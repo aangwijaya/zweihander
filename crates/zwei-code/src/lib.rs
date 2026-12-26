@@ -913,7 +913,7 @@ mod fs {
                         continue;
                     }
                     if std::fs::symlink_metadata(root.join(&candidate))
-                        .is_ok_and(|meta| meta.is_file())
+                        .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
                     {
                         left_out_paths.push(candidate);
                     }
