@@ -1,0 +1,10 @@
+import os
+
+DEBUG = False
+ALLOWED_HOSTS = ["app.example.com"]
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+CORS_ALLOW_CREDENTIALS = True
+INSTALLED_APPS = []
+MIDDLEWARE = []
+DATABASES = {}
+CORS_ALLOW_ALL_ORIGINS = True

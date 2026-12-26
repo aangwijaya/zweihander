@@ -1,0 +1,85 @@
+# Rule Auth for Area Code (category `auth`).
+#
+# Login and session checks from M7B: JWT algorithm or signature checks turned
+# off, CORS any-origin together with credentials, and hardcoded session or
+# Django secrets.
+#
+# Same schema as rules/secrets.toml (see the comment block there and
+# "Mesin Rule" in docs/SPEC.md). Ids start with "auth.".
+# Every Rule needs a vulnerable and a safe fixture under tests/fixtures/auth.
+#
+# Deliberately left out: `jwt.verify` without `algorithms` (current
+# jsonwebtoken picks safe algorithms from the key type) and `cors()` without
+# credentials (normal for a public API).
+
+[[rule]]
+id = "auth.jwt_none_algorithm"
+category = "auth"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.jsx", "*.tsx", "*.py"]
+pattern = '''(?i)\balgorithms?["']?\s*[:=]\s*(?:\[[^\]\n]*)?["']none["']'''
+cwe = ["CWE-347"]
+source = "https://github.com/auth0/node-jsonwebtoken#readme; https://pyjwt.readthedocs.io/en/stable/usage.html"
+message = { en = "JWT verification accepts the `none` algorithm", id = "Verifikasi JWT menerima algoritma `none`" }
+remediation = { en = "Reject `none` and pin the accepted algorithms to an explicit allowlist (for example RS256 or ES256) on every verify call.", id = "Tolak `none` dan batasi algoritma yang diterima lewat allowlist eksplisit (misalnya RS256 atau ES256) di setiap pemanggilan verify." }
+description = { en = "An attacker can strip the signature from a token or sign it with `none`, bypassing authentication.", id = "Penyerang bisa menghapus tanda tangan token atau menandatanganinya dengan `none`, sehingga melewati autentikasi." }
+
+[[rule]]
+id = "auth.jwt_check_disabled"
+category = "auth"
+severity = "medium"
+confidence = "medium"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.jsx", "*.tsx", "*.py"]
+pattern = '''\bignoreExpiration["']?\s*:\s*true\b|["']verify_signature["']\s*:\s*False\b'''
+cwe = ["CWE-347"]
+source = "https://github.com/auth0/node-jsonwebtoken#readme; https://pyjwt.readthedocs.io/en/stable/usage.html"
+message = { en = "JWT expiry or signature check is disabled", id = "Pemeriksaan kedaluwarsa atau tanda tangan JWT dimatikan" }
+remediation = { en = "Keep signature verification enabled and check token expiry; do not set ignoreExpiration or verify_signature to off.", id = "Biarkan verifikasi tanda tangan dan pemeriksaan kedaluwarsa tetap aktif; jangan matikan ignoreExpiration atau verify_signature." }
+description = { en = "Turning off expiry or signature checks lets expired or forged tokens through.", id = "Mematikan pemeriksaan kedaluwarsa atau tanda tangan membuat token kedaluwarsa atau palsu lolos." }
+
+[[rule]]
+id = "auth.cors_any_origin_with_credentials"
+category = "auth"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.py"]
+pattern = '''\bcors\(\s*\{(?:[^{}]*\borigin\s*:\s*true\b[^{}]*\bcredentials\s*:\s*true\b|[^{}]*\bcredentials\s*:\s*true\b[^{}]*\borigin\s*:\s*true\b)|\bCORSMiddleware\b(?:[^()]*\ballow_origins\s*=\s*\[\s*["']\*["']\s*\][^()]*\ballow_credentials\s*=\s*True\b|[^()]*\ballow_credentials\s*=\s*True\b[^()]*\ballow_origins\s*=\s*\[\s*["']\*["']\s*\])|(?m:^CORS_ALLOW_ALL_ORIGINS\s*=\s*True\b[\s\S]{0,2000}?^CORS_ALLOW_CREDENTIALS\s*=\s*True\b)|(?m:^CORS_ALLOW_CREDENTIALS\s*=\s*True\b[\s\S]{0,2000}?^CORS_ALLOW_ALL_ORIGINS\s*=\s*True\b)'''
+cwe = ["CWE-942"]
+source = "https://github.com/expressjs/cors#readme; https://github.com/adamchainz/django-cors-headers#readme; https://github.com/encode/starlette/blob/master/starlette/middleware/cors.py"
+message = { en = "CORS allows any origin together with credentials", id = "CORS mengizinkan origin mana pun bersama kredensial" }
+remediation = { en = "List the trusted origins explicitly when credentials are allowed; never pair a wildcard origin with credentials.", id = "Daftar origin tepercaya secara eksplisit saat kredensial diizinkan; jangan pernah memasangkan origin wildcard dengan kredensial." }
+description = { en = "With credentials and a wildcard origin, a malicious site can make authenticated requests on behalf of a logged-in user.", id = "Dengan kredensial dan origin wildcard, situs jahat bisa membuat request terautentikasi atas nama user yang sedang login." }
+
+[[rule]]
+id = "auth.session_secret_in_code"
+category = "auth"
+severity = "high"
+confidence = "medium"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts"]
+pattern = '''\bsession\(\s*\{[^{}]*\bsecret\s*:\s*["']([^"'\n]{3,})["']'''
+secret_group = 1
+cwe = ["CWE-798"]
+source = "https://github.com/expressjs/session#readme"
+message = { en = "express-session secret is hardcoded in code", id = "Secret express-session tertulis langsung di kode" }
+remediation = { en = "Load the session secret from an environment variable or secret manager, then rotate the exposed value.", id = "Ambil secret session dari environment variable atau secret manager, lalu rotasi nilai yang sudah terbuka." }
+description = { en = "A hardcoded session secret lets anyone who reads the repo forge signed session cookies.", id = "Secret session yang tertulis di kode memungkinkan siapa pun yang membaca repo memalsukan cookie session bertanda tangan." }
+
+[[rule]]
+id = "auth.django_insecure_secret_key"
+category = "auth"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["settings.py", "**/settings/*.py"]
+pattern = '''(?m)^SECRET_KEY\s*=\s*["'](django-insecure-[^"'\n]+)["']'''
+secret_group = 1
+cwe = ["CWE-798"]
+source = "https://docs.djangoproject.com/en/stable/ref/settings/#secret-key"
+message = { en = "Django SECRET_KEY starts with django-insecure-", id = "SECRET_KEY Django diawali django-insecure-" }
+remediation = { en = "Generate a new random SECRET_KEY, load it from an environment variable, and rotate the exposed value.", id = "Buat SECRET_KEY acak baru, ambil dari environment variable, lalu rotasi nilai yang sudah terbuka." }
+description = { en = "The django-insecure- prefix marks a generated development key; leaking it lets an attacker forge sessions and signed values.", id = "Awalan django-insecure- menandai kunci pengembangan bawaan; kebocorannya memungkinkan penyerang memalsukan session dan nilai bertanda tangan." }

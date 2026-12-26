@@ -4,11 +4,12 @@
 //! quiet on a safe one, per language. HMAC/AES and ed25519 signing must never
 //! match, and the TLS group list must show up in clear text in the evidence.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use zwei_code::rules::{Rule, embedded_rules};
 use zwei_code::secrets::{Lang, scan_text};
-use zwei_core::{Category, Confidence, Exposure, Finding, Severity};
+use zwei_code::{ScanOpts, scan_files};
+use zwei_core::{Category, Confidence, Exposure, Finding, Report, Severity, Target};
 
 fn fixture(name: &str) -> String {
     let path: PathBuf = [
@@ -280,4 +281,329 @@ fn every_pattern_alternative_fires_alone() {
             "{rule} at {path}: `{line}`: {found:#?}"
         );
     }
+}
+
+const TLS_VERIFY: &str = "crypto.tls_verify_disabled";
+const PREDICTABLE: &str = "crypto.predictable_random_secret";
+
+#[track_caller]
+fn assert_rule_fires(rule: &str, name: &str, path: &str) {
+    let findings = scan(name, path);
+    assert!(
+        count(&findings, rule) > 0,
+        "{name} at {path} must produce `{rule}`: {findings:#?}"
+    );
+}
+
+#[track_caller]
+fn assert_rule_clean(rule: &str, name: &str, path: &str) {
+    let findings = scan(name, path);
+    assert_eq!(
+        count(&findings, rule),
+        0,
+        "{name} at {path} must not produce `{rule}`: {findings:#?}"
+    );
+}
+
+#[test]
+fn m7b_crypto_rules_have_expected_metadata() {
+    let tls = rule(TLS_VERIFY);
+    assert_eq!(tls.category, Category::Crypto);
+    assert_eq!(tls.severity, Severity::Medium);
+    assert_eq!(tls.confidence, Confidence::Medium);
+    assert_eq!(tls.exposure, Exposure::Network);
+    assert_eq!(tls.cwe, vec!["CWE-295"]);
+    assert!(tls.source.is_some());
+    assert!(!tls.message.en.is_empty() && !tls.message.id.is_empty());
+    assert!(!tls.remediation.en.is_empty() && !tls.remediation.id.is_empty());
+    let description = tls.description.as_ref().expect("TLS description");
+    assert!(!description.en.is_empty() && !description.id.is_empty());
+
+    let random = rule(PREDICTABLE);
+    assert_eq!(random.category, Category::Crypto);
+    assert_eq!(random.severity, Severity::Medium);
+    assert_eq!(random.confidence, Confidence::Low);
+    assert_eq!(random.exposure, Exposure::Internet);
+    assert_eq!(random.cwe, vec!["CWE-338"]);
+    assert!(random.source.is_some());
+    assert!(!random.message.en.is_empty() && !random.message.id.is_empty());
+    assert!(!random.remediation.en.is_empty() && !random.remediation.id.is_empty());
+    let description = random.description.as_ref().expect("random description");
+    assert!(!description.en.is_empty() && !description.id.is_empty());
+}
+
+#[test]
+fn tls_verify_disabled_fires_on_every_library_form() {
+    for (name, path) in [
+        ("tls_verify_disabled/node_vulnerable.js", "src/https.js"),
+        (
+            "tls_verify_disabled/node_quoted_vulnerable.ts",
+            "src/https.ts",
+        ),
+        ("tls_verify_disabled/env_file/vulnerable.env", ".env"),
+        ("tls_verify_disabled/env_file/vulnerable.env", "config/.env"),
+        ("tls_verify_disabled/env_js_vulnerable.js", "src/https.js"),
+        (
+            "tls_verify_disabled/env_yml_vulnerable.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "tls_verify_disabled/env_yaml_vulnerable.yaml",
+            "deploy.yaml",
+        ),
+        ("tls_verify_disabled/dockerfile/Dockerfile", "Dockerfile"),
+        ("tls_verify_disabled/go_vulnerable.go", "main.go"),
+        ("tls_verify_disabled/requests_vulnerable.py", "app.py"),
+        ("tls_verify_disabled/httpx_vulnerable.py", "app.py"),
+        ("tls_verify_disabled/session_vulnerable.py", "app.py"),
+        ("tls_verify_disabled/client_vulnerable.py", "app.py"),
+    ] {
+        assert_rule_fires(TLS_VERIFY, name, path);
+    }
+    for (name, path) in [
+        ("tls_verify_disabled/node_safe.js", "src/https.js"),
+        ("tls_verify_disabled/node_quoted_safe.ts", "src/https.ts"),
+        ("tls_verify_disabled/env_file_safe/safe.env", ".env"),
+        ("tls_verify_disabled/env_js_safe.js", "src/https.js"),
+        ("tls_verify_disabled/env_yml_safe.yml", "docker-compose.yml"),
+        ("tls_verify_disabled/env_yaml_safe.yaml", "deploy.yaml"),
+        (
+            "tls_verify_disabled/dockerfile_safe/Dockerfile",
+            "Dockerfile",
+        ),
+        ("tls_verify_disabled/go_safe.go", "main.go"),
+        ("tls_verify_disabled/requests_safe.py", "app.py"),
+        ("tls_verify_disabled/httpx_safe.py", "app.py"),
+        ("tls_verify_disabled/session_safe.py", "app.py"),
+        ("tls_verify_disabled/client_safe.py", "app.py"),
+    ] {
+        assert_rule_clean(TLS_VERIFY, name, path);
+    }
+    assert_rule_clean(
+        TLS_VERIFY,
+        "tls_verify_disabled/node_vulnerable.js",
+        "src/https.rs",
+    );
+}
+
+#[test]
+fn predictable_random_secret_fires_on_every_form() {
+    for (name, path) in [
+        (
+            "predictable_random_secret/js_math_random_vulnerable.js",
+            "src/auth.js",
+        ),
+        (
+            "predictable_random_secret/ts_annotation_vulnerable.ts",
+            "src/auth.ts",
+        ),
+        (
+            "predictable_random_secret/session_id_vulnerable.js",
+            "src/auth.js",
+        ),
+        (
+            "predictable_random_secret/reset_token_vulnerable.tsx",
+            "src/App.tsx",
+        ),
+        (
+            "predictable_random_secret/svelte_csrf_vulnerable.svelte",
+            "src/App.svelte",
+        ),
+        (
+            "predictable_random_secret/py_random_random_vulnerable.py",
+            "auth.py",
+        ),
+        (
+            "predictable_random_secret/py_randint_vulnerable.py",
+            "auth.py",
+        ),
+        (
+            "predictable_random_secret/py_choice_vulnerable.py",
+            "auth.py",
+        ),
+        (
+            "predictable_random_secret/py_choices_vulnerable.py",
+            "auth.py",
+        ),
+        (
+            "predictable_random_secret/py_randrange_vulnerable.py",
+            "auth.py",
+        ),
+    ] {
+        assert_rule_fires(PREDICTABLE, name, path);
+    }
+    for (name, path) in [
+        (
+            "predictable_random_secret/js_math_random_safe.js",
+            "src/auth.js",
+        ),
+        ("predictable_random_secret/js_crypto_safe.js", "src/auth.js"),
+        (
+            "predictable_random_secret/ts_annotation_safe.ts",
+            "src/auth.ts",
+        ),
+        (
+            "predictable_random_secret/session_id_safe.js",
+            "src/auth.js",
+        ),
+        (
+            "predictable_random_secret/reset_token_safe.tsx",
+            "src/App.tsx",
+        ),
+        (
+            "predictable_random_secret/svelte_csrf_safe.svelte",
+            "src/App.svelte",
+        ),
+        (
+            "predictable_random_secret/py_random_random_safe.py",
+            "auth.py",
+        ),
+        ("predictable_random_secret/py_randint_safe.py", "auth.py"),
+        ("predictable_random_secret/py_choice_safe.py", "auth.py"),
+        ("predictable_random_secret/py_choices_safe.py", "auth.py"),
+        ("predictable_random_secret/py_randrange_safe.py", "auth.py"),
+    ] {
+        assert_rule_clean(PREDICTABLE, name, path);
+    }
+    assert_eq!(
+        count(
+            &scan_text(
+                &rules(),
+                "src/colors.js",
+                "const color = Math.random();",
+                Lang::En
+            ),
+            PREDICTABLE
+        ),
+        0,
+        "Math.random for a colour is not a secret"
+    );
+}
+
+/// Every alternative of the two M7B crypto Rules fires on its own.
+#[test]
+fn m7b_every_pattern_alternative_fires_alone() {
+    let rules = rules();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            TLS_VERIFY,
+            "src/https.js",
+            "new https.Agent({ rejectUnauthorized: false });",
+        ),
+        (
+            TLS_VERIFY,
+            "src/https.js",
+            "process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';",
+        ),
+        (TLS_VERIFY, ".env", "NODE_TLS_REJECT_UNAUTHORIZED=0"),
+        (
+            TLS_VERIFY,
+            "deploy.yml",
+            "NODE_TLS_REJECT_UNAUTHORIZED: \"0\"",
+        ),
+        (
+            TLS_VERIFY,
+            "main.go",
+            "cfg := &tls.Config{InsecureSkipVerify: true}",
+        ),
+        (TLS_VERIFY, "a.py", "requests.get(url, verify=False)"),
+        (TLS_VERIFY, "b.py", "httpx.get(url, verify=False)"),
+        (TLS_VERIFY, "c.py", "session.get(url, verify=False)"),
+        (TLS_VERIFY, "d.py", "client.post(url, verify=False)"),
+        (PREDICTABLE, "src/a.js", "const token = Math.random();"),
+        (
+            PREDICTABLE,
+            "src/b.ts",
+            "const otp: string = Math.random().toString();",
+        ),
+        (PREDICTABLE, "c.py", "secret = random.random()"),
+        (PREDICTABLE, "d.py", "passcode = random.randint(0, 9)"),
+        (PREDICTABLE, "e.py", "password = random.choice(alphabet)"),
+        (
+            PREDICTABLE,
+            "f.py",
+            "verification_code = random.choices(digits)",
+        ),
+        (PREDICTABLE, "g.py", "nonce = random.randrange(100)"),
+        (PREDICTABLE, "h.py", "csrf = random.random()"),
+        (PREDICTABLE, "i.py", "session_id = random.random()"),
+        (PREDICTABLE, "j.py", "reset_code = random.random()"),
+        (PREDICTABLE, "k.js", "const sessionId = Math.random();"),
+    ];
+    for (rule, path, line) in cases {
+        let found = scan_text(&rules, path, line, Lang::En);
+        assert_eq!(
+            count(&found, rule),
+            1,
+            "{rule} at {path}: `{line}`: {found:#?}"
+        );
+    }
+}
+
+fn scan_report(files: &[(String, String)]) -> Report {
+    let target = Target::Codebase {
+        path: ".".into(),
+        git_commit: None,
+        files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
+    };
+    scan_files(
+        files.to_vec(),
+        target,
+        None,
+        &ScanOpts::default(),
+        &mut |_| {},
+    )
+    .expect("scan_files")
+}
+
+fn fixture_files(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("fixture entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            fixture_files(&path, base, out);
+        } else {
+            let rel = path
+                .strip_prefix(base)
+                .expect("under fixture root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            out.push((rel, text));
+        }
+    }
+}
+
+/// The new crypto fixtures give the same Findings with LF and CRLF.
+#[test]
+fn m7b_crypto_fixtures_crlf_gives_the_same_result_as_lf() {
+    let base: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", "crypto"]
+        .iter()
+        .collect();
+    let mut files = Vec::new();
+    for sub in ["tls_verify_disabled", "predictable_random_secret"] {
+        fixture_files(&base.join(sub), &base, &mut files);
+    }
+    assert!(!files.is_empty(), "no M7B crypto fixtures");
+
+    let lf_files: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| (path.clone(), text.replace("\r\n", "\n")))
+        .collect();
+    let crlf_files: Vec<(String, String)> = lf_files
+        .iter()
+        .map(|(path, text)| (path.clone(), text.replace('\n', "\r\n")))
+        .collect();
+
+    let lf = scan_report(&lf_files);
+    let crlf = scan_report(&crlf_files);
+    assert!(lf.findings.iter().any(|f| f.rule_id == TLS_VERIFY));
+    assert!(lf.findings.iter().any(|f| f.rule_id == PREDICTABLE));
+    assert_eq!(lf.findings, crlf.findings, "Findings differ");
+    assert_eq!(lf.suppressed, crlf.suppressed, "Suppressions differ");
 }

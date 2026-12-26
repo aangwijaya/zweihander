@@ -2,8 +2,8 @@
 //!
 //! Detection stays in the Rules; this catches any other Finding whose
 //! snippet or plain evidence covers a value under a key such as `API_TOKEN`
-//! or `POSTGRES_PASSWORD`. Values that are already masked, references,
-//! placeholders, numbers, booleans and null stay readable.
+//! or `POSTGRES_PASSWORD`, or a password inside a URL. Values that are already
+//! masked, references, placeholders, numbers, booleans and null stay readable.
 
 use zwei_core::fingerprint::mask;
 
@@ -159,6 +159,9 @@ fn apply(text: &str, spans: Vec<Span>) -> String {
 /// Adds the ranges to mask in `line`, which starts at `base`.
 fn line_spans(line: &str, base: usize, depth: usize, spans: &mut Vec<Span>) {
     let bytes = line.as_bytes();
+    if depth == 0 {
+        url_spans(line, base, spans);
+    }
     let mut pos = 0;
     while pos < bytes.len() {
         let byte = bytes[pos];
@@ -189,6 +192,56 @@ fn line_spans(line: &str, base: usize, depth: usize, spans: &mut Vec<Span>) {
                 pos = spans_after_separator(line, base, &sep, spans);
             }
         }
+    }
+}
+
+/// A user name at least this long is taken for a token: `https://TOKEN@host`.
+const URL_TOKEN_MIN_LEN: usize = 20;
+
+/// Adds the password of every `scheme://user:password@host` in `line`, and a
+/// user name that is long enough to be a token.
+fn url_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
+    for (at, _) in line.match_indices("://") {
+        let start = at + 3;
+        let word = &line[start..];
+        let word = &word[..word
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+            .unwrap_or(word.len())];
+        let authority = word.find(['/', '?', '#']).unwrap_or(word.len());
+        // A password may hold an unescaped `/`, `?` or `#`; `host:8080/@x` may
+        // look the same but has a port there.
+        let user_info = match (word[..authority].rfind('@'), word[..authority].find(':')) {
+            (Some(end), _) => &word[..end],
+            (None, Some(colon)) if !is_number(&word[colon + 1..authority]) => {
+                match word.rfind('@') {
+                    Some(end) => &word[..end],
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        let (user, password) = match user_info.split_once(':') {
+            Some((user, password)) => (user, Some(password)),
+            None => (user_info, None),
+        };
+        if user.len() >= URL_TOKEN_MIN_LEN {
+            url_value_span(user, base + start, spans);
+        }
+        if let Some(password) = password {
+            url_value_span(password, base + start + user.len() + 1, spans);
+        }
+    }
+}
+
+/// Unlike under a key, digits are a value here. `{name}` is a Python f-string
+/// or a URL template.
+fn url_value_span(value: &str, start: usize, spans: &mut Vec<Span>) {
+    let template = value
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .is_some_and(is_variable_name);
+    if !template && (is_number(value) || !is_readable(value)) {
+        spans.push((start, start + value.len()));
     }
 }
 

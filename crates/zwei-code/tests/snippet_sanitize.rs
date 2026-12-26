@@ -1212,3 +1212,74 @@ fn values_beside_a_separated_value_stay_readable() {
         assert!(snippet.contains("eu_west"), "case `{name}`: value hidden");
     }
 }
+
+#[test]
+fn masks_the_password_in_a_url() {
+    assert_cases(&[
+        (
+            "https",
+            r#"requests.get("https://admin:FAKEpw7@10.0.0.1/x", verify=False)"#,
+            r#"requests.get("https://admin:…(7)@10.0.0.1/x", verify=False)"#,
+        ),
+        (
+            "digits",
+            "curl https://admin:123456@host/",
+            "curl https://admin:…(6)@host/",
+        ),
+        (
+            "characters that should be escaped",
+            "a https://u:FAKE/p?w#x@host b",
+            "a https://u:…(10)@host b",
+        ),
+        (
+            "an @ in the password",
+            "https://u:FAKE@pw7@host:8080/a@b",
+            "https://u:…(8)@host:8080/a@b",
+        ),
+        (
+            "a token as the user name",
+            "git clone https://FAKEFAKEFAKEFAKEFAKE:x@host/r",
+            "git clone https://FAKE…(20):…(1)@host/r",
+        ),
+        (
+            "two URLs",
+            "http://a:FAKEpw7@h ftp://b:FAKEpw8@h",
+            "http://a:…(7)@h ftp://b:…(7)@h",
+        ),
+    ]);
+    for readable in [
+        "https://example.com/a@b",
+        "https://example.com:8080/@scope/pkg",
+        "https://git@github.com/a/b",
+        "https://$USER:$PASS@host/",
+        "https://u:${PASS}@host/",
+        "https://{user}:{password}@host/",
+        "https://u:<password>@host/",
+        "://",
+        "https://:@",
+        "x://é:",
+    ] {
+        assert_eq!(sanitize_line(readable), readable);
+    }
+}
+
+/// `crypto.tls_verify_disabled` puts the whole call in its evidence.
+#[test]
+fn a_url_password_is_in_no_part_of_the_report() {
+    let text =
+        "import requests\nrequests.get(\"https://admin:FAKE_url_pw_1@10.0.0.1/\", verify=False)\n";
+    let report = scan_one("src/client.py", text);
+    let found = hits(&report, "crypto.tls_verify_disabled");
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].evidence,
+        ["requests.get(\"https://admin:FAKE…(13)@10.0.0.1/\", verify=False"]
+    );
+    for output in [
+        serde_json::to_string(&report).unwrap(),
+        zwei_core::report::sarif::to_sarif(&report),
+        zwei_core::report::markdown::to_markdown(&report, zwei_core::Lang::En),
+    ] {
+        assert!(!output.contains("url_pw"), "password in a report");
+    }
+}
