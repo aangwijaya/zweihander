@@ -7,11 +7,11 @@
 
 # Zweihander
 
-**Zweihander is a private, offline security auditor for developers.** It scans your repo and your dev machine for leaked secrets, exposed keys and risky config, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
+**Zweihander is a private, offline security auditor for developers.** It scans your repo, your dev machine and your Linux servers for leaked secrets, exposed keys and risky config, finds unsafe code and supply chain risks, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.2.7. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
+> **Status:** v0.2.8. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
@@ -46,18 +46,24 @@ Then run `zwei`: it scans the repo of this folder, the Coding Agents of your use
 
 <sub>A sample repo built from the test fixtures; every secret in it is fake. Re-record with <code>docs/media/make-demo.sh</code>.</sub>
 
-## What v0.1 checks
+## What it checks
 
 **Your code**
 - **Secrets:** around 40 rules ported from gitleaks for LLM providers, cloud, Git hosts, payments, Supabase/Firebase, private keys and database URLs, plus committed `.env` files.
 - **Client exposure:** server keys in `NEXT_PUBLIC_*`/`VITE_*` variables, Supabase tables without row level security, open Firebase rules.
-- **Config:** debug mode in production, published source maps, containers running as root, databases exposed on `0.0.0.0`.
+- **Config:** debug mode in production, published source maps, containers running as root, privileged or with dangerous capabilities, the Docker socket in a container, databases exposed on `0.0.0.0`.
+- **Local AI services:** Ollama published on every interface and Open WebUI with login turned off.
+- **Auth, injection and crypto:** JWT checks turned off, CORS open to every origin with cookies, session secrets in code, session cookies that JavaScript can read, SQL and shell commands built from variables, TLS verification turned off, predictable random tokens.
+- **Supply chain:** GitHub Actions workflows that run pull request code or text with secrets, actions not pinned to a commit, dependencies from a URL, missing lockfiles, and installs that can change versions.
 - **AI leak:** Coding Agent history and MCP configs with tokens committed to the repo, agent files in public web folders, hidden Unicode or injected instructions in `AGENTS.md`/`CLAUDE.md`-style files, and repos that run commands when opened.
 - **LLM and agentic apps:** for the OpenAI SDK, Claude Agent SDK, LangChain and Vercel AI SDK: code execution without a sandbox, model output in `eval`/SQL/shell, user input in the system prompt, unsanitised HTML output, unauthenticated MCP servers, and agent loops without limits.
 - **Post-quantum readiness:** TLS and SSH key exchange without a hybrid post-quantum group, and an inventory of RSA and ECDSA keys. Fixes always point to hybrid key exchange (`X25519MLKEM768`) through upgrades and library defaults, never to hand-rolled crypto.
 
 **Your machine**
 - **Coding Agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode and Jcode. Sandbox and approval settings, permissions, MCP servers, hooks, which credential files are present (their contents are never read), and the Lethal Trifecta: private data, untrusted content and a way out, in one agent.
+
+**Your Linux servers**
+- **Host:** accounts, SSH, files, open services, kernel settings, firewall and deployed apps, with the separate [Host Scanner](#host).
 
 Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
 
@@ -137,14 +143,15 @@ Limits:
 
 ## Next
 
-- **Web:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
-- **Later:** cost guardrails, deeper code rules (auth, crypto, injection, dependencies, supply chain) and attack paths built from combined Findings.
+- **Next release:** attack paths built from combined Findings, still offline.
+- **Then, web apps:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
+- **Later:** cost guardrails, known vulnerabilities in dependencies, and code rules that need a real parser.
 
 The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md`](GLOSSARY.md), and the decisions in [`docs/adr/`](docs/adr/). Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Bahasa Indonesia
 
-Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo dan mesin developer untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Di server Linux dengan Host Scanner terpasang, `zwei` ikut memeriksa host-nya; `zwei host` memeriksa host saja. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo, mesin developer, dan server Linux untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; mencari kode yang tidak aman dan risiko supply chain; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Di server Linux dengan Host Scanner terpasang, `zwei` ikut memeriksa host-nya; `zwei host` memeriksa host saja. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
 
 ## License
 

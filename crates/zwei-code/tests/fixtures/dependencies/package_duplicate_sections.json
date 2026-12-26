@@ -1,0 +1,15 @@
+{
+  "name": "duplicate-sections",
+  "peerDependencies": {
+    "shared-dep": "git+https://example.invalid/peer.git"
+  },
+  "overrides": {
+    "shared-dep": "git+https://example.invalid/override.git"
+  },
+  "dependencies": {
+    "shared-dep": "git+https://example.invalid/real.git"
+  },
+  "devDependencies": {
+    "shared-dep": "git+https://example.invalid/dev.git"
+  }
+}

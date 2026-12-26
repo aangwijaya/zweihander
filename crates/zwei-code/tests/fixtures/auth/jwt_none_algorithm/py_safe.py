@@ -1,0 +1,1 @@
+options = {"algorithms": ["RS256"]}

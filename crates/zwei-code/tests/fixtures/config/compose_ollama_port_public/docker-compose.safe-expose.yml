@@ -1,0 +1,5 @@
+services:
+  ollama:
+    image: ollama/ollama
+    expose:
+      - "11434"

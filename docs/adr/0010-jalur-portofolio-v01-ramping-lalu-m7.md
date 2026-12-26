@@ -14,3 +14,4 @@ Zweihander dibangun sebagai proyek portofolio dengan biaya sekecil mungkin. Kare
 - [ADR 0011](0011-versi-web-berjalan-di-browser-tanpa-upload.md) menambahkan versi web (M6W) di antara M6 dan M7.
 - [ADR 0012](0012-windows-native-hanya-area-code.md) menambahkan versi Windows native (M7W) setelah M7.
 - [ADR 0013](0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md) menambahkan jalur serangan tanpa jaringan (M7P) setelah M7W, didahului M7A (satu perintah `zwei` untuk semua Area).
+- [ADR 0014](0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md) menambahkan Rule offline (M7B) di antara M7A dan M7P.

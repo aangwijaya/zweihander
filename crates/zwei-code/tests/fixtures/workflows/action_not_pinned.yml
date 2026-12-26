@@ -1,0 +1,14 @@
+name: actions
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/upload-sarif@v3
+      - uses: ./local-action
+      - uses: docker://alpine:3.20
+      - uses: someorg/pinned@0123456789abcdef0123456789abcdef01234567
+      - uses: someorg/pinned64@00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+      - uses: someorg/unpinned@v1
+      - uses: otherorg/short@abc123

@@ -1,0 +1,9 @@
+name: checkout v7 issue comment
+on: issue_comment
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}

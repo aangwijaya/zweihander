@@ -1,0 +1,10 @@
+name: safe env before
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: safe
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo "$TITLE"

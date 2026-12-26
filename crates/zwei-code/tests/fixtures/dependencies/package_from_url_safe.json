@@ -1,0 +1,32 @@
+{
+  "name": "safe-forms",
+  "dependencies": {
+    "git-https-sha": "git+https://github.com/example/repo.git#0123456789abcdef0123456789abcdef01234567",
+    "git-ssh-sha": "git+ssh://git@github.com/example/repo.git#0123456789abcdef0123456789abcdef01234567",
+    "git-protocol-sha": "git://github.com/example/repo.git#0123456789abcdef0123456789abcdef01234567",
+    "github-sha": "github:example/repo#0123456789abcdef0123456789abcdef01234567",
+    "gitlab-sha": "gitlab:example/repo#0123456789abcdef0123456789abcdef01234567",
+    "bitbucket-sha": "bitbucket:example/repo#0123456789abcdef0123456789abcdef01234567",
+    "shorthand-sha": "example/repo#0123456789abcdef0123456789abcdef01234567",
+    "tarball-sha": "https://example.invalid/pkg-1.0.0.tgz#0123456789abcdef0123456789abcdef01234567",
+    "local-file": "file:../local-pkg",
+    "local-link": "link:../linked-pkg",
+    "workspace-pkg": "workspace:*",
+    "npm-alias": "npm:left-pad@1.3.0",
+    "catalog-pkg": "catalog:",
+    "portal-pkg": "portal:../portal-pkg",
+    "patched-pkg": "patch:left-pad@1.3.0#./patches/left-pad.patch",
+    "registry-range": "^1.2.3",
+    "registry-tilde": "~2.0.0",
+    "registry-exact": "1.0.0",
+    "registry-any": "*",
+    "registry-latest": "latest",
+    "@scope/scoped": "^3.0.0"
+  },
+  "devDependencies": {
+    "dev-registry": ">=4.0.0 <5.0.0"
+  },
+  "optionalDependencies": {
+    "optional-file": "file:optional"
+  }
+}

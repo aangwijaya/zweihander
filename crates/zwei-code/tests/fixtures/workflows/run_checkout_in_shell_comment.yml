@@ -1,0 +1,9 @@
+name: shell comment
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          # gh pr checkout is not used here
+          echo a # git fetch origin refs/pull/1/head

@@ -751,6 +751,9 @@ function startFolderScan(
     if (selected.depth_limit) {
       session.send({ type: "scan-depth-limit" });
     }
+    if (selected.git_root) {
+      session.send({ type: "scan-git-root" });
+    }
     if (selected.nested_repos.length > 0) {
       session.send({ type: "scan-nested", paths: selected.nested_repos });
     }

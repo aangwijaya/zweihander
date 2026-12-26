@@ -69,6 +69,7 @@ async function handleSelect(
     total_bytes: parsed.total_bytes,
     too_large: parsed.too_large,
     depth_limit: parsed.depth_limit,
+    git_root: parsed.git_root,
     nested_repos: parsed.nested_repos,
     left_out: parsed.left_out,
   });
@@ -128,6 +129,13 @@ function handleDepthLimit(): void {
     throw new Error("scan has not started");
   }
   scanner.set_depth_limit();
+}
+
+function handleGitRoot(): void {
+  if (scanner === null) {
+    throw new Error("scan has not started");
+  }
+  scanner.set_git_root();
 }
 
 function handleContext(bytes: ArrayBuffer): void {
@@ -258,6 +266,9 @@ async function handle(message: MainToWorker): Promise<void> {
         break;
       case "scan-depth-limit":
         handleDepthLimit();
+        break;
+      case "scan-git-root":
+        handleGitRoot();
         break;
       case "scan-left-out":
         handleLeftOut(message.files);

@@ -1,0 +1,9 @@
+services:
+  anythingllm:
+    image: mintplexlabs/anythingllm
+    cap_add:
+      - SYS_ADMIN
+    volumes:
+      - anythingllm_storage:/app/server/storage
+    environment:
+      - STORAGE_DIR=/app/server/storage

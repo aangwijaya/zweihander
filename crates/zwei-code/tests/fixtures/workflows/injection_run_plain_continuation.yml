@@ -1,0 +1,8 @@
+name: plain continuation
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo a
+          ${{ github.event.issue.title }}

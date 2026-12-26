@@ -1,0 +1,9 @@
+name: partial ignore
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # zwei-ignore: supply_chain.action_not_pinned reviewed first action
+      - uses: first/action@v1
+      - uses: second/action@v2

@@ -1,0 +1,8 @@
+name: after name
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print title
+        run: echo "${{ github.event.issue.title }}"

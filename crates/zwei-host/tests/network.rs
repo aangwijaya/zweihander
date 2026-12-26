@@ -496,7 +496,7 @@ fn exposed_services_passes_when_only_loopback_or_non_sensitive_ports_listen() {
 #[test]
 fn exposed_services_covers_the_spec_port_list() {
     let ports = [
-        2375, 2379, 23, 3306, 5432, 6379, 27017, 9200, 11211, 5900, 8000, 9000, 9443, 5050,
+        2375, 2379, 23, 3306, 5432, 6379, 27017, 9200, 11211, 5900, 11434, 8000, 9000, 9443, 5050,
     ];
     let root = temp_dir("network-spec-ports");
     fs::create_dir_all(root.join("proc/net")).unwrap();
@@ -1561,6 +1561,7 @@ fn exposed_services_recognizes_every_program_by_exe_and_by_name() {
         (9000, "portainer"),
         (9443, "portainer"),
         (5050, "pgadmin4"),
+        (11434, "ollama"),
     ];
     for (i, (port, program)) in cases.iter().enumerate() {
         let root = fixture_root(&format!("program-exe-{i}"));
@@ -1722,9 +1723,14 @@ fn exposed_services_counts_udp_only_for_memcached() {
         "udp 0.0.0.0:11211",
     );
 
-    for (i, (port, owner)) in [(2375, "dockerd"), (3306, "mysqld"), (5900, "Xvnc")]
-        .iter()
-        .enumerate()
+    for (i, (port, owner)) in [
+        (2375, "dockerd"),
+        (3306, "mysqld"),
+        (5900, "Xvnc"),
+        (11434, "ollama"),
+    ]
+    .iter()
+    .enumerate()
     {
         let root = fixture_root(&format!("udp-other-{i}"));
         udp_listener(&root, *port, 17_002 + i as u64);
@@ -1735,6 +1741,79 @@ fn exposed_services_counts_udp_only_for_memcached() {
             "udp {port} with {owner}: {findings:#?}"
         );
     }
+}
+
+#[test]
+fn exposed_services_names_ollama_on_non_loopback_ipv4_and_ipv6() {
+    let def = &rule("network.exposed_services").def;
+    assert!(
+        def.description.0.contains("VNC 5900, Ollama 11434"),
+        "{}",
+        def.description.0
+    );
+    assert!(
+        def.description.1.contains("VNC 5900, Ollama 11434"),
+        "{}",
+        def.description.1
+    );
+
+    let root = copy_fixture("network/ollama_vulnerable");
+    add_socket(&root, 1140, 3, 11401);
+    add_exe(&root, 1140, "/usr/local/bin/ollama");
+    add_cmdline(&root, 1140, &["ollama", "serve"]);
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_named_service(&findings, "0.0.0.0:11434");
+    assert!(evidence(&findings).contains("Ollama"), "{findings:#?}");
+
+    let root = copy_fixture("network/ollama_vulnerable_ipv6");
+    add_socket(&root, 1141, 3, 11402);
+    add_exe(&root, 1141, "/usr/local/bin/ollama");
+    add_cmdline(&root, 1141, &["ollama", "serve"]);
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_named_service(&findings, "[::]:11434");
+    assert!(evidence(&findings).contains("Ollama"), "{findings:#?}");
+}
+
+#[test]
+fn exposed_services_ignores_ollama_on_loopback_ipv4_and_ipv6() {
+    let root = copy_fixture("network/ollama_loopback");
+    add_socket(&root, 1142, 3, 11403);
+    add_socket(&root, 1143, 3, 11404);
+    add_exe(&root, 1142, "/usr/local/bin/ollama");
+    add_exe(&root, 1143, "/usr/local/bin/ollama");
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].status, Status::Pass, "{findings:#?}");
+    let all = evidence(&findings);
+    assert!(!all.contains("11434"), "{all}");
+}
+
+#[test]
+fn exposed_services_reports_ollama_port_only_when_the_owner_is_unknown() {
+    let root = copy_fixture("network/ollama_unknown");
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    let fails = fail_findings(&findings);
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    assert_port_only(fails[0], "0.0.0.0:11434", "Ollama");
+
+    let root = copy_fixture("network/ollama_forwarder");
+    add_socket(&root, 1145, 3, 11406);
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    let fails = fail_findings(&findings);
+    assert_eq!(fails.len(), 1, "{findings:#?}");
+    assert_port_only(fails[0], "0.0.0.0:11434", "Ollama");
+}
+
+#[test]
+fn exposed_services_does_not_report_ollama_when_another_program_owns_the_port() {
+    let root = copy_fixture("network/ollama_other_program");
+    add_socket(&root, 1144, 3, 11405);
+    add_exe(&root, 1144, "/usr/bin/node");
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert!(
+        findings.iter().all(|f| f.status != Status::Fail),
+        "{findings:#?}"
+    );
 }
 
 #[test]

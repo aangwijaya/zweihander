@@ -2572,6 +2572,10 @@ fn page_reads_large_files_in_slices_and_shows_report_coverage() {
         "startFolderScan must send the depth limit:\n{folder}"
     );
     assert!(
+        folder.contains("if (selected.git_root)") && folder.contains("type: \"scan-git-root\""),
+        "startFolderScan must send that the root is a git repo:\n{folder}"
+    );
+    assert!(
         !folder.contains("Promise.all("),
         "one unreadable file must not reject the whole batch:\n{folder}"
     );
@@ -2593,12 +2597,14 @@ fn page_reads_large_files_in_slices_and_shows_report_coverage() {
         "scanner.add_large_file(file.path",
         "scanner.add_unread_file(path)",
         "scanner.set_depth_limit()",
+        "scanner.set_git_root()",
         "scanner.add_unreadable_file(file.path)",
         "scanner.add_left_out_file(file.path, file.size, bytes)",
         "coverage(report, lang)",
         "case \"scan-large\"",
         "case \"scan-unread\"",
         "case \"scan-depth-limit\"",
+        "case \"scan-git-root\"",
     ] {
         assert!(worker.contains(needle), "worker.ts must contain {needle}");
     }
@@ -2611,9 +2617,11 @@ fn page_reads_large_files_in_slices_and_shows_report_coverage() {
     for needle in [
         "too_large: ListingEntry[]",
         "depth_limit: boolean",
+        "git_root: boolean",
         "type: \"scan-large\"",
         "type: \"scan-unread\"",
         "type: \"scan-depth-limit\"",
+        "type: \"scan-git-root\"",
         "export interface CoverageInfo",
         "coverage: CoverageInfo",
     ] {
@@ -2626,6 +2634,7 @@ fn page_reads_large_files_in_slices_and_shows_report_coverage() {
         "add_large_file(path: string, head: Uint8Array): void;",
         "add_unread_file(path: string): void;",
         "set_depth_limit(): void;",
+        "set_git_root(): void;",
         "export function coverage(report_json: string, lang: string): string;",
     ] {
         assert!(dts.contains(needle), "zwei_wasm.d.ts must declare {needle}");

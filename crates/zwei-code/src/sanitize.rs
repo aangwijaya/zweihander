@@ -2,9 +2,14 @@
 //!
 //! Detection stays in the Rules; this catches any other Finding whose
 //! snippet or plain evidence covers a value under a key such as `API_TOKEN`
-//! or `POSTGRES_PASSWORD`. Values that are already masked, references,
-//! placeholders, numbers, booleans and null stay readable.
+//! or `POSTGRES_PASSWORD`, a password inside a URL or after a short flag of a
+//! known command (`mysql -p…`), or the literal value of a session or token
+//! cookie. Values that are already masked, references, placeholders, numbers,
+//! booleans and null stay readable.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use zwei_core::fingerprint::mask;
 
 /// Terms whose presence in a key name makes its value sensitive, matched
@@ -159,6 +164,10 @@ fn apply(text: &str, spans: Vec<Span>) -> String {
 /// Adds the ranges to mask in `line`, which starts at `base`.
 fn line_spans(line: &str, base: usize, depth: usize, spans: &mut Vec<Span>) {
     let bytes = line.as_bytes();
+    if depth == 0 {
+        url_spans(line, base, spans);
+        command_spans(line, base, spans);
+    }
     let mut pos = 0;
     while pos < bytes.len() {
         let byte = bytes[pos];
@@ -189,6 +198,132 @@ fn line_spans(line: &str, base: usize, depth: usize, spans: &mut Vec<Span>) {
                 pos = spans_after_separator(line, base, &sep, spans);
             }
         }
+    }
+}
+
+/// A user name at least this long is taken for a token: `https://TOKEN@host`.
+const URL_TOKEN_MIN_LEN: usize = 20;
+
+/// Adds the password of every `scheme://user:password@host` in `line`, and a
+/// user name that is long enough to be a token.
+fn url_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
+    for (at, _) in line.match_indices("://") {
+        let start = at + 3;
+        let word = &line[start..];
+        let word = &word[..word
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+            .unwrap_or(word.len())];
+        let authority = word.find(['/', '?', '#']).unwrap_or(word.len());
+        // A password may hold an unescaped `/`, `?` or `#`; `host:8080/@x` may
+        // look the same but has a port there.
+        let user_info = match (word[..authority].rfind('@'), word[..authority].find(':')) {
+            (Some(end), _) => &word[..end],
+            (None, Some(colon)) if !is_number(&word[colon + 1..authority]) => {
+                match word.rfind('@') {
+                    Some(end) => &word[..end],
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        let (user, password) = match user_info.split_once(':') {
+            Some((user, password)) => (user, Some(password)),
+            None => (user_info, None),
+        };
+        if user.len() >= URL_TOKEN_MIN_LEN {
+            url_value_span(user, base + start, spans);
+        }
+        if let Some(password) = password {
+            url_value_span(password, base + start + user.len() + 1, spans);
+        }
+    }
+}
+
+/// Password flags too short to name their value, each with the value in group 1.
+static COMMAND_PASSWORDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const VALUE: &str = r#"('[^']*'|"[^"]*"|[^\s'"`|;&)]+)"#;
+    [
+        r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump)\s(?:[^|;&]*?\s)?-p",
+        r"\bsshpass\s+-p\s*",
+        r"\bredis-cli\s(?:[^|;&]*?\s)?-a\s*",
+        r"\bmongo(?:sh|dump|restore|export|import)?\s(?:[^|;&]*?\s)?-p\s*",
+        r#"\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*['"]?[^\s:'"`]+:"#,
+    ]
+    .iter()
+    .map(|command| Regex::new(&format!("{command}{VALUE}")).expect("fixed pattern"))
+    .collect()
+});
+
+/// Adds the password in commands such as `mysql -pVALUE` and `curl -u me:VALUE`.
+fn command_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
+    if !line.contains(" -") {
+        return;
+    }
+    for pattern in COMMAND_PASSWORDS.iter() {
+        for found in pattern.captures_iter(line) {
+            let Some(value) = found.get(1) else { continue };
+            let text = value.as_str();
+            let quotes = usize::from(text.starts_with(['\'', '"']));
+            url_value_span(
+                &text[quotes..text.len() - quotes],
+                base + value.start() + quotes,
+                spans,
+            );
+        }
+    }
+}
+
+/// Calls that hold the value of a cookie, or the keys that sign it, as a string
+/// literal. Group 1 is the literal, or the list of keys.
+static COOKIE_VALUES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const LITERAL: &str = r#"("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`$]*`)"#;
+    const SENSITIVE: &str = r"(?i:token|jwt|session|sid|auth|[_-]at\b)";
+    let quoted = format!(r#"["'][^"'\n]*{SENSITIVE}[^"'\n]*["']"#);
+    let name = format!(r"(?:{quoted}|[\w.]*{SENSITIVE}[\w.]*)");
+    [
+        format!(
+            r"(?:\.cookie|\bcookies(?:\(\))?\)?\.set|\.set_cookie)\(\s*(?:key\s*=\s*)?{name}\s*,\s*{LITERAL}"
+        ),
+        format!(r"\bsetCookie\(\s*(?:\w+\s*,\s*)?{quoted}\s*,\s*{LITERAL}"),
+        format!(r"\bcookies(?:\(\))?\)?\.set\(\s*\{{[^{{}}]*?\bvalue\s*:\s*{LITERAL}"),
+        format!(
+            r"\.set_cookie\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\bvalue\s*=\s*{LITERAL}"
+        ),
+        r"\bcookieSession\(\s*\{[^{}]*?\bkeys\s*:\s*\[([^\]]*)\]".to_string(),
+    ]
+    .iter()
+    .map(|call| Regex::new(call).expect("fixed pattern"))
+    .collect()
+});
+
+static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`]*)`"#).expect("fixed pattern")
+});
+
+/// Adds the literal values found by [`COOKIE_VALUES`], without their quotes.
+fn cookie_spans(text: &str, spans: &mut Vec<Span>) {
+    for call in COOKIE_VALUES.iter() {
+        for found in call.captures_iter(text) {
+            let Some(group) = found.get(1) else { continue };
+            for literal in LITERALS.captures_iter(group.as_str()) {
+                if let Some(value) = literal.iter().skip(1).flatten().next() {
+                    let start = group.start() + value.start();
+                    spans.push((start, start + value.len()));
+                }
+            }
+        }
+    }
+}
+
+/// Unlike under a key, digits are a value here. `{name}` is a Python f-string
+/// or a URL template.
+fn url_value_span(value: &str, start: usize, spans: &mut Vec<Span>) {
+    let template = value
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .is_some_and(is_variable_name);
+    if !template && (is_number(value) || !is_readable(value)) {
+        spans.push((start, start + value.len()));
     }
 }
 
@@ -556,7 +691,8 @@ fn is_mask_form(value: &str) -> bool {
 /// The values that [`sanitize_line`] cannot tie to their key, as sorted,
 /// disjoint ranges of `text`: the word after a flag such as `--password`, a
 /// value on a later line than its key, the items of an array or list under a
-/// sensitive key, and the `value` beside a sensitive `name` or `key`.
+/// sensitive key, the `value` beside a sensitive `name` or `key`, and the
+/// literal value of a session or token cookie.
 ///
 /// Hiding a harmless value under a sensitive name is accepted; showing a
 /// sensitive one is not.
@@ -574,6 +710,7 @@ pub(crate) fn separated_values(text: &str) -> Vec<Span> {
     finder.pairs();
     finder.sensitive_keys();
     finder.array_items();
+    cookie_spans(text, &mut finder.spans);
     merge(finder.spans)
 }
 

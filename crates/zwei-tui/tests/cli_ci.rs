@@ -666,3 +666,47 @@ fn mcp_metadata_is_not_a_token_and_leading_punctuation_is() {
         }
     }
 }
+
+#[test]
+fn fail_on_medium_does_not_trip_on_gitignore_history_info() {
+    let info_repo = temp_repo_with_files(&[(".gitignore", ".env*\n!.env.example\n")]);
+    let out = run(&[
+        "code",
+        s(&info_repo.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "medium",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: Report = serde_json::from_slice(&out.stdout).expect("report");
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "ai_leak.gitignore_env"),
+        "{:#?}",
+        report.findings
+    );
+    let history = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "ai_leak.gitignore_agent_history")
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Info);
+    assert_eq!(history.severity, Severity::Medium);
+
+    let trace_repo = temp_repo_with_files(&[
+        (".gitignore", ".env*\n!.env.example\n"),
+        (".aider.conf.yml", "model: EXAMPLE\n"),
+    ]);
+    let out = run(&[
+        "code",
+        s(&trace_repo.0),
+        "--format",
+        "json",
+        "--fail-on",
+        "medium",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}

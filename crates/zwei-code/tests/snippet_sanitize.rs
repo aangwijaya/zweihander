@@ -1212,3 +1212,134 @@ fn values_beside_a_separated_value_stay_readable() {
         assert!(snippet.contains("eu_west"), "case `{name}`: value hidden");
     }
 }
+
+#[test]
+fn masks_the_password_in_a_url() {
+    assert_cases(&[
+        (
+            "https",
+            r#"requests.get("https://admin:FAKEpw7@10.0.0.1/x", verify=False)"#,
+            r#"requests.get("https://admin:…(7)@10.0.0.1/x", verify=False)"#,
+        ),
+        (
+            "digits",
+            "curl https://admin:123456@host/",
+            "curl https://admin:…(6)@host/",
+        ),
+        (
+            "characters that should be escaped",
+            "a https://u:FAKE/p?w#x@host b",
+            "a https://u:…(10)@host b",
+        ),
+        (
+            "an @ in the password",
+            "https://u:FAKE@pw7@host:8080/a@b",
+            "https://u:…(8)@host:8080/a@b",
+        ),
+        (
+            "a token as the user name",
+            "git clone https://FAKEFAKEFAKEFAKEFAKE:x@host/r",
+            "git clone https://FAKE…(20):…(1)@host/r",
+        ),
+        (
+            "two URLs",
+            "http://a:FAKEpw7@h ftp://b:FAKEpw8@h",
+            "http://a:…(7)@h ftp://b:…(7)@h",
+        ),
+    ]);
+    for readable in [
+        "https://example.com/a@b",
+        "https://example.com:8080/@scope/pkg",
+        "https://git@github.com/a/b",
+        "https://$USER:$PASS@host/",
+        "https://u:${PASS}@host/",
+        "https://{user}:{password}@host/",
+        "https://u:<password>@host/",
+        "://",
+        "https://:@",
+        "x://é:",
+    ] {
+        assert_eq!(sanitize_line(readable), readable);
+    }
+}
+
+/// `crypto.tls_verify_disabled` puts the whole call in its evidence.
+#[test]
+fn a_url_password_is_in_no_part_of_the_report() {
+    let text =
+        "import requests\nrequests.get(\"https://admin:FAKE_url_pw_1@10.0.0.1/\", verify=False)\n";
+    let report = scan_one("src/client.py", text);
+    let found = hits(&report, "crypto.tls_verify_disabled");
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].evidence,
+        ["requests.get(\"https://admin:FAKE…(13)@10.0.0.1/\", verify=False"]
+    );
+    for output in [
+        serde_json::to_string(&report).unwrap(),
+        zwei_core::report::sarif::to_sarif(&report),
+        zwei_core::report::markdown::to_markdown(&report, zwei_core::Lang::En),
+    ] {
+        assert!(!output.contains("url_pw"), "password in a report");
+    }
+}
+
+#[test]
+fn masks_the_password_after_a_short_flag_of_a_known_command() {
+    assert_cases(&[
+        (
+            "mysql",
+            "exec(`mysql -u root -pFAKEpw7 ${db}`)",
+            "exec(`mysql -u root -p…(7) ${db}`)",
+        ),
+        (
+            "mysqldump, quoted",
+            "mysqldump -p'FAKE pw 8' db",
+            "mysqldump -p'…(9)' db",
+        ),
+        (
+            "digits",
+            "mariadb -p123456 -h host",
+            "mariadb -p…(6) -h host",
+        ),
+        (
+            "sshpass",
+            "sshpass -p FAKEpw7 ssh h",
+            "sshpass -p …(7) ssh h",
+        ),
+        (
+            "redis-cli",
+            "redis-cli -h h -a FAKEpw7 ping",
+            "redis-cli -h h -a …(7) ping",
+        ),
+        (
+            "mongosh",
+            "mongosh -u a -p FAKEpw7 db",
+            "mongosh -u a -p …(7) db",
+        ),
+        (
+            "curl",
+            "curl -s -u admin:FAKEpw7 https://h",
+            "curl -s -u admin:…(7) https://h",
+        ),
+        (
+            "curl, long flag and quotes",
+            "curl --user 'admin:FAKEpw7' https://h",
+            "curl --user 'admin:…(7)' https://h",
+        ),
+    ]);
+    for readable in [
+        "mysql -u root -p db",
+        "mysql -P3306 -h host",
+        "mysql -p$PASS db",
+        "mysql -p${PASS} db",
+        "mysql --protocol=tcp",
+        "mkdir -p FAKE/dir",
+        "docker run -p 8080:80 nginx",
+        "mysql -u root db | grep -pattern",
+        "curl -u admin https://h",
+        "curl -s https://h:8080/x",
+    ] {
+        assert_eq!(sanitize_line(readable), readable);
+    }
+}

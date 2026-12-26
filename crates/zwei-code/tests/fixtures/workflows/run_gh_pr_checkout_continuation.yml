@@ -1,0 +1,8 @@
+name: gh pr checkout continuation
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo preparing
+          gh pr checkout 123

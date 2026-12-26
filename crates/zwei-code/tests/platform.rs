@@ -65,6 +65,15 @@ fn repo() -> Tmp {
     );
     tmp.write("lib/inner/.git/HEAD", "ref: refs/heads/main\n");
     tmp.write("lib/inner/app.js", &js);
+    tmp.write("workspace/package-lock.json", "{\"lockfileVersion\":3}\n");
+    tmp.write(
+        "workspace/app/package.json",
+        r#"{"dependencies":{"remote":"git+https://example.invalid/org/repo.git"}}"#,
+    );
+    tmp.write(
+        "other/package.json",
+        r#"{"dependencies":{"local":"^1.0.0"}}"#,
+    );
     tmp.write("docs/old/latin1.txt", b"caf\xe9\n");
     tmp.write(".git/HEAD", "ref: refs/heads/feat/one\n");
     tmp.write(
@@ -114,6 +123,8 @@ const EXPECTED: &[&str] = &[
     "ai_leak.gitignore_agent_history .gitignore:1 324c30075ca5991d",
     "ai_leak.repo_open_network .vscode/tasks.json:1 64d88b3f4228aee5",
     "config.compose_db_port_public deploy/docker-compose.yml:5 1586c6c33bfd7930",
+    "supply_chain.dependency_from_url workspace/app/package.json:1 7b48a886c9eaf8e2",
+    "supply_chain.lockfile_missing other/package.json:1 da31015ed13aa474",
     "ai_leak.repo_open_command .vscode/tasks.json:1 f9d071c40f3799b3",
     "config.nested_git_repository lib/inner:1 b16841713984dd42",
     "suppressed secrets.github_pat .zweiignore: src/quiet/** 696748f4dc488757",
@@ -138,6 +149,9 @@ fn a_crlf_checkout_gives_the_same_findings_and_fingerprints() {
         ".zweiignore",
         "supabase/migrations/01_a.sql",
         "deploy/docker-compose.yml",
+        "workspace/package-lock.json",
+        "workspace/app/package.json",
+        "other/package.json",
     ] {
         let text = std::fs::read_to_string(tmp.0.join(rel)).expect("read");
         tmp.write(rel, text.replace('\n', "\r\n"));
@@ -164,7 +178,7 @@ fn coverage_and_commit_are_the_same_on_every_platform() {
         git_commit.as_deref(),
         Some("0123456789012345678901234567890123456789")
     );
-    assert_eq!(*files_scanned, 8);
+    assert_eq!(*files_scanned, 11);
     assert_eq!(coverage.state, CoverageState::Partial);
     let missed: Vec<_> = coverage.missed.iter().map(|m| m.path.as_str()).collect();
     assert_eq!(missed, ["docs/old/latin1.txt"]);

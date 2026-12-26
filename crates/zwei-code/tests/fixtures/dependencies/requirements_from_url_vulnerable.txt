@@ -1,0 +1,12 @@
+# vulnerable requirements forms
+git+https://github.com/example/repo.git
+git+ssh://git@github.com/example/ssh-repo.git
+https://example.invalid/pkg-1.0.0.tar.gz
+http://example.invalid/pkg-1.0.0.whl
+name-at @ git+https://github.com/example/at-repo.git
+named-http @ https://example.invalid/named.whl
+-e git+https://github.com/example/editable-repo.git#egg=editable-egg
+--editable https://example.invalid/editable-http.whl
+--editable=git+https://github.com/example/editable-equals-repo.git
+git+https://github.com/example/short-sha-repo.git@abc1234
+branch-ref @ git+https://github.com/example/branch-repo.git@main

@@ -1,0 +1,7 @@
+name: git fetch pr
+on: workflow_run
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git fetch origin refs/pull/123/head

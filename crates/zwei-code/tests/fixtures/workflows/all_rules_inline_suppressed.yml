@@ -1,0 +1,14 @@
+name: suppressed
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # zwei-ignore: supply_chain.workflow_untrusted_checkout reviewed for test
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+      # zwei-ignore: supply_chain.workflow_script_injection reviewed for test
+      - run: echo "${{ github.event.issue.title }}"
+      # zwei-ignore: supply_chain.action_not_pinned reviewed for test
+      - uses: third/party@v1

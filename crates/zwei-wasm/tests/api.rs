@@ -348,6 +348,8 @@ fn relabel_covers_built_in_checks() {
     let scan = |lang: &str| {
         let mut s = Scanner::with_clock(lang, fixed_clock).unwrap();
         s.add_file(".vscode/tasks.json", tasks).unwrap();
+        // An empty root .gitignore marks the input as a repo root in the web build.
+        s.add_file(".gitignore", b"").unwrap();
         s.finish().unwrap()
     };
     let en = scan("en");
@@ -370,6 +372,265 @@ fn relabel_covers_built_in_checks() {
     assert_eq!(
         parse_report(&relabel(&id, "en").unwrap()),
         parse_report(&en)
+    );
+}
+
+/// Workflow Rules run in the web build too, relabel, and honor suppression.
+#[test]
+fn workflow_rules_run_and_suppress_in_the_web_build() {
+    let workflow = "on: pull_request_target\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.head_ref }}\n      - run: echo \"${{ github.event.issue.title }}\"\n      - uses: third/party@v1\n";
+    let scan = |lang: &str, path: &str, text: &str| {
+        let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");
+        scanner.add_file(path, text.as_bytes()).expect("add_file");
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    let en = scan("en", ".github/workflows/ci.yml", workflow);
+    let ids: Vec<&str> = en.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for want in zwei_code::workflows::WORKFLOW_RULE_IDS {
+        assert!(ids.contains(&want), "{want} missing: {ids:?}");
+    }
+    let id = scan("id", ".github/workflows/ci.yml", workflow);
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&en).unwrap(), "id").unwrap()),
+        id
+    );
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&id).unwrap(), "en").unwrap()),
+        en
+    );
+
+    let inline = workflow.replace(
+        "      - run:",
+        "      # zwei-ignore: supply_chain.workflow_script_injection reviewed\n      - run:",
+    );
+    let suppressed = scan("en", ".github/workflows/ci.yml", &inline);
+    assert!(
+        suppressed
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::workflows::SCRIPT_INJECTION_ID),
+        "{:#?}",
+        suppressed.findings
+    );
+    assert!(
+        suppressed
+            .suppressed
+            .iter()
+            .any(|s| s.rule_id == zwei_code::workflows::SCRIPT_INJECTION_ID),
+        "{:#?}",
+        suppressed.suppressed
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file(".zweiignore", b".github/workflows/**\n")
+        .expect("add_file zweiignore");
+    scanner
+        .add_file(".github/workflows/ci.yml", workflow.as_bytes())
+        .expect("add_file workflow");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| { !zwei_code::workflows::WORKFLOW_RULE_IDS.contains(&f.rule_id.as_str()) }),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(report.suppressed.len(), 3, "{:#?}", report.suppressed);
+}
+
+/// Dependency Rules run in the web build, relabel, honor suppression, and
+/// treat skipped lockfiles as present.
+#[test]
+fn dependency_rules_run_and_accept_skipped_lockfiles_in_the_web_build() {
+    let package = r#"{"dependencies":{"remote":"git+https://example.invalid/org/repo.git"}}"#;
+    let scan = |lang: &str| {
+        let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");
+        scanner
+            .add_file("package.json", package.as_bytes())
+            .expect("add_file");
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    let en = scan("en");
+    let ids: Vec<&str> = en.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for want in zwei_code::dependencies::DEPENDENCY_RULE_IDS {
+        assert!(ids.contains(&want), "{want} missing: {ids:?}");
+    }
+    let id = scan("id");
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&en).unwrap(), "id").unwrap()),
+        id
+    );
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&id).unwrap(), "en").unwrap()),
+        en
+    );
+
+    let no_missing = |add: &dyn Fn(&mut Scanner)| {
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner
+            .add_file("package.json", package.as_bytes())
+            .expect("add_file");
+        add(&mut scanner);
+        let report = parse_report(&scanner.finish().expect("finish"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+            "{:#?}",
+            report.findings
+        );
+    };
+    no_missing(&|scanner| {
+        let large = vec![b' '; 2 * 1024 * 1024];
+        scanner
+            .add_file("package-lock.json", &large)
+            .expect("add_file large lockfile");
+    });
+    no_missing(&|scanner| {
+        scanner
+            .add_large_file("package-lock.json", b"{\"lockfileVersion\":3}\n")
+            .expect("add_large_file");
+    });
+    no_missing(&|scanner| {
+        scanner
+            .add_file("bun.lockb", b"bun-lockb\0FAKE-binary-fixture")
+            .expect("add_file bun.lockb");
+    });
+
+    let mut limited = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    limited
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    limited.set_depth_limit();
+    let report = parse_report(&limited.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+        "{:#?}",
+        report.findings
+    );
+
+    let mut suppressed = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    suppressed
+        .add_file(".zweiignore", b"package.json\n")
+        .expect("add_file zweiignore");
+    suppressed
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&suppressed.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !zwei_code::dependencies::DEPENDENCY_RULE_IDS.contains(&f.rule_id.as_str())),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(report.suppressed.len(), 2, "{:#?}", report.suppressed);
+}
+
+#[test]
+fn gitignored_lockfile_counts_as_present_in_web_folder_scan() {
+    let package = r#"{"dependencies":{"local":"^1.0.0"}}"#;
+    let lock = "{\"lockfileVersion\":3}\n";
+    let listing = json!([
+        {"path": "package.json", "size": package.len()},
+        {"path": "package-lock.json", "size": lock.len()},
+    ]);
+    let ignores = json!([{"dir": "", "text": "package-lock.json\n"}]);
+    let selected_json =
+        api::select(&listing.to_string(), &ignores.to_string(), "").expect("select");
+    let selected: Value = serde_json::from_str(&selected_json).expect("selection JSON");
+    let files: Vec<String> = selected["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let left_out: Vec<(String, u64)> = selected["left_out"]
+        .as_array()
+        .expect("left_out")
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().expect("path").to_string(),
+                v["size"].as_u64().expect("size"),
+            )
+        })
+        .collect();
+    assert!(
+        left_out.iter().any(|(path, _)| path == "package-lock.json"),
+        "{selected_json}"
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for path in &files {
+        scanner
+            .add_file(path, package.as_bytes())
+            .expect("add_file");
+    }
+    for (path, size) in &left_out {
+        scanner
+            .add_left_out_file(path, *size, lock.as_bytes())
+            .expect("add_left_out_file");
+    }
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn dependency_url_token_is_masked_in_web_json_and_markdown() {
+    let package = r#"{"dependencies":{"token-dep":"git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN","hosted-dep":"github:user:FAKE_TOKEN@owner/repo"}}"#;
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("package-lock.json", b"{}\n")
+        .expect("add_file lockfile");
+    let json = scanner.finish().expect("finish");
+    assert!(!json.contains("FAKE_TOKEN"), "{json}");
+    let markdown = markdown(&json, "en").expect("markdown");
+    assert!(!markdown.contains("FAKE_TOKEN"), "{markdown}");
+    let report = parse_report(&json);
+    let findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == zwei_code::dependencies::DEPENDENCY_FROM_URL_ID)
+        .collect();
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    let evidence: Vec<&str> = findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().map(String::as_str))
+        .collect();
+    assert!(
+        evidence.iter().any(|line| line.contains("token-dep")
+            && line.contains("git+https://example.invalid/org/repo.git")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("hosted-dep") && line.contains("github:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .all(|line| !line.contains("token=") && !line.contains("user:")),
+        "{evidence:#?}"
     );
 }
 
@@ -1331,4 +1592,309 @@ fn compose_file_with_crlf_keeps_the_same_finding_through_add_file() {
         (lf_loc.line, lf_loc.column)
     );
     assert_eq!(crlf_finding.fingerprint, lf_finding.fingerprint);
+}
+
+const GITIGNORE_ENV: &str = "ai_leak.gitignore_env";
+const GITIGNORE_HISTORY: &str = "ai_leak.gitignore_agent_history";
+
+fn scan_web_files(files: &[(&str, &[u8])]) -> Report {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for (path, bytes) in files {
+        scanner.add_file(path, bytes).expect("add_file");
+    }
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+fn gitignore_rule_findings(report: &Report) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == GITIGNORE_ENV || f.rule_id == GITIGNORE_HISTORY)
+        .collect()
+}
+
+#[test]
+fn web_input_without_git_or_gitignore_has_no_gitignore_findings() {
+    let report = scan_web_files(&[("src/app.js", b"const x = 1;\n")]);
+    assert!(
+        gitignore_rule_findings(&report).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+
+    let sub = scan_web_files(&[("sub/.gitignore", b"")]);
+    assert!(
+        gitignore_rule_findings(&sub).is_empty(),
+        "{:#?}",
+        sub.findings
+    );
+}
+
+#[test]
+fn web_git_file_or_root_gitignore_marks_a_repo() {
+    let check = |name: &str, files: &[(&str, &[u8])]| {
+        let report = scan_web_files(files);
+        let found = gitignore_rule_findings(&report);
+        assert_eq!(found.len(), 2, "{name}: {:#?}", report.findings);
+        let env = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_ENV)
+            .unwrap_or_else(|| panic!("{name}: env Finding missing"));
+        assert_eq!(env.status, zwei_core::Status::Fail, "{name}");
+        assert_eq!(env.severity, Severity::Medium, "{name}");
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{name}: history Finding missing"));
+        assert_eq!(history.status, zwei_core::Status::Info, "{name}");
+        assert_eq!(history.severity, Severity::Medium, "{name}");
+    };
+    check(
+        "git file",
+        &[(".git", b"gitdir: /nowhere/.git/worktrees/x\n".as_slice())],
+    );
+    check("root gitignore", &[(".gitignore", b"".as_slice())]);
+}
+
+#[test]
+fn web_root_trace_turns_history_into_fail() {
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        (
+            ".aider.conf.yml",
+            b"model: EXAMPLE\n",
+            b".env*\n!.env.example\n.specstory/\n",
+        ),
+        (
+            ".specstory/x.md",
+            b"# EXAMPLE SpecStory trace\n",
+            b".env*\n!.env.example\n.aider*\n",
+        ),
+    ];
+    for (trace_path, trace_bytes, ignore_bytes) in cases {
+        let report = scan_web_files(&[(".gitignore", ignore_bytes), (trace_path, trace_bytes)]);
+        let found = gitignore_rule_findings(&report);
+        assert_eq!(found.len(), 1, "{trace_path}: {:#?}", report.findings);
+        assert_eq!(found[0].rule_id, GITIGNORE_HISTORY, "{trace_path}");
+        assert_eq!(found[0].status, zwei_core::Status::Fail, "{trace_path}");
+        assert_eq!(found[0].severity, Severity::Medium, "{trace_path}");
+    }
+
+    let safe = scan_web_files(&[
+        (".git", b"gitdir: /nowhere\n"),
+        (
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        ),
+        (".aider.conf.yml", b"model: EXAMPLE\n"),
+    ]);
+    assert!(
+        gitignore_rule_findings(&safe).is_empty(),
+        "{:#?}",
+        safe.findings
+    );
+}
+
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name = name.as_bytes();
+        let crc = zwei_wasm::zip::crc32(data);
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn scan_web_with_ignore(ignore: &[u8], add: impl FnOnce(&mut Scanner)) -> Report {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_file(".gitignore", ignore).expect("add_file");
+    add(&mut scanner);
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+#[test]
+fn web_zip_root_git_folder_counts_as_a_repo() {
+    let bytes = stored_zip(&[
+        (".git/HEAD", b"ref: refs/heads/main\n".as_slice()),
+        ("src/app.js", b"const x = 1;\n".as_slice()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found = gitignore_rule_findings(&report);
+    assert_eq!(found.len(), 2, "{:#?}", report.findings);
+    let env = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_ENV)
+        .unwrap_or_else(|| panic!("env Finding missing: {:#?}", report.findings));
+    assert_eq!(env.status, zwei_core::Status::Fail);
+    assert_eq!(env.severity, Severity::Medium);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Info);
+    assert_eq!(history.severity, Severity::Medium);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => {
+            assert_eq!(*files_scanned, 1, ".git is never scanned");
+        }
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+#[test]
+fn web_skipped_agent_history_traces_fail_history() {
+    const NO_AIDER: &[u8] = b"target/\n.env*\n!.env.example\n.specstory/\n";
+    const NO_SPECSTORY: &[u8] = b"target/\n.env*\n!.env.example\n.aider*\n";
+    let long = "x".repeat(1001);
+    let cases: [(&[u8], &str, &[u8], &str); 3] = [
+        (
+            NO_AIDER,
+            ".aider.chat.history.md",
+            long.as_bytes(),
+            "long line",
+        ),
+        (NO_AIDER, ".aider.conf.yml", b"\0\x01binary", "binary"),
+        (NO_SPECSTORY, ".specstory/x.md", b"caf\xe9\n", "not UTF-8"),
+    ];
+    for (ignore, path, bytes, label) in cases {
+        let report = scan_web_with_ignore(ignore, |scanner| {
+            scanner.add_file(path, bytes).expect("add_file");
+        });
+        let found = gitignore_rule_findings(&report);
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{label}: history Finding missing: {:#?}", report.findings));
+        assert_eq!(
+            history.status,
+            zwei_core::Status::Fail,
+            "{label}: {:#?}",
+            report.findings
+        );
+        assert_eq!(history.severity, Severity::Medium, "{label}");
+    }
+
+    let report = scan_web_with_ignore(NO_AIDER, |scanner| {
+        scanner
+            .add_large_file(".aider.input.history", &[b'x'; 16])
+            .expect("add_large_file");
+    });
+    let found = gitignore_rule_findings(&report);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| {
+            panic!(
+                "over 1 MiB: history Finding missing: {:#?}",
+                report.findings
+            )
+        });
+    assert_eq!(history.status, zwei_core::Status::Fail);
+    assert_eq!(history.severity, Severity::Medium);
+}
+
+#[test]
+fn web_zip_skipped_trace_fails_history() {
+    let long = "x".repeat(1001);
+    let bytes = stored_zip(&[
+        (".git/HEAD", b"ref: refs/heads/main\n".as_slice()),
+        (
+            ".gitignore",
+            b"target/\n.env*\n!.env.example\n.specstory/\n".as_slice(),
+        ),
+        (".aider.chat.history.md", long.as_bytes()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found = gitignore_rule_findings(&report);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Fail);
+    assert_eq!(history.severity, Severity::Medium);
+}
+
+/// The page's folder flow: `select` prunes `.git`, so only its `git_root`
+/// tells the Scanner that the folder is a repo.
+#[test]
+fn web_folder_with_a_git_directory_is_a_repo() {
+    let scan = |listing: &[&str]| {
+        let listing: Vec<Value> = listing
+            .iter()
+            .map(|p| json!({ "path": p, "size": 14 }))
+            .collect();
+        let selected: Value =
+            serde_json::from_str(&api::select(&json!(listing).to_string(), "[]", "").unwrap())
+                .unwrap();
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        for path in selected["files"].as_array().unwrap() {
+            let path = path.as_str().unwrap();
+            assert!(!path.starts_with(".git/"), "{path} is pruned");
+            scanner.add_file(path, b"const x = 1;\n").expect("add_file");
+        }
+        if selected["git_root"].as_bool().expect("git_root") {
+            scanner.set_git_root();
+        }
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    // A dropped folder lists `.git/`, a picked one the files in it.
+    for git in [".git/", ".git/HEAD"] {
+        let report = scan(&[git, "src/app.js"]);
+        let found = gitignore_rule_findings(&report);
+        assert_eq!(found.len(), 2, "{git}: {found:#?}");
+    }
+    for other in ["sub/.git/HEAD", ".github/x.yml", ".gitkeep"] {
+        let report = scan(&[other, "src/app.js"]);
+        let found = gitignore_rule_findings(&report);
+        assert!(found.is_empty(), "{other}: {found:#?}");
+    }
 }

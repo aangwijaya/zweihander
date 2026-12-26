@@ -1,12 +1,13 @@
-# Rule Crypto (post-quantum readiness) for Area Code (category `crypto`).
+# Rule Crypto for Area Code (category `crypto`).
 #
-# An explicit TLS group list without the hybrid post-quantum group, secp256k1
-# wallet key libraries, and RSA/EC key generation. Policy: "Kesiapan
-# post-quantum" in docs/SPEC.md.
+# Post-quantum readiness: an explicit TLS group list without the hybrid
+# post-quantum group, secp256k1 wallet key libraries, and RSA/EC key
+# generation (policy: "Kesiapan post-quantum" in docs/SPEC.md). M7B adds
+# disabled TLS certificate verification and predictable randomness for tokens.
 #
 # Same schema as rules/secrets.toml (see the comment block there and
-# "Mesin Rule" in docs/SPEC.md). Ids start with "crypto.pq_", which lets
-# `[context] crypto_lifetime = "long"` raise them one level.
+# "Mesin Rule" in docs/SPEC.md). Ids starting with "crypto.pq_" are raised one
+# level by `[context] crypto_lifetime = "long"`.
 # Every Rule needs a vulnerable and a safe fixture under tests/fixtures/crypto.
 #
 # HMAC and AES are not reported: they are symmetric and not broken by a
@@ -67,3 +68,31 @@ source = "https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-optio
 message = { en = "RSA or EC key pair is generated", id = "Pasangan kunci RSA atau EC dibuat" }
 remediation = { en = "Inventory where the key is used and keep the code ready to switch algorithms; hybrid key exchange is the first upgrade.", id = "Inventarisasi pemakaian kunci dan siapkan kode agar bisa ganti algoritma; key exchange hybrid adalah upgrade pertama." }
 description = { en = "Classical RSA and EC keys cannot be rotated quickly when they are embedded in clients or protect long-lived data.", id = "Kunci RSA dan EC klasik tidak bisa dirotasi cepat bila tertanam di klien atau melindungi data berumur panjang." }
+
+[[rule]]
+id = "crypto.tls_verify_disabled"
+category = "crypto"
+severity = "medium"
+confidence = "medium"
+exposure = "network"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.py", "*.go", ".env*", "Dockerfile*", "*.yml", "*.yaml"]
+pattern = '''\brejectUnauthorized["']?\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\b["'\]]*\s*[:=]\s*["']?0\b|\bInsecureSkipVerify\s*:\s*true\b|\b(?:requests|httpx|session|client)\.\w+\([^()\n]*\bverify\s*=\s*False\b'''
+cwe = ["CWE-295"]
+source = "https://nodejs.org/api/tls.html (rejectUnauthorized); https://nodejs.org/api/cli.html (NODE_TLS_REJECT_UNAUTHORIZED); https://pkg.go.dev/crypto/tls#Config (InsecureSkipVerify); https://requests.readthedocs.io/en/latest/user/advanced/ (verify=False)"
+message = { en = "TLS certificate verification is disabled", id = "Verifikasi sertifikat TLS dimatikan" }
+remediation = { en = "Re-enable certificate verification; point the client at the right CA bundle or system trust store instead of turning verification off.", id = "Aktifkan lagi verifikasi sertifikat; arahkan klien ke CA bundle yang benar atau trust store sistem, jangan matikan verifikasinya." }
+description = { en = "Without certificate verification, anyone on the network path can intercept or alter TLS traffic.", id = "Tanpa verifikasi sertifikat, siapa pun di jalur jaringan bisa menyadap atau mengubah lalu lintas TLS." }
+
+[[rule]]
+id = "crypto.predictable_random_secret"
+category = "crypto"
+severity = "medium"
+confidence = "low"
+exposure = "internet"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.jsx", "*.tsx", "*.svelte", "*.py"]
+pattern = '''(?i)\b(?:[a-z_]*(?:token|otp|secret|password|passcode|nonce|csrf)|session_?id|reset_?code|verification_?code)\b\s*(?::\s*string\s*)?[:=][^;\n]{0,80}(?:\bMath\.random\(|\brandom\.(?:random|randint|choice|choices|randrange)\()'''
+cwe = ["CWE-338"]
+source = "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random; https://docs.python.org/3/library/random.html"
+message = { en = "Secret generated with a predictable PRNG", id = "Secret dibuat dengan PRNG yang bisa diprediksi" }
+remediation = { en = "Use a cryptographic random source such as crypto.randomBytes/randomUUID in Node or the secrets module in Python.", id = "Pakai sumber acak kriptografis seperti crypto.randomBytes/randomUUID di Node atau modul secrets di Python." }
+description = { en = "Math.random and Python's random module are not cryptographically secure; tokens, OTPs and session IDs made with them can be predicted.", id = "Math.random dan modul random Python tidak aman secara kriptografis; token, OTP, dan ID sesi yang dibuat dengannya bisa diprediksi." }

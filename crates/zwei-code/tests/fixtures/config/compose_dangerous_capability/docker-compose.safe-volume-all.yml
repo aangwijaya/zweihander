@@ -1,0 +1,7 @@
+services:
+  mcp:
+    image: example/mcp:1.0
+    cap_add:
+      - CHOWN
+    volumes:
+      - ./all:/ALL

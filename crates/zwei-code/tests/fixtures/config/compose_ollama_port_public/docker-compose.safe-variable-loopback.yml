@@ -1,0 +1,5 @@
+services:
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "${BIND:-127.0.0.1}:11434:11434"

@@ -1,0 +1,10 @@
+name: checkout
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+          allow-unsafe-pr-checkout: true
