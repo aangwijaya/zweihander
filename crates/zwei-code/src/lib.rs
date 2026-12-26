@@ -224,10 +224,11 @@ pub fn scan_files(
 /// UTF-8 file (the reason is a fixed phrase, never contents).
 pub type LeftOut = (String, Result<String, &'static str>);
 
-/// Target plus the explicit repo-root fact of a filesystem scan.
+/// Target plus the explicit repo-root facts of a filesystem or browser scan.
 pub(crate) struct ScanTarget {
     pub(crate) target: Target,
     pub(crate) is_git_root: Option<bool>,
+    pub(crate) has_agent_history_trace: Option<bool>,
 }
 
 /// [`scan_files`] plus the open-command files that the walk left out and the
@@ -246,13 +247,39 @@ pub fn scan_files_with(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
+    scan_files_with_facts(
+        files,
+        left_out,
+        nested_repos,
+        target,
+        repo_checks::RepoRootFacts::default(),
+        zweiignore,
+        opts,
+        emit,
+    )
+}
+
+/// [`scan_files_with`] with explicit [`repo_checks::RepoRootFacts`] from a
+/// filesystem or browser scan; `None` fields are inferred from `files`.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_files_with_facts(
+    files: impl IntoIterator<Item = (String, String)>,
+    left_out: impl IntoIterator<Item = LeftOut>,
+    nested_repos: impl IntoIterator<Item = PathBuf>,
+    target: Target,
+    facts: repo_checks::RepoRootFacts,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
     scan_files_with_repo_root(
         files,
         left_out,
         nested_repos,
         ScanTarget {
             target,
-            is_git_root: None,
+            is_git_root: facts.is_git_root,
+            has_agent_history_trace: facts.has_agent_history_trace,
         },
         zweiignore,
         opts,
@@ -260,8 +287,7 @@ pub fn scan_files_with(
     )
 }
 
-/// [`scan_files_with`] with an explicit `is_git_root` fact from a filesystem
-/// scan; `None` infers a repo root from the input like the web build does.
+/// [`scan_files_with`] with explicit repo-root facts from a filesystem scan.
 pub(crate) fn scan_files_with_repo_root(
     files: impl IntoIterator<Item = (String, String)>,
     left_out: impl IntoIterator<Item = LeftOut>,
@@ -274,6 +300,7 @@ pub(crate) fn scan_files_with_repo_root(
     let ScanTarget {
         target,
         is_git_root,
+        has_agent_history_trace,
     } = scan_target;
     let clock = || now(opts);
     let started_at = clock();
@@ -343,10 +370,14 @@ pub(crate) fn scan_files_with_repo_root(
         suppressed.extend(dropped);
     }
 
-    let repo_found = match is_git_root {
-        Some(is_git_root) => repo_checks::check_gitignore_in_root(&files, is_git_root, opts.lang),
-        None => repo_checks::check_gitignore(&files, opts.lang),
-    };
+    let repo_found = repo_checks::check_gitignore_with_facts(
+        &files,
+        repo_checks::RepoRootFacts {
+            is_git_root,
+            has_agent_history_trace,
+        },
+        opts.lang,
+    );
     if !repo_found.is_empty() {
         let gitignore = files
             .iter()
@@ -764,6 +795,7 @@ mod fs {
             ScanTarget {
                 target,
                 is_git_root: Some(root_is_git_repo(root)),
+                has_agent_history_trace: Some(root_has_agent_history_trace(root)),
             },
             zweiignore.as_deref(),
             opts,
@@ -778,6 +810,26 @@ mod fs {
         std::fs::symlink_metadata(root.join(".git"))
             .map(|meta| meta.is_dir() || meta.is_file())
             .unwrap_or(false)
+    }
+
+    /// True when the root has an aider or SpecStory trace path, even when the
+    /// walk skips the file (binary, minified, over 1 MiB, not UTF-8). Reads
+    /// only the root directory names, never file contents or subfolders.
+    fn root_has_agent_history_trace(root: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(crate::repo_checks::is_agent_history_trace)
+            {
+                return true;
+            }
+            name == std::ffi::OsStr::new(".specstory")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
     }
 
     /// A repo-root open-command file that exists although the walk left it

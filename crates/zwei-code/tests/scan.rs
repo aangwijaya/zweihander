@@ -1311,6 +1311,63 @@ fn scan_codebase_root_trace_fails_history() {
 }
 
 #[test]
+fn scan_codebase_skipped_trace_files_fail_history() {
+    let long_line = "x".repeat(1001);
+    let too_large = vec![b'x'; 1024 * 1024 + 1];
+    let cases: [(&str, &str, &[u8], &str); 4] = [
+        (
+            ".aider.chat.history.md",
+            "no_aider.gitignore",
+            long_line.as_bytes(),
+            "long line",
+        ),
+        (
+            ".aider.input.history",
+            "no_aider.gitignore",
+            &too_large,
+            "over 1 MiB",
+        ),
+        (
+            ".aider.conf.yml",
+            "no_aider.gitignore",
+            b"model: EXAMPLE\0binary",
+            "binary",
+        ),
+        (
+            ".specstory/x.md",
+            "no_specstory.gitignore",
+            b"caf\xe9\n",
+            "not UTF-8",
+        ),
+    ];
+    for (trace_path, ignore_fixture, bytes, label) in cases {
+        let root = git_repo("gitignore-skipped-trace");
+        write(
+            &root.join(".gitignore"),
+            &repo_check_fixture(ignore_fixture),
+        );
+        let trace = root.join(trace_path);
+        if let Some(parent) = trace.parent() {
+            std::fs::create_dir_all(parent).expect("create trace folder");
+        }
+        std::fs::write(&trace, bytes).expect("write trace");
+        let (report, _) = scan(&root);
+        let found = gitignore_findings(&report);
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{label}: history Finding missing: {:#?}", report.findings));
+        assert_eq!(
+            history.status,
+            zwei_core::Status::Fail,
+            "{label}: {:#?}",
+            report.findings
+        );
+        assert_eq!(history.severity, Severity::Medium, "{label}");
+    }
+}
+
+#[test]
 fn scan_codebase_ignored_trace_has_no_gitignore_finding() {
     let root = git_repo("gitignore-both");
     write(

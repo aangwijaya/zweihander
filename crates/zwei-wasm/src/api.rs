@@ -18,7 +18,7 @@ use zwei_code::select::{
 };
 use zwei_code::{
     LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, UNREADABLE_REASON, open_commands,
-    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with,
+    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with_facts,
 };
 use zwei_core::coverage::{
     ARCHIVE_DUPLICATE_NAME, ARCHIVE_UNREADABLE, NOT_UTF8, TOO_LARGE, UNREADABLE,
@@ -256,6 +256,8 @@ pub struct Scanner {
     seen: BTreeSet<String>,
     counted: BTreeSet<String>,
     depth_limit: bool,
+    is_git_root: bool,
+    has_agent_history_trace: bool,
     added: usize,
     bytes: u64,
     context: Option<Result<Context, ContextError>>,
@@ -275,10 +277,23 @@ impl Scanner {
             seen: BTreeSet::new(),
             counted: BTreeSet::new(),
             depth_limit: false,
+            is_git_root: false,
+            has_agent_history_trace: false,
             added: 0,
             bytes: 0,
             context: None,
         })
+    }
+
+    /// Records a repo-root fact from a path the page handed over, even when
+    /// the file is skipped or pruned before `files` sees it.
+    fn note_path(&mut self, path: &str) {
+        if path == ".git" || path == ".gitignore" || path.starts_with(".git/") {
+            self.is_git_root = true;
+        }
+        if repo_checks::is_agent_history_trace(path) {
+            self.has_agent_history_trace = true;
+        }
     }
 
     /// Like [`Scanner::new`] with a fixed clock (Unix seconds).
@@ -316,6 +331,7 @@ impl Scanner {
     /// Records a nested git repository below the root that `select` left out.
     /// It does not count as a scanned file.
     pub fn add_nested_repo(&mut self, path: &str) -> Result<(), ApiError> {
+        self.note_path(path);
         self.nested_repos.insert(PathBuf::from(path));
         Ok(())
     }
@@ -324,6 +340,7 @@ impl Scanner {
     /// the page could not read. It gets the CLI's fixed `unreadable` reason
     /// and does not count as a scanned file.
     pub fn add_unreadable_file(&mut self, path: &str) -> Result<(), ApiError> {
+        self.note_path(path);
         if self.files.contains_key(path) {
             return Ok(());
         }
@@ -342,6 +359,7 @@ impl Scanner {
         size: u64,
         bytes: &[u8],
     ) -> Result<(), ApiError> {
+        self.note_path(path);
         if self.files.contains_key(path) {
             return Ok(());
         }
@@ -367,6 +385,7 @@ impl Scanner {
     /// only count in `binary`; text is `too_large` and missed. It does not
     /// count towards the cap.
     pub fn add_large_file(&mut self, path: &str, head: &[u8]) -> Result<(), ApiError> {
+        self.note_path(path);
         if !self.counted.insert(path.to_string()) {
             return Ok(());
         }
@@ -390,6 +409,7 @@ impl Scanner {
     /// Records a selected file the browser could not read. It does not count
     /// towards the cap.
     pub fn add_unread_file(&mut self, path: &str) -> Result<(), ApiError> {
+        self.note_path(path);
         if !self.counted.insert(path.to_string()) {
             return Ok(());
         }
@@ -429,6 +449,7 @@ impl Scanner {
         check_cap(added, total)?;
         self.added = added;
         self.bytes = total;
+        self.note_path(path);
 
         if path == "zwei.toml" {
             self.set_context(bytes);
@@ -497,6 +518,15 @@ impl Scanner {
     /// [`ApiError::BadInput`].
     pub fn add_zip(&mut self, bytes: &[u8]) -> Result<(), ApiError> {
         let archive = zip::read(bytes).map_err(|e| ApiError::BadInput(format!("zip: {e}")))?;
+
+        // `select` prunes `.git` and the walk skips unreadable files, so
+        // record repo facts from every entry the archive names.
+        for entry in &archive.entries {
+            self.note_path(&entry.path);
+        }
+        for dropped in &archive.dropped {
+            self.note_path(&dropped.path);
+        }
 
         // The root `zwei.toml`, after `zip::read` stripped a common top
         // folder. It applies even when `.gitignore` later leaves it out of
@@ -846,6 +876,8 @@ impl Scanner {
             skipped,
             missed,
             depth_limit,
+            is_git_root,
+            has_agent_history_trace,
             context: context_input,
             ..
         } = self;
@@ -863,11 +895,16 @@ impl Scanner {
         let left_out: Vec<LeftOut> = left_out.into_iter().collect();
         let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
         let coverage = Coverage::new(skipped, false, depth_limit, missed);
-        let mut report = scan_files_with(
+        let facts = repo_checks::RepoRootFacts {
+            is_git_root: Some(is_git_root),
+            has_agent_history_trace: Some(has_agent_history_trace),
+        };
+        let mut report = scan_files_with_facts(
             files,
             left_out,
             nested_repos,
             codebase_with_coverage(ROOT, coverage),
+            facts,
             zweiignore.as_deref(),
             &opts,
             &mut |_| {},

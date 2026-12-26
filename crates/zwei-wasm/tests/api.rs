@@ -1434,3 +1434,172 @@ fn web_root_trace_turns_history_into_fail() {
         safe.findings
     );
 }
+
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name = name.as_bytes();
+        let crc = zwei_wasm::zip::crc32(data);
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn scan_web_with_ignore(ignore: &[u8], add: impl FnOnce(&mut Scanner)) -> Report {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_file(".gitignore", ignore).expect("add_file");
+    add(&mut scanner);
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+#[test]
+fn web_zip_root_git_folder_counts_as_a_repo() {
+    let bytes = stored_zip(&[
+        (".git/HEAD", b"ref: refs/heads/main\n".as_slice()),
+        ("src/app.js", b"const x = 1;\n".as_slice()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found = gitignore_rule_findings(&report);
+    assert_eq!(found.len(), 2, "{:#?}", report.findings);
+    let env = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_ENV)
+        .unwrap_or_else(|| panic!("env Finding missing: {:#?}", report.findings));
+    assert_eq!(env.status, zwei_core::Status::Fail);
+    assert_eq!(env.severity, Severity::Medium);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Info);
+    assert_eq!(history.severity, Severity::Medium);
+    match &report.targets[0] {
+        Target::Codebase { files_scanned, .. } => {
+            assert_eq!(*files_scanned, 1, ".git is never scanned");
+        }
+        other => panic!("unexpected target {other:?}"),
+    }
+}
+
+#[test]
+fn web_skipped_agent_history_traces_fail_history() {
+    const NO_AIDER: &[u8] = b"target/\n.env*\n!.env.example\n.specstory/\n";
+    const NO_SPECSTORY: &[u8] = b"target/\n.env*\n!.env.example\n.aider*\n";
+    let long = "x".repeat(1001);
+    let cases: [(&[u8], &str, &[u8], &str); 3] = [
+        (
+            NO_AIDER,
+            ".aider.chat.history.md",
+            long.as_bytes(),
+            "long line",
+        ),
+        (NO_AIDER, ".aider.conf.yml", b"\0\x01binary", "binary"),
+        (NO_SPECSTORY, ".specstory/x.md", b"caf\xe9\n", "not UTF-8"),
+    ];
+    for (ignore, path, bytes, label) in cases {
+        let report = scan_web_with_ignore(ignore, |scanner| {
+            scanner.add_file(path, bytes).expect("add_file");
+        });
+        let found = gitignore_rule_findings(&report);
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{label}: history Finding missing: {:#?}", report.findings));
+        assert_eq!(
+            history.status,
+            zwei_core::Status::Fail,
+            "{label}: {:#?}",
+            report.findings
+        );
+        assert_eq!(history.severity, Severity::Medium, "{label}");
+    }
+
+    let report = scan_web_with_ignore(NO_AIDER, |scanner| {
+        scanner
+            .add_large_file(".aider.input.history", &[b'x'; 16])
+            .expect("add_large_file");
+    });
+    let found = gitignore_rule_findings(&report);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| {
+            panic!(
+                "over 1 MiB: history Finding missing: {:#?}",
+                report.findings
+            )
+        });
+    assert_eq!(history.status, zwei_core::Status::Fail);
+    assert_eq!(history.severity, Severity::Medium);
+}
+
+#[test]
+fn web_zip_skipped_trace_fails_history() {
+    let long = "x".repeat(1001);
+    let bytes = stored_zip(&[
+        (".git/HEAD", b"ref: refs/heads/main\n".as_slice()),
+        (
+            ".gitignore",
+            b"target/\n.env*\n!.env.example\n.specstory/\n".as_slice(),
+        ),
+        (".aider.chat.history.md", long.as_bytes()),
+    ]);
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner.add_zip(&bytes).expect("add_zip");
+    let report = parse_report(&scanner.finish().expect("finish"));
+    let found = gitignore_rule_findings(&report);
+    let history = found
+        .iter()
+        .find(|f| f.rule_id == GITIGNORE_HISTORY)
+        .unwrap_or_else(|| panic!("history Finding missing: {:#?}", report.findings));
+    assert_eq!(history.status, zwei_core::Status::Fail);
+    assert_eq!(history.severity, Severity::Medium);
+}
