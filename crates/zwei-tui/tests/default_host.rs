@@ -620,3 +620,52 @@ fn tui_with_a_refused_host_scanner_ends_with_the_reason_and_exit_three() {
     assert_eq!(code, Some(3), "{after:?}");
     assert!(after.contains("writable by group"), "{after:?}");
 }
+
+/// A scan is over when the footer lists `R`.
+fn scan_over(_: &Fake, out: &str) -> bool {
+    out.contains("rescan as root")
+}
+
+#[test]
+fn tui_with_a_failing_host_scanner_ends_with_the_reason_and_exit_three() {
+    let f = Fake::new();
+    f.scanner("echo 'FAKE reason' >&2\nexit 4");
+    let Some((code, out)) = in_pty(&f, &[(&scan_over, b"q")]) else {
+        return;
+    };
+    let after = after_tui(&out);
+    assert_eq!(code, Some(3), "{after:?}");
+    assert!(after.contains("FAKE reason"), "{after:?}");
+}
+
+#[test]
+fn tui_without_a_host_scanner_says_how_to_add_it_and_ends_with_zero() {
+    let f = Fake::new();
+    fs::remove_file(f.path("sbin/zwei-host")).unwrap();
+    let up = |_: &Fake, out: &str| out.contains("ZWEIHANDER");
+    let Some((code, out)) = in_pty(&f, &[(&up, b"q")]) else {
+        return;
+    };
+    let after = after_tui(&out);
+    assert_eq!(code, Some(0), "{after:?}");
+    assert!(after.contains(INSTALL), "{after:?}");
+}
+
+#[test]
+fn tui_does_not_rescan_when_sudo_is_refused() {
+    let f = Fake::new();
+    f.script(
+        "sudo",
+        &format!(
+            "printf '%s\\n' \"$*\" >> '{}'\nexit 1",
+            f.path("sudo.log").display()
+        ),
+    );
+    let refused = |_: &Fake, out: &str| out.contains("still unprivileged");
+    let Some((code, out)) = in_pty(&f, &[(&scan_over, b"R"), (&refused, b"q")]) else {
+        return;
+    };
+    assert_eq!(code, Some(0), "{:?}", after_tui(&out));
+    assert_eq!(f.log("sudo.log"), ["-v"]);
+    assert_eq!(f.log("scanner.log").len(), 1);
+}

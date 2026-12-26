@@ -536,6 +536,8 @@ fn event_loop(
                     dirty = true;
                     let action = app.on_key(key);
                     if act(terminal, session, &mut app, &mut scans, action)? {
+                        // A scan that failed since the last draw still counts.
+                        scans.poll(&mut app);
                         return Ok(session.live.borrow().end(&scans));
                     }
                 }
