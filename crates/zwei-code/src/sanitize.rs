@@ -2,9 +2,13 @@
 //!
 //! Detection stays in the Rules; this catches any other Finding whose
 //! snippet or plain evidence covers a value under a key such as `API_TOKEN`
-//! or `POSTGRES_PASSWORD`, or a password inside a URL. Values that are already
+//! or `POSTGRES_PASSWORD`, or a password inside a URL or after a short flag of a
+//! known command (`mysql -p…`). Values that are already
 //! masked, references, placeholders, numbers, booleans and null stay readable.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use zwei_core::fingerprint::mask;
 
 /// Terms whose presence in a key name makes its value sensitive, matched
@@ -161,6 +165,7 @@ fn line_spans(line: &str, base: usize, depth: usize, spans: &mut Vec<Span>) {
     let bytes = line.as_bytes();
     if depth == 0 {
         url_spans(line, base, spans);
+        command_spans(line, base, spans);
     }
     let mut pos = 0;
     while pos < bytes.len() {
@@ -229,6 +234,40 @@ fn url_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
         }
         if let Some(password) = password {
             url_value_span(password, base + start + user.len() + 1, spans);
+        }
+    }
+}
+
+/// Password flags too short to name their value, each with the value in group 1.
+static COMMAND_PASSWORDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const VALUE: &str = r#"('[^']*'|"[^"]*"|[^\s'"`|;&)]+)"#;
+    [
+        r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump)\s(?:[^|;&]*?\s)?-p",
+        r"\bsshpass\s+-p\s*",
+        r"\bredis-cli\s(?:[^|;&]*?\s)?-a\s*",
+        r"\bmongo(?:sh|dump|restore|export|import)?\s(?:[^|;&]*?\s)?-p\s*",
+        r#"\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*['"]?[^\s:'"`]+:"#,
+    ]
+    .iter()
+    .map(|command| Regex::new(&format!("{command}{VALUE}")).expect("fixed pattern"))
+    .collect()
+});
+
+/// Adds the password in commands such as `mysql -pVALUE` and `curl -u me:VALUE`.
+fn command_spans(line: &str, base: usize, spans: &mut Vec<Span>) {
+    if !line.contains(" -") {
+        return;
+    }
+    for pattern in COMMAND_PASSWORDS.iter() {
+        for found in pattern.captures_iter(line) {
+            let Some(value) = found.get(1) else { continue };
+            let text = value.as_str();
+            let quotes = usize::from(text.starts_with(['\'', '"']));
+            url_value_span(
+                &text[quotes..text.len() - quotes],
+                base + value.start() + quotes,
+                spans,
+            );
         }
     }
 }

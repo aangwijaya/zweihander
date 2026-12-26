@@ -234,3 +234,9 @@ rule = "client_exposure.firebase_rtdb_public"
 filter = "allow"
 file = "firebase_rtdb_public_allow.json"
 path = "database.rules.json"
+
+[[case]]
+rule = "supply_chain.install_can_change_versions"
+filter = "allow"
+file = "supply_chain_install_can_change_versions_allow.Dockerfile"
+path = "Dockerfile"
