@@ -440,6 +440,200 @@ fn workflow_rules_run_and_suppress_in_the_web_build() {
     assert_eq!(report.suppressed.len(), 3, "{:#?}", report.suppressed);
 }
 
+/// Dependency Rules run in the web build, relabel, honor suppression, and
+/// treat skipped lockfiles as present.
+#[test]
+fn dependency_rules_run_and_accept_skipped_lockfiles_in_the_web_build() {
+    let package = r#"{"dependencies":{"remote":"git+https://example.invalid/org/repo.git"}}"#;
+    let scan = |lang: &str| {
+        let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");
+        scanner
+            .add_file("package.json", package.as_bytes())
+            .expect("add_file");
+        parse_report(&scanner.finish().expect("finish"))
+    };
+    let en = scan("en");
+    let ids: Vec<&str> = en.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    for want in zwei_code::dependencies::DEPENDENCY_RULE_IDS {
+        assert!(ids.contains(&want), "{want} missing: {ids:?}");
+    }
+    let id = scan("id");
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&en).unwrap(), "id").unwrap()),
+        id
+    );
+    assert_eq!(
+        parse_report(&relabel(&serde_json::to_string(&id).unwrap(), "en").unwrap()),
+        en
+    );
+
+    let no_missing = |add: &dyn Fn(&mut Scanner)| {
+        let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+        scanner
+            .add_file("package.json", package.as_bytes())
+            .expect("add_file");
+        add(&mut scanner);
+        let report = parse_report(&scanner.finish().expect("finish"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+            "{:#?}",
+            report.findings
+        );
+    };
+    no_missing(&|scanner| {
+        let large = vec![b' '; 2 * 1024 * 1024];
+        scanner
+            .add_file("package-lock.json", &large)
+            .expect("add_file large lockfile");
+    });
+    no_missing(&|scanner| {
+        scanner
+            .add_large_file("package-lock.json", b"{\"lockfileVersion\":3}\n")
+            .expect("add_large_file");
+    });
+    no_missing(&|scanner| {
+        scanner
+            .add_file("bun.lockb", b"bun-lockb\0FAKE-binary-fixture")
+            .expect("add_file bun.lockb");
+    });
+
+    let mut limited = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    limited
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    limited.set_depth_limit();
+    let report = parse_report(&limited.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+        "{:#?}",
+        report.findings
+    );
+
+    let mut suppressed = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    suppressed
+        .add_file(".zweiignore", b"package.json\n")
+        .expect("add_file zweiignore");
+    suppressed
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    let report = parse_report(&suppressed.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !zwei_code::dependencies::DEPENDENCY_RULE_IDS.contains(&f.rule_id.as_str())),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(report.suppressed.len(), 2, "{:#?}", report.suppressed);
+}
+
+#[test]
+fn gitignored_lockfile_counts_as_present_in_web_folder_scan() {
+    let package = r#"{"dependencies":{"local":"^1.0.0"}}"#;
+    let lock = "{\"lockfileVersion\":3}\n";
+    let listing = json!([
+        {"path": "package.json", "size": package.len()},
+        {"path": "package-lock.json", "size": lock.len()},
+    ]);
+    let ignores = json!([{"dir": "", "text": "package-lock.json\n"}]);
+    let selected_json =
+        api::select(&listing.to_string(), &ignores.to_string(), "").expect("select");
+    let selected: Value = serde_json::from_str(&selected_json).expect("selection JSON");
+    let files: Vec<String> = selected["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|v| v.as_str().expect("path").to_string())
+        .collect();
+    let left_out: Vec<(String, u64)> = selected["left_out"]
+        .as_array()
+        .expect("left_out")
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().expect("path").to_string(),
+                v["size"].as_u64().expect("size"),
+            )
+        })
+        .collect();
+    assert!(
+        left_out.iter().any(|(path, _)| path == "package-lock.json"),
+        "{selected_json}"
+    );
+
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for path in &files {
+        scanner
+            .add_file(path, package.as_bytes())
+            .expect("add_file");
+    }
+    for (path, size) in &left_out {
+        scanner
+            .add_left_out_file(path, *size, lock.as_bytes())
+            .expect("add_left_out_file");
+    }
+    let report = parse_report(&scanner.finish().expect("finish"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.rule_id != zwei_code::dependencies::LOCKFILE_MISSING_ID),
+        "{:#?}",
+        report.findings
+    );
+}
+
+#[test]
+fn dependency_url_token_is_masked_in_web_json_and_markdown() {
+    let package = r#"{"dependencies":{"token-dep":"git+https://user:FAKE_TOKEN@example.invalid/org/repo.git?token=FAKE_TOKEN","hosted-dep":"github:user:FAKE_TOKEN@owner/repo"}}"#;
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    scanner
+        .add_file("package.json", package.as_bytes())
+        .expect("add_file");
+    scanner
+        .add_file("package-lock.json", b"{}\n")
+        .expect("add_file lockfile");
+    let json = scanner.finish().expect("finish");
+    assert!(!json.contains("FAKE_TOKEN"), "{json}");
+    let markdown = markdown(&json, "en").expect("markdown");
+    assert!(!markdown.contains("FAKE_TOKEN"), "{markdown}");
+    let report = parse_report(&json);
+    let findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == zwei_code::dependencies::DEPENDENCY_FROM_URL_ID)
+        .collect();
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    let evidence: Vec<&str> = findings
+        .iter()
+        .flat_map(|f| f.evidence.iter().map(String::as_str))
+        .collect();
+    assert!(
+        evidence.iter().any(|line| line.contains("token-dep")
+            && line.contains("git+https://example.invalid/org/repo.git")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.contains("hosted-dep") && line.contains("github:owner/repo")),
+        "{evidence:#?}"
+    );
+    assert!(
+        evidence
+            .iter()
+            .all(|line| !line.contains("token=") && !line.contains("user:")),
+        "{evidence:#?}"
+    );
+}
+
 fn scan_rls_repo(lang: &str) -> Report {
     let files = repo_files(&fixtures().join("rls_repo"));
     let mut scanner = Scanner::with_clock(lang, fixed_clock).expect("scanner");

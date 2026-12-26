@@ -1,0 +1,8 @@
+{
+  "dependencies": ["not", "an", "object"],
+  "devDependencies": "not-an-object",
+  "optionalDependencies": null,
+  "peerDependencies": {
+    "ignored": "git+https://example.invalid/ignored.git"
+  }
+}

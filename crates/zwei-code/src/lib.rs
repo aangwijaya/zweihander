@@ -27,6 +27,7 @@ use zwei_core::{
 use crate::rules::{Lang, Rule, RuleError, embedded_rules, ensure_unique_ids};
 
 pub mod context;
+pub mod dependencies;
 pub mod dockerfile;
 pub mod open_commands;
 pub mod repo_checks;
@@ -273,6 +274,34 @@ pub fn scan_files_with_facts(
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
 ) -> Result<Report, ScanError> {
+    scan_files_with_dependency_facts(
+        files,
+        left_out,
+        nested_repos,
+        target,
+        facts,
+        dependencies::DependencyFacts::default(),
+        zweiignore,
+        opts,
+        emit,
+    )
+}
+
+/// [`scan_files_with_facts`] plus the names of files the walk or browser left
+/// out and whether a walk limit was reached, for
+/// [`dependencies::check_dependencies_with_facts`].
+#[allow(clippy::too_many_arguments)]
+pub fn scan_files_with_dependency_facts(
+    files: impl IntoIterator<Item = (String, String)>,
+    left_out: impl IntoIterator<Item = LeftOut>,
+    nested_repos: impl IntoIterator<Item = PathBuf>,
+    target: Target,
+    facts: repo_checks::RepoRootFacts,
+    dependency_facts: dependencies::DependencyFacts,
+    zweiignore: Option<&str>,
+    opts: &ScanOpts,
+    emit: &mut dyn FnMut(ScanEvent),
+) -> Result<Report, ScanError> {
     scan_files_with_repo_root(
         files,
         left_out,
@@ -282,6 +311,7 @@ pub fn scan_files_with_facts(
             is_git_root: facts.is_git_root,
             has_agent_history_trace: facts.has_agent_history_trace,
         },
+        dependency_facts,
         zweiignore,
         opts,
         emit,
@@ -289,11 +319,13 @@ pub fn scan_files_with_facts(
 }
 
 /// [`scan_files_with`] with explicit repo-root facts from a filesystem scan.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_files_with_repo_root(
     files: impl IntoIterator<Item = (String, String)>,
     left_out: impl IntoIterator<Item = LeftOut>,
     nested_repos: impl IntoIterator<Item = PathBuf>,
     scan_target: ScanTarget,
+    mut dependency_facts: dependencies::DependencyFacts,
     zweiignore: Option<&str>,
     opts: &ScanOpts,
     emit: &mut dyn FnMut(ScanEvent),
@@ -317,6 +349,9 @@ pub(crate) fn scan_files_with_repo_root(
         .into_iter()
         .map(|(path, read)| (path, read.map(normalize_crlf)))
         .collect();
+    dependency_facts
+        .left_out_paths
+        .extend(left_out.iter().map(|(path, _)| path.clone()));
     let zweiignore = zweiignore.map(|text| normalize_crlf(text.to_string()));
     let zweiignore = zweiignore.as_deref();
     let nested_repos: Vec<PathBuf> = nested_repos.into_iter().collect();
@@ -436,6 +471,23 @@ pub(crate) fn scan_files_with_repo_root(
         suppressed.extend(workflow_dropped);
     }
 
+    let (dependency_found, dependency_dropped) = dependencies::check_dependencies_suppressed(
+        &files,
+        &dependency_facts,
+        opts.lang,
+        |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone()),
+        zweiignore,
+    );
+    if !dependency_found.is_empty() || !dependency_dropped.is_empty() {
+        for finding in &dependency_found {
+            emit(ScanEvent::Finding {
+                finding: finding.clone(),
+            });
+        }
+        findings.extend(dependency_found);
+        suppressed.extend(dependency_dropped);
+    }
+
     let rls_found = rls::check_rls(&files, opts.lang);
     if !rls_found.is_empty() {
         let inline_texts: std::collections::HashMap<&str, &str> = files
@@ -461,7 +513,10 @@ pub(crate) fn scan_files_with_repo_root(
     let mut left_out_seen = HashSet::new();
     let mut left_found = Vec::new();
     for (path, read) in &left_out {
-        if file_paths.contains(path.as_str()) || !left_out_seen.insert(path.as_str()) {
+        if !open_commands::OPEN_COMMAND_PATHS.contains(&path.as_str())
+            || file_paths.contains(path.as_str())
+            || !left_out_seen.insert(path.as_str())
+        {
             continue;
         }
         match read {
@@ -780,6 +835,17 @@ mod fs {
             walk::walk_with_tracked(root, &opts.walk, &tracked).map_err(ScanError::Walk)?;
         let files = walk::read_files(root, &mut walked, opts.walk.max_file_bytes);
         let coverage = walked.coverage();
+        let mut dependency_facts = crate::dependencies::DependencyFacts {
+            left_out_paths: walked
+                .missed
+                .iter()
+                .map(|(path, _)| crate::select::report_path(path))
+                .collect(),
+            limit_reached: walked.limit_reached || walked.depth_limit_reached,
+        };
+        if !dependency_facts.limit_reached {
+            mark_present_lockfiles(root, &files, &mut dependency_facts.left_out_paths);
+        }
 
         // The two files that run commands when opened must never look safe
         // when they could not be read: the walk leaves them out silently when
@@ -814,10 +880,52 @@ mod fs {
                 is_git_root: Some(root_is_git_repo(root)),
                 has_agent_history_trace: Some(root_has_agent_history_trace(root)),
             },
+            dependency_facts,
             zweiignore.as_deref(),
             opts,
             emit,
         )
+    }
+
+    /// Adds lockfile paths that exist in the folders above each scanned
+    /// `package.json` but are absent from the readable files, for example a
+    /// binary `bun.lockb`.
+    fn mark_present_lockfiles(
+        root: &Path,
+        files: &[(String, String)],
+        left_out_paths: &mut Vec<String>,
+    ) {
+        let mut seen: std::collections::HashSet<String> =
+            files.iter().map(|(path, _)| path.clone()).collect();
+        for (path, _) in files {
+            if !crate::dependencies::is_package_json_path(path) {
+                continue;
+            }
+            let mut directory = path.rfind(['/', '\\']).map_or("", |index| &path[..index]);
+            loop {
+                for name in crate::dependencies::LOCKFILE_NAMES {
+                    let candidate = if directory.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{directory}/{name}")
+                    };
+                    if !seen.insert(candidate.clone()) {
+                        continue;
+                    }
+                    if std::fs::symlink_metadata(root.join(&candidate))
+                        .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
+                    {
+                        left_out_paths.push(candidate);
+                    }
+                }
+                if directory.is_empty() {
+                    break;
+                }
+                directory = directory
+                    .rfind(['/', '\\'])
+                    .map_or("", |index| &directory[..index]);
+            }
+        }
     }
 
     /// True when `root` itself holds `.git` as a directory or a file (a
