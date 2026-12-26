@@ -300,6 +300,14 @@ fn assert_host_call(s: &Setup, call: &str, sudo_command: bool) {
     );
 }
 
+fn manual_command() -> String {
+    format!(
+        "curl -fsSL https://github.com/aangwijaya/zweihander/releases/download/{TAG}/\
+         zwei-{TAG}-{X86}.tar.gz | tar -xzO zwei-{TAG}-{X86}/zwei-host | \
+         sudo install -o root -g root -m 0755 /dev/stdin /usr/local/bin/zwei-host"
+    )
+}
+
 #[test]
 fn host_option_installs_zwei_and_zwei_host() {
     let s = Setup::new();
@@ -369,9 +377,15 @@ fn refused_sudo_keeps_zwei_and_prints_the_manual_command() {
         "{}",
         run.text
     );
+    assert!(run.text.contains(&manual_command()), "{}", run.text);
     assert!(
+        !run.text
+            .contains("sudo install -o root -g root -m 0755 zwei-host"),
+        "{}",
         run.text
-            .contains("sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/zwei-host"),
+    );
+    assert!(
+        run.text.contains("export PATH=\"$HOME/.local/bin:$PATH\""),
         "{}",
         run.text
     );
@@ -389,9 +403,9 @@ fn missing_sudo_keeps_zwei_and_prints_the_manual_command() {
     fs::remove_file(s.at("bin/sudo")).unwrap();
     let run = s.run(&["--host"]);
     assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains(&manual_command()), "{}", run.text);
     assert!(
-        run.text
-            .contains("sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/zwei-host"),
+        run.text.contains("export PATH=\"$HOME/.local/bin:$PATH\""),
         "{}",
         run.text
     );
@@ -399,6 +413,27 @@ fn missing_sudo_keeps_zwei_and_prints_the_manual_command() {
     assert!(ok(&mut Command::new(s.zwei())).starts_with("zwei 9.8.7"));
     assert!(!s.installed_host().exists());
     assert!(s.log("install.log").is_empty());
+}
+
+#[test]
+fn host_hint_is_hidden_when_zwei_host_is_installed() {
+    let mut s = Setup::new();
+    let installed = s.installed_host();
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    exec(&installed, "#!/bin/sh\n");
+    s.script = s
+        .script
+        .replace("/usr/local/bin/zwei-host", &installed.to_string_lossy());
+    let run = s.run(&[]);
+    assert!(run.code == Some(0), "{}", run.text);
+    assert!(!run.text.contains("sh -s -- --host"), "{}", run.text);
+    assert!(
+        !run.text.contains("To install the Host Scanner too"),
+        "{}",
+        run.text
+    );
+    assert!(s.log("sudo.log").is_empty(), "sudo was called");
+    assert!(s.log("install.log").is_empty(), "install was called");
 }
 
 #[test]

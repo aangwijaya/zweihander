@@ -19,7 +19,9 @@ die() {
 
 host_fail() {
   printf 'zwei-host was not installed: %s\n' "$*" >&2
-  printf 'Install it by hand: sudo install -o root -g root -m 0755 zwei-host /usr/local/bin/zwei-host\n' >&2
+  printf 'Install it by hand from the release archive:\n' >&2
+  printf '  curl -fsSL %s/releases/download/%s/%s.tar.gz | tar -xzO %s/zwei-host | sudo install -o root -g root -m 0755 /dev/stdin /usr/local/bin/zwei-host\n' \
+    "$repo" "$tag" "$name" "$name" >&2
   exit 1
 }
 
@@ -96,19 +98,6 @@ main() {
   mv -f "$new" "$dir/zwei"
   say "Installed $version as $dir/zwei (hash checked)"
 
-  if [ "$host" = 1 ]; then
-    if [ "$(id -u)" -eq 0 ]; then
-      install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
-        host_fail "the install command failed"
-    elif ! command -v sudo >/dev/null 2>&1; then
-      host_fail "sudo is not installed"
-    else
-      sudo install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
-        host_fail "sudo was refused or failed"
-    fi
-    say "Installed the Host Scanner as /usr/local/bin/zwei-host (hash checked)"
-  fi
-
   case ":$PATH:" in
     *":$dir:"*)
       first=$(command -v zwei || true)
@@ -122,7 +111,21 @@ main() {
       say '  export PATH="$HOME/.local/bin:$PATH"'
       ;;
   esac
+
   if [ "$host" = 1 ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
+        host_fail "the install command failed"
+    elif ! command -v sudo >/dev/null 2>&1; then
+      host_fail "sudo is not installed"
+    else
+      sudo install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
+        host_fail "sudo was refused or failed"
+    fi
+    say "Installed the Host Scanner as /usr/local/bin/zwei-host (hash checked)"
+  fi
+
+  if [ "$host" = 1 ] || [ -x /usr/local/bin/zwei-host ] || [ -x /usr/bin/zwei-host ]; then
     say "Run \`zwei\` inside a repo."
   else
     say "Run \`zwei\` inside a repo. To install the Host Scanner too, run:"
