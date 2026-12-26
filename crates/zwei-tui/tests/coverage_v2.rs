@@ -440,14 +440,14 @@ fn default_mode_keeps_the_coverage() {
     let tmp = Tmp::repo();
     std::fs::create_dir_all(tmp.path(".git")).unwrap();
     tmp.write("latin.py", LATIN1);
-    let report = tmp.json(&[]);
+    let report = tmp.json(&["--no-host"]);
     assert_eq!(report["targets"].as_array().unwrap().len(), 2);
     assert_eq!(
         coverage(&report),
         partial("unreadable", "latin.py", "not UTF-8")
     );
     assert!(
-        tmp.stdout(&["--format", "text"])
+        tmp.stdout(&["--format", "text", "--no-host"])
             .contains("\n  not checked: latin.py (not UTF-8)\n")
     );
 }

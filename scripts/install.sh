@@ -1,8 +1,12 @@
 #!/bin/sh
 # Installs `zwei` on Linux into ~/.local/bin, without sudo:
 #   curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh
+# With `--host` it also installs `zwei-host` as /usr/local/bin/zwei-host (root:root, 0755),
+# the only step that uses sudo:
+#   curl -fsSL https://github.com/aangwijaya/zweihander/releases/latest/download/install.sh | sh -s -- --host
 # Each Release has its own copy, which installs exactly that Release.
-# It writes ~/.local/bin/zwei and a temporary folder that it removes again, nothing else.
+# It writes ~/.local/bin/zwei, with --host /usr/local/bin/zwei-host, and a temporary
+# folder that it removes again, nothing else.
 
 say() {
   printf '%s\n' "$*"
@@ -10,6 +14,14 @@ say() {
 
 die() {
   printf 'zwei was not installed: %s\n' "$*" >&2
+  exit 1
+}
+
+# The command is this script again: it checks the hash, and a failed download changes nothing.
+host_fail() {
+  printf 'zwei-host was not installed: %s\n' "$*" >&2
+  printf 'Run this again as a user who may use sudo, or as root:\n' >&2
+  printf '  curl -fsSL %s/releases/download/%s/install.sh | sh -s -- --host\n' "$repo" "$tag" >&2
   exit 1
 }
 
@@ -26,6 +38,13 @@ fetch() {
 # Everything runs from here, and the call is the last line: a script that was cut off does nothing.
 main() {
   set -eu
+  host=0
+  for arg in "$@"; do
+    case "$arg" in
+      --host) host=1 ;;
+      *) die "unknown option: $arg" ;;
+    esac
+  done
   # The release workflow writes the tag here.
   tag='@TAG@'
   repo='https://github.com/aangwijaya/zweihander'
@@ -66,7 +85,12 @@ main() {
   got=$(sha256sum <"$tmp/zwei.tar.gz" | cut -d ' ' -f 1)
   [ "$got" = "$want" ] || die "the hash of $name.tar.gz does not match SHA256SUMS"
 
-  tar -xzf "$tmp/zwei.tar.gz" -C "$tmp" "$name/zwei"
+  if [ "$host" = 1 ]; then
+    tar -xzf "$tmp/zwei.tar.gz" -C "$tmp" "$name/zwei" "$name/zwei-host" ||
+      die "the archive does not contain zwei and zwei-host"
+  else
+    tar -xzf "$tmp/zwei.tar.gz" -C "$tmp" "$name/zwei"
+  fi
   mkdir -p "$dir"
   cp "$tmp/$name/zwei" "$new"
   chmod 755 "$new"
@@ -87,7 +111,26 @@ main() {
       say '  export PATH="$HOME/.local/bin:$PATH"'
       ;;
   esac
-  say "Run \`zwei\` inside a repo. The Host Scanner is a separate step: $repo#host"
+
+  if [ "$host" = 1 ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
+        host_fail "the install command failed"
+    elif ! command -v sudo >/dev/null 2>&1; then
+      host_fail "sudo is not installed"
+    else
+      sudo install -o root -g root -m 0755 "$tmp/$name/zwei-host" /usr/local/bin/zwei-host ||
+        host_fail "sudo was refused or failed"
+    fi
+    say "Installed the Host Scanner as /usr/local/bin/zwei-host (hash checked)"
+  fi
+
+  if [ "$host" = 1 ] || [ -x /usr/local/bin/zwei-host ] || [ -x /usr/bin/zwei-host ]; then
+    say "Run \`zwei\` inside a repo."
+  else
+    say "Run \`zwei\` inside a repo. To install the Host Scanner too, run:"
+    say "  curl -fsSL $repo/releases/latest/download/install.sh | sh -s -- --host"
+  fi
 }
 
 main "$@"

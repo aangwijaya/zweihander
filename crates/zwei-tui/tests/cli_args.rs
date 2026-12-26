@@ -138,6 +138,19 @@ fn parses_report_help_and_version() {
 }
 
 #[test]
+fn no_host_is_only_for_zwei_without_a_command() {
+    assert!(!command(&[]).no_host);
+    let c = command(&["--no-host"]);
+    assert_eq!(c.mode, Mode::Default);
+    assert!(c.no_host && c.wants_tui());
+    rejected(&["code", ".", "--no-host"]);
+    rejected(&["coding-agents", "--no-host"]);
+    rejected(&["host", "--no-host"]);
+    rejected(&["--report", "r.json", "--no-host"]);
+    assert!(cli::HELP.contains("--no-host"));
+}
+
+#[test]
 fn rejects_bad_arguments() {
     // Option without a value.
     for opt in [
@@ -277,26 +290,26 @@ fn default_scans_code_only_inside_a_git_repo() {
     let home = tmp.sub("home");
 
     let plain = tmp.sub("plain");
-    let report = json_report(&zwei(&["--format", "json"], &home, &plain));
+    let report = json_report(&zwei(&["--no-host", "--format", "json"], &home, &plain));
     assert_eq!(kinds(&report), ["coding_agents"]);
 
     let repo = tmp.sub("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
-    let report = json_report(&zwei(&["--format", "json"], &home, &repo));
+    let report = json_report(&zwei(&["--no-host", "--format", "json"], &home, &repo));
     assert_eq!(kinds(&report), ["coding_agents", "codebase"]);
 
     let nested = repo.join("a").join("b");
     std::fs::create_dir_all(&nested).unwrap();
-    let report = json_report(&zwei(&["--format", "json"], &home, &nested));
+    let report = json_report(&zwei(&["--no-host", "--format", "json"], &home, &nested));
     assert_eq!(kinds(&report), ["coding_agents", "codebase"]);
 
     let worktree = tmp.sub("worktree");
     std::fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
-    let report = json_report(&zwei(&["--format", "json"], &home, &worktree));
+    let report = json_report(&zwei(&["--no-host", "--format", "json"], &home, &worktree));
     assert_eq!(kinds(&report), ["coding_agents", "codebase"]);
 
     // Text output has a section per Target.
-    let out = zwei(&[], &home, &repo);
+    let out = zwei(&["--no-host"], &home, &repo);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("Coding Agents of"), "{text}");
