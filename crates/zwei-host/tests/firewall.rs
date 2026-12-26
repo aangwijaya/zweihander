@@ -784,6 +784,33 @@ fn docker_bypass_rates_container_ports_high_and_hints_only_default_container_por
 }
 
 #[test]
+fn docker_bypass_names_ollama_for_container_port_11434() {
+    let nft = nft_runner("nat_ollama_11434_nft.json");
+    let iptables = iptables_nat_runner("nat_ollama_11434_iptables.txt");
+    for (name, runner) in [("nft", &nft), ("iptables", &iptables)] {
+        let findings = run("firewall.docker_bypass", runner, 0);
+        let fails: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .collect();
+        assert_eq!(fails.len(), 1, "{name}: {findings:#?}");
+        assert_eq!(fails[0].severity, Severity::High, "{name}: {fails:#?}");
+        let ev = evidence(std::slice::from_ref(fails[0]));
+        assert!(ev.contains("172.17.0.2:11434"), "{name}: {ev}");
+        assert!(
+            ev.contains("container port 11434 is the default port of Ollama"),
+            "{name}: {ev}"
+        );
+    }
+
+    let id = run_with("firewall.docker_bypass", &nft, 0, Lang::Id);
+    assert!(
+        evidence(&id).contains("port container 11434 adalah port default Ollama"),
+        "{id:#?}"
+    );
+}
+
+#[test]
 fn docker_bypass_does_not_hint_panel_container_ports() {
     let nft = nft_runner("nat_panel_8000_nft.json");
     let iptables = iptables_nat_runner("nat_panel_8000_iptables.txt");
