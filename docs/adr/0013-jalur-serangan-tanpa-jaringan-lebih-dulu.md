@@ -16,7 +16,7 @@ Dua tahap berikutnya hanya dicatat sebagai arah: scan web pasif dengan lab lokal
 
 ## Consequences
 
-- Sebelum kode M7P ditulis, v0.2.6 dicoba di repo milik minimal 3 developer lain, dan Finding yang salah atau membingungkan dicatat. Attack Path yang disusun dari Finding yang salah juga salah.
+- Attack Path yang disusun dari Finding yang salah juga salah. Karena itu Finding diuji dulu di proyek nyata sebelum kode M7P ditulis. Syarat semula, yaitu dicoba oleh 3 developer lain, dibatalkan di [ADR 0014](0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md).
 - `zwei` harus mencakup Host lebih dulu (M7A, v0.2.7), supaya jalur antara repo dan host di mesin yang sama terbentuk tanpa langkah tambahan. `zwei paths` hanya untuk Report dari mesin yang berbeda.
 - Finding hanya disebut **Closed** kalau scan kedua memang memeriksa bagian itu. Karena itu Report harus mencatat pemakaian `--baseline`, yang sekarang menghapus Finding tanpa jejak. `REPORT_VERSION` naik menjadi 3.
 - Password database biasanya berentropi rendah, jadi tidak dikorelasikan lewat hash ([ADR 0009](0009-fingerprint-secret-lemah-memakai-versi-termask.md)). Hubungannya disimpulkan dari jenis layanan, sehingga selalu membawa Assumption sampai user memastikannya di `zwei.toml`.

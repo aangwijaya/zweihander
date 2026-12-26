@@ -330,16 +330,16 @@ Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali 
 | --- | --- | --- | --- |
 | Secrets | Pola dari gitleaks (lihat Mesin Rule): AWS `AKIA…`, GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Slack `xox?-`, Stripe `sk_live_`, Google `AIza…`, kunci API LLM (`sk-…`, `sk-ant-…`), blok `PRIVATE KEY`, URL database dengan password, `password/secret/token = "…"` dengan entropi Shannon > 4.0; file `.env`, `.npmrc` dengan `_authToken` yang ter-commit | Critical / High | v0.1 |
 | Client exposure | `NEXT_PUBLIC_*`, `VITE_*`, `PUBLIC_*` (SvelteKit) yang bernama rahasia (SECRET, SERVICE\_ROLE, `PRIVATE_*_KEY`/`TOKEN`/`PASSWORD`) dan Supabase `service_role` key di kode client: Critical hanya kalau ada nilai kredensial, Low kalau hanya dirujuk tanpa nilai, dan penyebutan di teks atau komentar tidak dilaporkan; status akhir RLS tiap tabel setelah semua migration Supabase dibaca berurutan (High kalau berakhir tanpa RLS, Medium kalau RLS mungkin diaktifkan oleh blok `DO` atau trigger yang tidak bisa dinilai, Info kalau hanya ada jeda antar-migration), tanpa pernah menyatakan akses publik sudah terjadi; policy `using (true)` / `with check (true)` untuk `anon`/`authenticated`; rules Firebase (`firestore.rules`, `database.rules.json`, `storage.rules`) dengan `if true` atau `".read": true` | Critical / High / Medium / Low / Info | v0.1 |
-| Config | `DEBUG=True` / mode debug di config produksi; source map dipublikasikan di build produksi; Dockerfile jalan sebagai root; docker-compose mengekspos port database ke `0.0.0.0` | Medium / Low | v0.1 |
+| Config | `DEBUG=True` / mode debug di config produksi; source map dipublikasikan di build produksi; Dockerfile jalan sebagai root; docker-compose mengekspos port database ke `0.0.0.0`. M7B: compose dengan `privileged` atau `docker.sock`; debugger Flask; `ALLOWED_HOSTS = ['*']` di Django; actuator Spring yang terbuka | High / Medium / Low | v0.1, M7B |
 | AI leak | Lihat tabel AI leak di bawah | Critical / High / Medium / Info | v0.1 |
 | LLM App | Lihat tabel LLM App di bawah | High / Medium | v0.1 |
 | Crypto (post-quantum) | Lihat Kesiapan post-quantum | Low / Info | v0.1 |
 | Cost | Lihat bagian Cost Guardrail | High / Medium | v0.2 |
-| Auth & session | `jwt.verify` tanpa `algorithms` atau dengan `none`; `jwt.decode` dipakai untuk otorisasi; `ignoreExpiration: true`; `jwt.sign` tanpa `expiresIn`; secret JWT literal < 32 karakter; cookie session tanpa `httpOnly`/`secure`/`sameSite`; `express-session` dengan secret hardcoded; token di `localStorage`/`sessionStorage`; CORS `origin: '*'` atau origin dipantulkan bersama `credentials: true`; hash password dengan md5/sha1/sha256; bcrypt cost < 10; OAuth tanpa `state`; redirect ke URL dari input user | High / Medium | v0.3 |
-| Crypto | DES/3DES/RC4, mode ECB, IV atau salt hardcoded, kunci enkripsi literal; `Math.random()` / `random.random()` untuk token, OTP, atau ID sesi; verifikasi TLS dimatikan (`rejectUnauthorized: false`, `verify=False`, `InsecureSkipVerify: true`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); perbandingan secret dengan `==` alih-alih constant-time; RSA < 2048 bit, key exchange RSA/ECDH buatan sendiri (lihat Kesiapan post-quantum) | High / Medium / Low | v0.3 |
-| Injection | Query SQL dari string concat/template literal; `eval`, `new Function`, `child_process.exec` dengan variabel; `dangerouslySetInnerHTML`, `v-html`, `{@html}` (Svelte), `innerHTML =`; `fetch`/`axios` ke URL dari `req.query`/`req.body` (SSRF); `fs.*` dengan path dari request; `yaml.load` tanpa SafeLoader, `pickle.loads` | High / Medium | v0.3 |
+| Auth & session | **M7B:** JWT dengan algoritma `none`; `ignoreExpiration: true` atau `verify_signature: False`; CORS semua origin bersama cookie; secret `express-session` atau Django `SECRET_KEY` di kode. **v0.3:** `jwt.decode` dipakai untuk otorisasi; `jwt.sign` tanpa `expiresIn`; secret JWT literal < 32 karakter; cookie session tanpa `httpOnly`/`secure`/`sameSite`; token di `localStorage`/`sessionStorage`; hash password dengan md5/sha1/sha256; bcrypt cost < 10; OAuth tanpa `state`; redirect ke URL dari input user | High / Medium | M7B, v0.3 |
+| Crypto | **M7B:** verifikasi TLS dimatikan (`rejectUnauthorized: false`, `verify=False`, `InsecureSkipVerify: true`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); `Math.random()` / `random.random()` untuk token, OTP, atau ID sesi. **v0.3:** DES/3DES/RC4, mode ECB, IV atau salt hardcoded, kunci enkripsi literal; perbandingan secret dengan `==` alih-alih constant-time; RSA < 2048 bit, key exchange RSA/ECDH buatan sendiri (lihat Kesiapan post-quantum) | High / Medium / Low | M7B, v0.3 |
+| Injection | **M7B:** query SQL dan perintah shell yang disusun dari string dengan variabel. **v0.3 (butuh AST):** `eval`, `new Function`; `dangerouslySetInnerHTML`, `v-html`, `{@html}` (Svelte), `innerHTML =`; `fetch`/`axios` ke URL dari `req.query`/`req.body` (SSRF); `fs.*` dengan path dari request; `yaml.load` tanpa SafeLoader, `pickle.loads` | High / Medium | M7B, v0.3 |
 | Dependencies | Paket dengan advisory dari lockfile: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `composer.lock` | sesuai advisory | v0.3 |
-| Supply chain | Dependency dengan install script (`hasInstallScript`, `postinstall`); dependency dari URL git/tarball, bukan registry; lockfile tidak ada; GitHub Actions dengan `pull_request_target` + checkout kode PR, action pihak ketiga tanpa pin SHA | High / Medium | v0.3 |
+| Supply chain | **M7B:** lihat tabel Supply chain di bawah. **v0.3:** dependency dengan install script (`hasInstallScript`, `postinstall`) | High / Medium / Low | M7B, v0.3 |
 
 **AI leak (v0.1).** Kebocoran yang khas dari cara developer memakai Coding Agent.
 
@@ -349,11 +349,23 @@ Memindai repo aplikasi. Area ini **tidak butuh root dan menolak root** (kecuali 
 | Config MCP di repo (`.mcp.json`, `.cursor/mcp.json`) dengan token plaintext di `env` atau `headers` (termask), atau izin auto-approve yang luas (`.claude/settings.json`) | High |
 | Secret di script percobaan, `.env.example`, dan fixture test (Rule Secrets dengan severity dinaikkan) | High |
 | Log yang mencetak secret: `console.log(process.env)`, `print(os.environ)`, logging header `Authorization` | Medium |
-| `.gitignore` tidak mengecualikan `.env*` (selain `.env.example`) dan file riwayat Coding Agent | Medium |
+| `.gitignore` tidak mengecualikan `.env*` (selain `.env.example`). Hanya kalau folder yang dipindai adalah root repo git | Medium |
+| `.gitignore` tidak mengecualikan file riwayat Coding Agent. Hanya di root repo git | Medium kalau ada jejak aider atau SpecStory di repo, selain itu Info |
 | File instruksi Coding Agent (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*`, `.github/copilot-instructions.md`, `.windsurfrules`): karakter Unicode tersembunyi (tag U+E0000–E007F, zero-width, override bidi) | High |
 | File instruksi yang sama: frasa seperti "ignore previous instructions", perintah `curl … \| sh`, permintaan mengirim `.env` atau kunci ke luar | Medium |
 | File Coding Agent di folder web yang dipublikasikan (`public/`, `static/`, `www/`, `wwwroot/`, `htdocs/`): `.claude/settings*.json`, `.claude/.credentials.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`. Exposure `internet`. `dist/` dan `build/` tidak ikut karena tidak di-walk | Critical kalau berisi token (termask), High kalau tidak |
 | Repo menjalankan perintah saat dibuka: hook di `.claude/settings.json` milik repo, dan task `.vscode/tasks.json` (JSONC) dengan `runOptions.runOn = "folderOpen"`. VS Code bertanya dulu secara default dan tidak menjalankan task otomatis di workspace yang belum dipercaya | Info; Medium kalau perintahnya mengirim ke jaringan; High kalau mengunduh lalu menjalankan (`curl … \| sh`) |
+
+**Supply chain (M7B).** Workflow dibaca per baris tanpa crate YAML, dan tidak ada yang dijalankan.
+
+| Rule | Severity |
+| --- | --- |
+| Workflow dengan akses secret (`pull_request_target`, `workflow_run`, `issue_comment`) mengambil kode PR: `ref` atau `repository` milik PR di `actions/checkout`, `gh pr checkout`, atau `git fetch` ref PR. `actions/checkout` v7 ke atas menolak kode PR dari fork secara default, jadi hanya dilaporkan kalau `allow-unsafe-pr-checkout: true`. Versi yang dipin dengan SHA tidak bisa dipastikan: Assumption | High |
+| Teks bebas dari luar (judul, isi, komentar, nama branch, pesan commit) masuk ke `run:` atau `script:` lewat `${{ }}`. Lewat `env:` aman dan tidak dilaporkan | High; Medium kalau pemicunya hanya `pull_request` atau `push` |
+| Action pihak ketiga tanpa SHA penuh. Satu Finding per repo dengan daftarnya | Low |
+| Dependency dari URL git atau tarball tanpa SHA commit (`package.json`, `requirements*.txt`) | Medium |
+| `package.json` dengan dependency tetapi tanpa lockfile di folder itu atau di atasnya | Low |
+| Instalasi di CI atau Dockerfile yang bisa mengubah versi (`npm install`, `yarn install` tanpa `--frozen-lockfile`) | Low |
 
 **LLM App (v0.1, Python dan JS/TS).** Rule untuk **LLM App** dan **Agentic App** yang dibangun developer, dipetakan ke OWASP Top 10 for LLM Applications. Nama class dan opsi tiap framework (LangChain, LlamaIndex, OpenAI Agents SDK, Claude Agent SDK, AutoGen, CrewAI, smolagents, Vercel AI SDK) **diverifikasi ke dokumentasi resmi** sebelum Rule ditulis. Semua Rule berbasis regex tanpa analisis alur data, jadi confidence Rule 2 dan 3 umumnya `medium` atau `low`.
 
@@ -699,7 +711,7 @@ Ini sisi "menyerang" Zweihander. Finding dari semua Area dirangkai menjadi jalur
 
 **1. Jalur serangan (tanpa jaringan; sebagian di M7P, sisanya v0.3)**
 
-Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)) hanya punya lima jenis **Attack Path**:
+Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)) hanya punya enam jenis **Attack Path**:
 
 | Attack Path | Finding pendukung | Muncul di |
 | --- | --- | --- |
@@ -708,9 +720,12 @@ Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))
 | Konten jahat → kredensial di mesin developer | `coding_agents.lethal_trifecta`, diperkuat `ai_leak.instruction_*` | `zwei`, `zwei coding-agents` |
 | Repo yang menjalankan perintah saat dibuka → mesin developer | `ai_leak.repo_open_*` | `zwei`, `zwei code` |
 | Layanan server terbuka → root di server | Docker API di `network.exposed_services` | `zwei`, `zwei host` |
+| Kontributor luar → secret di CI | `supply_chain.workflow_untrusted_checkout`, `supply_chain.workflow_script_injection` dengan severity High | `zwei`, `zwei code` |
 
 - Hanya Finding berstatus gagal yang dipakai. Finding yang disupresi, dilewati, atau lulus tidak pernah membentuk Attack Path.
 - Hubungan antara repo dan host tidak bisa dipastikan, jadi jalurnya membawa Assumption "this repo runs on this host" dan confidence turun satu tingkat. `runs_this_repo = true` menghapus Assumption itu, `false` menghapus jalurnya. Keduanya tercatat di `applied_context`.
+- Setiap jalur selalu punya lima bagian: penyerang, langkah, kontrol yang hilang, dampak, dan "putus di sini".
+- Laporan memuat daftar **"Pertanyaan untuk pemilik"**: setiap Assumption dari Finding gagal dan Attack Path ditulis satu kali, dengan jumlah Finding yang bergantung padanya dan setelan `zwei.toml` yang menjawabnya kalau ada.
 - Attack Path tidak mengubah severity Finding, exit code, `--fail-on`, atau SARIF. Markdown memuat 5 jalur teratas tanpa Fingerprint.
 
 **Membandingkan dua Report (`zwei diff`).** Finding dicocokkan lewat Fingerprint, dan hasilnya salah satu dari empat:
@@ -867,7 +882,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan, kecuali bagian M14 yang ditarik ke M7P.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu Rule offline M7B ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md)), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan, kecuali bagian M11 yang ditarik ke M7B dan bagian M14 yang ditarik ke M7P.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -879,7 +894,8 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M7 | Semua item. `zwei host` hanya untuk host lokal. Binary `zwei-host` ikut di archive rilis Linux musl | `--ssh` (M8) |
 | M7W | Semua item | Coding Agents di Windows native, binary arm64, tanda tangan digital |
 | M7A | Semua item | — |
-| M7P | Semua item: lima jenis Attack Path, `zwei paths`, `zwei diff` | Sisa M14 (Web, laporan HTML, CVSS), Attack Path di versi web |
+| M7B | Semua item | Sisa M11: AST, OSV, dan Rule bertanda v0.3 di tabel Kategori |
+| M7P | Semua item: enam jenis Attack Path, `zwei paths`, `zwei diff` | Sisa M14 (Web, laporan HTML, CVSS), Attack Path di versi web |
 
 ### v0.1
 
@@ -989,17 +1005,28 @@ Dirilis sebagai v0.2.7. Tanpa jaringan dan tanpa Rule baru.
 - [ ] README dan CHANGELOG menyebut bahwa `zwei --fail-on` ikut menghitung Finding Host kalau `zwei-host` terpasang. `zwei code` tidak berubah.
 - [ ] Diuji di VM Ubuntu dengan `zwei-host` terpasang: `zwei`, lalu `R`.
 
+**M7B — Rule offline ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md))**
+
+Dirilis sebagai v0.2.8. Tanpa jaringan, tanpa crate baru, dan tanpa perubahan format Report.
+
+- [ ] `.gitignore` hanya diperiksa di root repo git, dan riwayat Coding Agent hanya gagal kalau ada jejaknya. Folder tanpa git tidak mendapat Finding ini (test).
+- [ ] Semua Rule di tabel Supply chain, dan Rule bertanda M7B di tabel Kategori, dengan fixture rentan dan aman, CWE, Exposure, serta teks en dan id.
+- [ ] Semua Rule jalan di `zwei`, `zwei code`, dan versi web, dengan hasil yang sama di Windows.
+- [ ] Workflow `ci.yml`, `release.yml`, dan `pages.yml` di repo ini sendiri tidak menghasilkan Finding High (test).
+- [ ] Uji lapangan: proyek nyata milik sendiri dipindai sebelum dan sesudah. Setiap Finding baru dengan severity Medium ke atas dinilai benar atau salah, dan yang salah diperbaiki. Hasilnya ditulis di PR rilis tanpa nama proyek.
+
 **M7P — Jalur serangan dan perbandingan Report ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))**
 
 Dirilis sebagai v0.3.0. Tanpa jaringan dan tanpa Rule baru.
 
-- [ ] Syarat sebelum kode: v0.2.6 dicoba di repo milik minimal 3 developer lain dengan izin mereka, dan Finding yang salah atau membingungkan sudah dicatat dan ditindaklanjuti.
-- [ ] Lima jenis Attack Path di `rules/attack-paths.toml`, masing-masing dengan fixture yang harus dan yang tidak boleh memicu, teks en dan id, serta teknik MITRE ATT&CK yang diverifikasi ke sumber resmi.
+- [ ] Syarat sebelum kode: uji lapangan M7B selesai, dan Finding yang salah sudah diperbaiki.
+- [ ] Enam jenis Attack Path di `rules/attack-paths.toml`, masing-masing dengan lima bagian yang tetap, fixture yang harus dan yang tidak boleh memicu, teks en dan id, serta teknik MITRE ATT&CK yang diverifikasi ke sumber resmi.
 - [ ] `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host` menampilkan Attack Path dari Area yang mereka pindai; `zwei paths` menggabungkan beberapa Report JSON.
 - [ ] Hubungan repo dan host membawa Assumption dan menurunkan confidence; `runs_this_repo` mengoreksinya dan tercatat di `applied_context` (test).
 - [ ] Severity, exit code, `--fail-on`, dan SARIF sama dengan dan tanpa Attack Path (test).
 - [ ] `zwei diff` membedakan closed, open, new, dan unknown; setiap penyebab unknown punya fixture.
 - [ ] `REPORT_VERSION` 3 mencatat pemakaian `--baseline` dan Assumption pada Attack Path. Laporan versi 1 dan 2 tetap bisa dibuka, dan `zwei diff` memberi tahu kalau Report lama tidak mencatat pemakaian `--baseline`.
+- [ ] "Pertanyaan untuk pemilik" di teks, Markdown, dan TUI.
 - [ ] Tab "Attack paths" di TUI, dan 5 jalur teratas di Markdown tanpa Fingerprint.
 - [ ] Demo: satu repo contoh dengan secret palsu, dari jalur yang terbentuk sampai `zwei diff` menyatakannya closed.
 
@@ -1030,7 +1057,7 @@ Dirilis sebagai v0.3.0. Tanpa jaringan dan tanpa Rule baru.
 
 **M11 — Code lanjutan**
 
-- [ ] Rule Auth & session, Crypto, Injection, dan Supply chain aktif, dengan fixture untuk Express, Next.js, SvelteKit, dan minimal satu backend Python atau Go.
+- [ ] Sisa Rule Auth & session, Crypto, Injection, dan Supply chain yang belum masuk M7B aktif, dengan fixture untuk Express, Next.js, SvelteKit, dan minimal satu backend Python atau Go.
 - [ ] Parser lockfile npm, pnpm, yarn, Cargo; dump OSV offline per ekosistem dengan update bertahap; `--online` opsional.
 - [ ] Analisis AST lewat `tree-sitter` untuk JS/TS dan Python menggantikan regex di Rule yang paling banyak false positive.
 - [ ] Rule kesiapan post-quantum di kategori Crypto, dengan fixture config TLS untuk Go, Node, dan Python.
