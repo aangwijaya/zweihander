@@ -348,6 +348,8 @@ fn relabel_covers_built_in_checks() {
     let scan = |lang: &str| {
         let mut s = Scanner::with_clock(lang, fixed_clock).unwrap();
         s.add_file(".vscode/tasks.json", tasks).unwrap();
+        // An empty root .gitignore marks the input as a repo root in the web build.
+        s.add_file(".gitignore", b"").unwrap();
         s.finish().unwrap()
     };
     let en = scan("en");
@@ -1331,4 +1333,104 @@ fn compose_file_with_crlf_keeps_the_same_finding_through_add_file() {
         (lf_loc.line, lf_loc.column)
     );
     assert_eq!(crlf_finding.fingerprint, lf_finding.fingerprint);
+}
+
+const GITIGNORE_ENV: &str = "ai_leak.gitignore_env";
+const GITIGNORE_HISTORY: &str = "ai_leak.gitignore_agent_history";
+
+fn scan_web_files(files: &[(&str, &[u8])]) -> Report {
+    let mut scanner = Scanner::with_clock("en", fixed_clock).expect("scanner");
+    for (path, bytes) in files {
+        scanner.add_file(path, bytes).expect("add_file");
+    }
+    parse_report(&scanner.finish().expect("finish"))
+}
+
+fn gitignore_rule_findings(report: &Report) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == GITIGNORE_ENV || f.rule_id == GITIGNORE_HISTORY)
+        .collect()
+}
+
+#[test]
+fn web_input_without_git_or_gitignore_has_no_gitignore_findings() {
+    let report = scan_web_files(&[("src/app.js", b"const x = 1;\n")]);
+    assert!(
+        gitignore_rule_findings(&report).is_empty(),
+        "{:#?}",
+        report.findings
+    );
+
+    let sub = scan_web_files(&[("sub/.gitignore", b"")]);
+    assert!(
+        gitignore_rule_findings(&sub).is_empty(),
+        "{:#?}",
+        sub.findings
+    );
+}
+
+#[test]
+fn web_git_file_or_root_gitignore_marks_a_repo() {
+    let check = |name: &str, files: &[(&str, &[u8])]| {
+        let report = scan_web_files(files);
+        let found = gitignore_rule_findings(&report);
+        assert_eq!(found.len(), 2, "{name}: {:#?}", report.findings);
+        let env = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_ENV)
+            .unwrap_or_else(|| panic!("{name}: env Finding missing"));
+        assert_eq!(env.status, zwei_core::Status::Fail, "{name}");
+        assert_eq!(env.severity, Severity::Medium, "{name}");
+        let history = found
+            .iter()
+            .find(|f| f.rule_id == GITIGNORE_HISTORY)
+            .unwrap_or_else(|| panic!("{name}: history Finding missing"));
+        assert_eq!(history.status, zwei_core::Status::Info, "{name}");
+        assert_eq!(history.severity, Severity::Medium, "{name}");
+    };
+    check(
+        "git file",
+        &[(".git", b"gitdir: /nowhere/.git/worktrees/x\n".as_slice())],
+    );
+    check("root gitignore", &[(".gitignore", b"".as_slice())]);
+}
+
+#[test]
+fn web_root_trace_turns_history_into_fail() {
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        (
+            ".aider.conf.yml",
+            b"model: EXAMPLE\n",
+            b".env*\n!.env.example\n.specstory/\n",
+        ),
+        (
+            ".specstory/x.md",
+            b"# EXAMPLE SpecStory trace\n",
+            b".env*\n!.env.example\n.aider*\n",
+        ),
+    ];
+    for (trace_path, trace_bytes, ignore_bytes) in cases {
+        let report = scan_web_files(&[(".gitignore", ignore_bytes), (trace_path, trace_bytes)]);
+        let found = gitignore_rule_findings(&report);
+        assert_eq!(found.len(), 1, "{trace_path}: {:#?}", report.findings);
+        assert_eq!(found[0].rule_id, GITIGNORE_HISTORY, "{trace_path}");
+        assert_eq!(found[0].status, zwei_core::Status::Fail, "{trace_path}");
+        assert_eq!(found[0].severity, Severity::Medium, "{trace_path}");
+    }
+
+    let safe = scan_web_files(&[
+        (".git", b"gitdir: /nowhere\n"),
+        (
+            ".gitignore",
+            b".env*\n!.env.example\n.aider*\n.specstory/\n",
+        ),
+        (".aider.conf.yml", b"model: EXAMPLE\n"),
+    ]);
+    assert!(
+        gitignore_rule_findings(&safe).is_empty(),
+        "{:#?}",
+        safe.findings
+    );
 }
