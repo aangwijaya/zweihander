@@ -1,0 +1,10 @@
+# git+https://github.com/example/commented.git
+--index-url https://example.invalid/simple
+-r requirements-dev.txt
+pinned-at @ git+https://github.com/example/repo.git@0123456789abcdef0123456789abcdef01234567
+pinned-bare @ git+ssh://git@github.com/example/repo.git@0123456789abcdef0123456789abcdef01234567
+hashed==1.0.0 --hash=sha256:0123456789abcdef
+name-hashed @ https://example.invalid/pkg-1.0.0.tar.gz --hash=sha256:0123456789abcdef
+-e .
+file-url @ file:///tmp/local/pkg
+registry>=1.0,<2.0

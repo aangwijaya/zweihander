@@ -17,8 +17,9 @@ use zwei_code::select::{
     self as walk_rules, Entry, Kind, WalkOpts, classify, is_binary, is_pruned_dir,
 };
 use zwei_code::{
-    LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, UNREADABLE_REASON, open_commands,
-    repo_checks, rls, rules::embedded_rules, scan_files, scan_files_with_facts, workflows,
+    LeftOut, NOT_UTF8_REASON, ScanOpts, TOO_LARGE_REASON, UNREADABLE_REASON, dependencies,
+    open_commands, repo_checks, rls, rules::embedded_rules, scan_files,
+    scan_files_with_dependency_facts, workflows,
 };
 use zwei_core::coverage::{
     ARCHIVE_DUPLICATE_NAME, ARCHIVE_UNREADABLE, NOT_UTF8, TOO_LARGE, UNREADABLE,
@@ -266,6 +267,7 @@ pub struct Scanner {
     has_agent_history_trace: bool,
     added: usize,
     bytes: u64,
+    present_paths: BTreeSet<String>,
     context: Option<Result<Context, ContextError>>,
 }
 
@@ -287,6 +289,7 @@ impl Scanner {
             has_agent_history_trace: false,
             added: 0,
             bytes: 0,
+            present_paths: BTreeSet::new(),
             context: None,
         })
     }
@@ -294,6 +297,7 @@ impl Scanner {
     /// Records a repo-root fact from a path the page handed over, even when
     /// the file is skipped or pruned before `files` sees it.
     fn note_path(&mut self, path: &str) {
+        self.present_paths.insert(path.to_string());
         if is_root_git(path) || path == ".gitignore" {
             self.is_git_root = true;
         }
@@ -890,6 +894,7 @@ impl Scanner {
             depth_limit,
             is_git_root,
             has_agent_history_trace,
+            present_paths,
             context: context_input,
             ..
         } = self;
@@ -911,12 +916,17 @@ impl Scanner {
             is_git_root: Some(is_git_root),
             has_agent_history_trace: Some(has_agent_history_trace),
         };
-        let mut report = scan_files_with_facts(
+        let dependency_facts = dependencies::DependencyFacts {
+            left_out_paths: present_paths.into_iter().collect(),
+            limit_reached: depth_limit,
+        };
+        let mut report = scan_files_with_dependency_facts(
             files,
             left_out,
             nested_repos,
             codebase_with_coverage(ROOT, coverage),
             facts,
+            dependency_facts,
             zweiignore.as_deref(),
             &opts,
             &mut |_| {},
@@ -1137,6 +1147,13 @@ fn texts(lang: Lang) -> Result<BTreeMap<String, Texts>, ApiError> {
         )],
         lang,
     );
+    let dependency_probe = dependencies::check_dependencies(
+        &[(
+            "package.json".to_string(),
+            r#"{"dependencies":{"remote":"git+https://example.invalid/org/repo.git"}}"#.to_string(),
+        )],
+        lang,
+    );
     let built_in = repo_checks::check_gitignore(&probe_repo, lang)
         .into_iter()
         .chain(open_commands::check_open_commands(
@@ -1144,7 +1161,8 @@ fn texts(lang: Lang) -> Result<BTreeMap<String, Texts>, ApiError> {
             lang,
         ))
         .chain(rls_probe)
-        .chain(workflow_probe);
+        .chain(workflow_probe)
+        .chain(dependency_probe);
     for f in built_in {
         out.entry(f.rule_id.clone()).or_insert(Texts {
             title: f.title,

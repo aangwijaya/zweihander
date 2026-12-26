@@ -5,6 +5,7 @@ Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru
 ## Unreleased
 - AI leak: `ai_leak.gitignore_env` dan `ai_leak.gitignore_agent_history` hanya berjalan di root repo git; folder tanpa `.git` dan subfolder repo tidak lagi mendapat Finding. Riwayat Coding Agent berstatus `info` kalau repo tidak punya jejak aider atau SpecStory, dan gagal Medium kalau ada. Di web, root dengan `.git` atau `.gitignore` dianggap repo
 - Supply chain: workflow GitHub Actions di `.github/workflows/*.yml` dan `*.yaml` kini diperiksa tanpa crate YAML. Tiga Rule baru: `supply_chain.workflow_untrusted_checkout` (High) untuk checkout kode PR di workflow dengan `pull_request_target`, `workflow_run`, atau `issue_comment`, `supply_chain.workflow_script_injection` (High, Medium untuk `pull_request`/`push` saja) untuk teks bebas di `${{ }}` dalam `run:` atau `script:`, dan `supply_chain.action_not_pinned` (Low, satu Finding per repo) untuk action pihak ketiga yang tidak dipatok ke SHA penuh. Nilai lewat `env:` tetap aman, dan hasil CRLF sama dengan LF
+- Supply chain: `supply_chain.dependency_from_url` (Medium, CWE-829) menandai dependency dari URL git atau tarball tanpa SHA commit penuh di `package.json` dan `requirements*.txt`, dan `supply_chain.lockfile_missing` (Low, CWE-1357) menandai `package.json` ber-dependency tanpa lockfile di folder itu atau di atasnya. Lockfile yang dilewati walk tetap dihitung hadir, walk yang kena limit tidak melaporkan lockfile hilang, dan token di URL disamarkan dari evidence
 
 ## 0.2.7
 2026-12-26

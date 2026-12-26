@@ -1,0 +1,19 @@
+{
+  "name": "vulnerable-forms",
+  "dependencies": {
+    "from-git-https": "git+https://github.com/example/repo.git",
+    "from-git-protocol": "git://github.com/example/repo.git",
+    "from-github": "github:example/repo",
+    "from-gitlab": "gitlab:example/repo",
+    "from-bitbucket": "bitbucket:example/repo",
+    "from-shorthand": "example/repo",
+    "from-http-tarball": "http://example.invalid/pkg-1.0.0.tgz",
+    "from-https-tarball": "https://example.invalid/pkg-1.0.0.tar.gz"
+  },
+  "devDependencies": {
+    "dev-git": "git+ssh://git@github.com/example/dev.git"
+  },
+  "optionalDependencies": {
+    "optional-github": "github:example/optional"
+  }
+}
