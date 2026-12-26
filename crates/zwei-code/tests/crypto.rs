@@ -340,8 +340,8 @@ fn tls_verify_disabled_fires_on_every_library_form() {
             "tls_verify_disabled/node_quoted_vulnerable.ts",
             "src/https.ts",
         ),
-        ("tls_verify_disabled/env_file/.env", ".env"),
-        ("tls_verify_disabled/env_file/.env", "config/.env"),
+        ("tls_verify_disabled/env_file/vulnerable.env", ".env"),
+        ("tls_verify_disabled/env_file/vulnerable.env", "config/.env"),
         ("tls_verify_disabled/env_js_vulnerable.js", "src/https.js"),
         (
             "tls_verify_disabled/env_yml_vulnerable.yml",
@@ -363,7 +363,7 @@ fn tls_verify_disabled_fires_on_every_library_form() {
     for (name, path) in [
         ("tls_verify_disabled/node_safe.js", "src/https.js"),
         ("tls_verify_disabled/node_quoted_safe.ts", "src/https.ts"),
-        ("tls_verify_disabled/env_file_safe/.env", ".env"),
+        ("tls_verify_disabled/env_file_safe/safe.env", ".env"),
         ("tls_verify_disabled/env_js_safe.js", "src/https.js"),
         ("tls_verify_disabled/env_yml_safe.yml", "docker-compose.yml"),
         ("tls_verify_disabled/env_yaml_safe.yaml", "deploy.yaml"),
