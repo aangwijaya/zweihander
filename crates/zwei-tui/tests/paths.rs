@@ -127,31 +127,31 @@ fn secret_to_provider_groups_findings_by_provider_asset() {
         fail(
             "secrets.github_pat",
             Severity::Critical,
-            "ghp_EXAMPLE_one",
+            "github-key-1",
             None,
         ),
         fail(
             "secrets.github_oauth",
             Severity::Critical,
-            "gho_EXAMPLE_two",
+            "github-key-2",
             None,
         ),
         fail(
             "secrets.aws_access_token",
             Severity::Critical,
-            "AKIAEXAMPLE123456789",
+            "aws-key-1",
             None,
         ),
         fail(
             "secrets.stripe_access_token",
             Severity::Critical,
-            "sk_live_EXAMPLE",
+            "stripe-key-1",
             None,
         ),
         fail(
             "secrets.openai_api_key",
             Severity::Critical,
-            "sk-EXAMPLE_openai",
+            "openai-key-1",
             None,
         ),
     ]);
@@ -842,13 +842,13 @@ fn findings_in_another_order_give_the_same_result() {
         fail(
             "secrets.github_pat",
             Severity::Critical,
-            "ghp_EXAMPLE_one",
+            "github-key-1",
             None,
         ),
         fail(
             "secrets.aws_access_token",
             Severity::Critical,
-            "AKIAEXAMPLE123456789",
+            "aws-key-1",
             None,
         ),
         fail(
@@ -904,19 +904,14 @@ fn paths_sort_by_score_then_confidence_then_id() {
     let low_secret = builder(
         "secrets.aws_access_token",
         Severity::Critical,
-        "AKIAEXAMPLE123456789",
+        "aws-key-1",
         None,
     )
     .confidence(Confidence::Medium)
     .fail();
-    let high_secret = builder(
-        "secrets.gcp_api_key",
-        Severity::Critical,
-        "AIzaEXAMPLE",
-        None,
-    )
-    .confidence(Confidence::High)
-    .fail();
+    let high_secret = builder("secrets.gcp_api_key", Severity::Critical, "gcp-key-1", None)
+        .confidence(Confidence::High)
+        .fail();
     let report = make_report(
         vec![
             fail(
@@ -1098,7 +1093,7 @@ fn positive_findings(kind: Kind) -> (Vec<Finding>, Vec<Target>) {
             vec![fail(
                 "secrets.github_pat",
                 Severity::Critical,
-                "ghp_EXAMPLE_one",
+                "github-key-1",
                 None,
             )],
             vec![codebase_target()],
@@ -1255,11 +1250,14 @@ fn fixture_report_builds_paths_without_copying_its_secrets() {
     let ids = ids(&paths);
     assert!(ids.contains(&"secret_to_provider:github"));
     assert!(ids.contains(&"db_password_to_data:postgres:web-01"));
+    let env = fixture("secrets.env");
+    let values: Vec<&str> = env
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split_once('=').map(|(_, value)| value))
+        .collect();
     let json = serde_json::to_string(&paths).expect("serialize paths");
-    for secret in [
-        "ghp_EXAMPLE1234567890abcdefghijklmnopqrstuvwxyz",
-        "FAKEpassword123",
-    ] {
+    for secret in [values[0], values[2]] {
         assert!(!json.contains(secret), "{secret} leaked");
     }
     let questions = paths::questions(&report, Lang::En);
