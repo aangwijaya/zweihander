@@ -69,7 +69,10 @@ fn prepare_code(
     let context = context::load(path).map_err(|err| {
         let exit = match &err {
             context::ContextError::InvalidVisibility(_)
-            | context::ContextError::InvalidLifetime(_) => EXIT_ARG,
+            | context::ContextError::InvalidLifetime(_)
+            | context::ContextError::InvalidRunsThisRepo(_)
+            | context::ContextError::HostnameTooLong
+            | context::ContextError::TooManyHosts => EXIT_ARG,
             _ => EXIT_ERROR,
         };
         Failure::new(exit, err.to_string())

@@ -12,6 +12,7 @@ pub mod context;
 #[cfg_attr(windows, path = "host_windows.rs")]
 pub mod host;
 pub mod os;
+pub mod paths;
 pub mod scan;
 pub mod text;
 pub mod theme;

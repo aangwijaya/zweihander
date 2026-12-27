@@ -7,7 +7,7 @@
 
 use zwei_code::context::{
     self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, ContextError, CryptoLifetime, MAX_BYTES,
-    REPO_IS_PUBLIC,
+    REPO_IS_PUBLIC, RUNS_THIS_REPO_ASSUMPTION,
 };
 use zwei_core::{
     Area, Category, Confidence, Exposure, Finding, Location, REPORT_VERSION, Report, Severity,
@@ -296,4 +296,67 @@ fn default_context_changes_nothing() {
     context::apply(&mut report, Context::default());
     assert_eq!(report.findings[0], original);
     assert!(report.applied_context.is_empty());
+}
+
+#[test]
+fn parse_reads_runs_this_repo_per_host_and_ignores_other_host_keys() {
+    let text = "[context.host.\"web-01\"]\nruns_this_repo = true\n[context.host.\"web-02\"]\nruns_this_repo = false\n";
+    let parsed = parse(text).unwrap();
+    assert_eq!(parsed.runs_this_repo("web-01"), Some(true));
+    assert_eq!(parsed.runs_this_repo("web-02"), Some(false));
+    assert_eq!(parsed.runs_this_repo("web-03"), None);
+    assert_eq!(Context::default().runs_this_repo("web-01"), None);
+    assert!(!parsed.is_none());
+
+    let other =
+        parse("[context.host.\"web-01\"]\ncloud_firewall = true\nunknown = \"ignored\"\n").unwrap();
+    assert_eq!(other, Context::default());
+    assert!(other.is_none());
+    assert_eq!(RUNS_THIS_REPO_ASSUMPTION, "this repo runs on this host");
+}
+
+#[test]
+fn parse_rejects_non_boolean_runs_this_repo() {
+    for text in [
+        "[context.host.\"web-01\"]\nruns_this_repo = \"yes\"\n",
+        "[context.host.\"web-01\"]\nruns_this_repo = 1\n",
+    ] {
+        let err = parse(text).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("runs_this_repo"), "{message}");
+        assert!(message.contains("web-01"), "{message}");
+    }
+}
+
+#[test]
+fn host_names_in_errors_are_escaped_or_left_out() {
+    let message = |text: &str| parse(text).unwrap_err().to_string();
+    let hostile = message("[context.host.\"a\\u001b[2J\"]\nruns_this_repo = 1\n");
+    assert!(hostile.contains("a\\u{1B}[2J"), "{hostile}");
+    for text in [
+        "[context]\nrepo_visibility = \"\\u001b[2J\"\n",
+        "[context]\ncrypto_lifetime = \"\\u001b[2J\"\n",
+    ] {
+        let hostile = message(text);
+        assert!(hostile.contains("\\u{1B}[2J"), "{hostile}");
+        assert!(!hostile.contains('\u{1b}'));
+    }
+
+    let name = "h".repeat(context::MAX_HOSTNAME_BYTES + 1);
+    let long = message(&format!("[context.host.{name}]\nruns_this_repo = true\n"));
+    assert!(long.contains("128") && !long.contains(&name), "{long}");
+    let fits = &name[1..];
+    let parsed = parse(&format!("[context.host.{fits}]\nruns_this_repo = true\n")).unwrap();
+    assert_eq!(parsed.runs_this_repo(fits), Some(true));
+
+    let hosts = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("[context.host.h{i}]\nruns_this_repo = true\n"))
+            .collect()
+    };
+    assert_eq!(
+        parse(&hosts(context::MAX_HOSTS)).unwrap().hosts().count(),
+        16
+    );
+    assert!(message(&hosts(context::MAX_HOSTS + 1)).contains("more than 16"));
 }
