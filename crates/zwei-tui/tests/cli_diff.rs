@@ -318,6 +318,185 @@ fn skipped_rule_error_and_incomplete_missed_list_subcases() {
     }
 }
 
+fn coding_agent_finding(
+    template: &Value,
+    rule_id: &str,
+    fingerprint: &str,
+    status: &str,
+    evidence: Value,
+) -> Value {
+    let mut f = template.clone();
+    f["rule_id"] = json!(rule_id);
+    f["fingerprint"] = json!(fingerprint);
+    f["status"] = json!(status);
+    f["area"] = json!("coding_agents");
+    f["category"] = json!("sandbox");
+    f["evidence"] = evidence;
+    f["location"] = Value::Null;
+    f["service"] = Value::Null;
+    f
+}
+
+#[test]
+fn missed_folder_and_dot_cover_findings_below_them() {
+    let work = TempDir::new("missed_folder");
+    let old = fixture("unknown_file_missed_old.json");
+    for (name, missed) in [("folder.json", "src"), ("dot.json", ".")] {
+        let mut new = fixture_value("unknown_file_missed_new.json");
+        new["targets"][0]["coverage"] = json!({
+            "state": "partial",
+            "skipped": {"unreadable": 1},
+            "missed": [{"path": missed, "reason": "unreadable"}]
+        });
+        let file = work.path().join(name);
+        write_json(&file, &new);
+        let value = diff_json(&old, &file, &[]);
+        assert_eq!(value["summary"]["unknown"], 1, "{name}: {value}");
+        let finding = &value["findings"][0];
+        assert_eq!(finding["state"], "unknown", "{name}: {value}");
+        assert_eq!(finding["reason"], "file_missed", "{name}: {value}");
+    }
+
+    let mut sibling = fixture_value("unknown_file_missed_old.json");
+    sibling["findings"][0]["location"]["file"] = json!("src2/hidden.js");
+    let sibling_file = work.path().join("sibling_old.json");
+    write_json(&sibling_file, &sibling);
+    let mut new = fixture_value("unknown_file_missed_new.json");
+    new["targets"][0]["coverage"] = json!({
+        "state": "partial",
+        "skipped": {"unreadable": 1},
+        "missed": [{"path": "src", "reason": "unreadable"}]
+    });
+    let new_file = work.path().join("sibling_new.json");
+    write_json(&new_file, &new);
+    let value = diff_json(&sibling_file, &new_file, &[]);
+    assert_eq!(value["summary"]["closed"], 1, "{value}");
+    assert_eq!(value["findings"][0]["state"], "closed", "{value}");
+}
+
+#[test]
+fn separate_skip_rules_cover_the_findings_they_left_unchecked() {
+    let work = TempDir::new("separate_skip");
+    let base = fixture_value("unknown_rule_skipped_old.json");
+    let template = base["findings"][0].clone();
+    let report = |targets: Value, findings: Vec<Value>| {
+        let mut r = base.clone();
+        r["targets"] = targets;
+        r["findings"] = Value::Array(findings);
+        r
+    };
+    let coding_targets =
+        json!([{"kind": "coding_agents", "users": ["alice"], "platform": "linux"}]);
+
+    let old = report(
+        coding_targets.clone(),
+        vec![
+            coding_agent_finding(
+                &template,
+                "coding_agents.claude.bypass_permissions",
+                "fp-claude-old",
+                "fail",
+                json!(["~/.claude/settings.json: permissions.defaultMode = bypassPermissions"]),
+            ),
+            coding_agent_finding(
+                &template,
+                "coding_agents.codex.no_sandbox",
+                "fp-codex-old",
+                "fail",
+                json!([".codex/config.toml", "sandbox_mode = danger-full-access"]),
+            ),
+        ],
+    );
+    let new = report(
+        coding_targets,
+        vec![coding_agent_finding(
+            &template,
+            "coding_agents.config_unreadable",
+            "fp-config-unreadable",
+            "skipped",
+            json!(["permission denied", "Claude Code", ".claude/settings.json"]),
+        )],
+    );
+    let old_file = work.path().join("config_old.json");
+    let new_file = work.path().join("config_new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+    let value = diff_json(&old_file, &new_file, &[]);
+    let claude = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "coding_agents.claude.bypass_permissions")
+        .expect("claude finding");
+    assert_eq!(claude["state"], "unknown", "{value}");
+    assert_eq!(claude["reason"], "rule_skipped_or_error", "{value}");
+    let codex = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "coding_agents.codex.no_sandbox")
+        .expect("codex finding");
+    assert_eq!(codex["state"], "closed", "{value}");
+
+    let code_targets = json!([{
+        "kind": "codebase",
+        "path": ".",
+        "git_commit": null,
+        "files_scanned": 1,
+        "coverage": {"state": "complete"}
+    }]);
+    let mut code_inner = coding_agent_finding(
+        &template,
+        "secrets.inside_nested",
+        "fp-inside-nested",
+        "fail",
+        json!([]),
+    );
+    code_inner["area"] = json!("code");
+    code_inner["category"] = json!("secrets");
+    code_inner["location"] =
+        json!({"file": "lib/inner/src/app.js", "line": 1, "column": 1, "snippet": []});
+    let mut code_sibling = code_inner.clone();
+    code_sibling["rule_id"] = json!("secrets.sibling_nested");
+    code_sibling["fingerprint"] = json!("fp-sibling-nested");
+    code_sibling["location"]["file"] = json!("lib/inner2/src/app.js");
+    let old_code = report(
+        code_targets.clone(),
+        vec![code_inner.clone(), code_sibling.clone()],
+    );
+    let mut nested_skip = coding_agent_finding(
+        &template,
+        "config.nested_git_repository",
+        "fp-nested-skip",
+        "skipped",
+        json!(["nested git repository; scan it separately"]),
+    );
+    nested_skip["area"] = json!("code");
+    nested_skip["category"] = json!("config");
+    nested_skip["location"] = json!({"file": "lib/inner", "line": 1, "column": 1, "snippet": []});
+    let new_code = report(code_targets, vec![nested_skip]);
+    let old_code_file = work.path().join("nested_old.json");
+    let new_code_file = work.path().join("nested_new.json");
+    write_json(&old_code_file, &old_code);
+    write_json(&new_code_file, &new_code);
+    let value = diff_json(&old_code_file, &new_code_file, &[]);
+    let inner = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "secrets.inside_nested")
+        .expect("inner nested finding");
+    assert_eq!(inner["state"], "unknown", "{value}");
+    assert_eq!(inner["reason"], "rule_skipped_or_error", "{value}");
+    let sibling = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "secrets.sibling_nested")
+        .expect("sibling nested finding");
+    assert_eq!(sibling["state"], "closed", "{value}");
+}
+
 // ------------------------------------------------------------- comparisons
 
 fn git_repo_with_compose(name: &str, compose: &str) -> TempDir {

@@ -374,6 +374,118 @@ fn coverage_incomplete(coverage: &Coverage) -> bool {
         || missed_total > coverage.missed.len() as u64
 }
 
+const CODING_AGENTS_CONFIG_UNREADABLE: &str = "coding_agents.config_unreadable";
+const CODING_AGENTS_SHELL_FILE_UNREADABLE: &str = "coding_agents.shell.file_unreadable";
+
+fn normalize_report_path(path: &str) -> &str {
+    let mut path = path.trim();
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    let path = path.trim_end_matches('/');
+    if path.is_empty() { "." } else { path }
+}
+
+fn path_within(child: &str, parent: &str) -> bool {
+    let child = normalize_report_path(child);
+    let parent = normalize_report_path(parent);
+    if parent == "." {
+        return true;
+    }
+    child == parent
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn evidence_mentions(line: &str, path: &str) -> bool {
+    let path = normalize_report_path(path);
+    if path == "." {
+        return true;
+    }
+    line.match_indices(path).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + path.len()..].chars().next();
+        let before_ok = before
+            .is_none_or(|c| matches!(c, '/' | ' ' | ':' | '=' | '(' | '[' | '`' | '"' | '\''));
+        let after_ok = after.is_none_or(|c| {
+            matches!(
+                c,
+                '/' | ' ' | ':' | ';' | ',' | '=' | ')' | ']' | '`' | '"' | '\''
+            )
+        });
+        before_ok && after_ok
+    })
+}
+
+fn path_like(text: &str) -> bool {
+    text.contains('/') || text.contains('\\') || text.starts_with('.')
+}
+
+fn config_unreadable_covers(skipped: &Finding, old: &Finding) -> bool {
+    if old.area != Area::CodingAgents {
+        return false;
+    }
+    let rest = skipped.evidence.get(1..).unwrap_or_default();
+    let Some(rel) = rest.iter().find(|e| path_like(e)) else {
+        return false;
+    };
+    if old
+        .evidence
+        .iter()
+        .any(|line| evidence_mentions(line, rel.as_str()))
+    {
+        return true;
+    }
+    let tool = rest.iter().find(|e| !path_like(e)).map(String::as_str);
+    let Some(tool) = tool else {
+        return false;
+    };
+    if old.evidence.iter().any(|line| line.contains(tool)) {
+        return true;
+    }
+    let tool_key = tool
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !tool_key.is_empty()
+        && old
+            .rule_id
+            .starts_with(&format!("coding_agents.{tool_key}."))
+}
+
+fn skip_covers(skipped: &Finding, old: &Finding) -> bool {
+    if !matches!(skipped.status, Status::Skipped | Status::Error) {
+        return false;
+    }
+    if skipped.rule_id == old.rule_id {
+        return true;
+    }
+    if skipped.rule_id == zwei_code::NESTED_GIT_REPOSITORY_ID {
+        let (Some(location), Some(old_location)) = (&skipped.location, &old.location) else {
+            return false;
+        };
+        return path_within(&old_location.file, &location.file);
+    }
+    if skipped.rule_id == CODING_AGENTS_CONFIG_UNREADABLE {
+        return config_unreadable_covers(skipped, old);
+    }
+    if skipped.rule_id == CODING_AGENTS_SHELL_FILE_UNREADABLE {
+        if old.area != Area::CodingAgents {
+            return false;
+        }
+        let Some(file) = skipped.evidence.get(1) else {
+            return false;
+        };
+        return old
+            .evidence
+            .iter()
+            .any(|line| evidence_mentions(line, file.as_str()));
+    }
+    false
+}
+
 fn unknown_reason(old: &Report, new: &Report, finding: &Finding) -> Option<Reason> {
     if !has_area(new, finding.area) {
         return Some(Reason::AreaNotScanned);
@@ -381,9 +493,11 @@ fn unknown_reason(old: &Report, new: &Report, finding: &Finding) -> Option<Reaso
     let code_coverage = codebases(new);
     if finding.area == Area::Code {
         if let Some(location) = &finding.location
-            && code_coverage
-                .iter()
-                .any(|cov| cov.missed.iter().any(|m| m.path == location.file))
+            && code_coverage.iter().any(|cov| {
+                cov.missed
+                    .iter()
+                    .any(|m| path_within(&location.file, &m.path))
+            })
         {
             return Some(Reason::FileMissed);
         }
@@ -391,9 +505,7 @@ fn unknown_reason(old: &Report, new: &Report, finding: &Finding) -> Option<Reaso
             return Some(Reason::MissedListIncomplete);
         }
     }
-    if new.findings.iter().any(|n| {
-        n.rule_id == finding.rule_id && matches!(n.status, Status::Skipped | Status::Error)
-    }) {
+    if new.findings.iter().any(|n| skip_covers(n, finding)) {
         return Some(Reason::RuleSkippedOrError);
     }
     if new
