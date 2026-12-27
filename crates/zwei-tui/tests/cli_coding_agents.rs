@@ -121,6 +121,8 @@ fn five_coding_agents_each_with_a_trifecta() {
     assert!((1..100).contains(&score), "{t}");
     assert!(t.contains("fail: "), "{t}");
 
+    // With a key in reach the trifecta stays High in a container too.
+    home.write(".ssh/id_ed25519", "FAKE EXAMPLE key\n");
     let report = json(&home, &[]);
     assert!(matches!(report.targets[0], Target::CodingAgents { .. }));
     let trifectas = report

@@ -1254,7 +1254,7 @@ fn regression_header_severity_uses_the_same_ink_as_totals() {
 
 fn display_path(i: usize) -> AttackPath {
     AttackPath {
-        id: format!("path-{i}"),
+        id: format!("kind:target-{i}"),
         entry: Exposure::Internet,
         target_asset: "asset".into(),
         title: format!("Attack path title {i}"),
@@ -1310,6 +1310,7 @@ fn attack_paths_draw_at_breakpoints_with_0_1_12_paths() {
                 let mut app = loaded_paths(count);
                 ch(&mut app, '4');
                 if open {
+                    let _ = drawn(&mut app, w, h);
                     press(&mut app, KeyCode::Enter);
                 }
                 let (term, areas) = render(w, h, &app);
@@ -1323,11 +1324,10 @@ fn attack_paths_draw_at_breakpoints_with_0_1_12_paths() {
                     assert!(text.contains("No Attack paths"), "{w}x{h}: {text}");
                 } else {
                     assert!(
-                        text.contains("Attack path title 0"),
+                        text.contains("target-0 · Attack path"),
                         "{count} at {w}x{h}: {text}"
                     );
                     if open {
-                        assert!(text.contains("Attacker"), "{w}x{h}: {text}");
                         assert!(text.contains("First step 0"), "{w}x{h}: {text}");
                     }
                 }
@@ -1356,7 +1356,7 @@ fn attack_paths_mouse_click_and_wheel_on_row_path_and_step() {
 
     let (term, areas) = render(122, 31, &app);
     let buf = term.backend().buffer();
-    let (x, y) = find(buf, "Attack path title 1").expect("path row");
+    let (x, y) = find(buf, "target-1 · ").expect("path row");
     assert_eq!(areas.hit(x, y), Some(Hit::Path(1)));
     app.click_path(1);
     assert_eq!(app.path_selected(), Some(1));
@@ -1392,7 +1392,7 @@ fn path_row_shows_score_confidence_and_title() {
         .expect("path row");
     assert!(row.contains("80"), "score in {row:?}");
     assert!(row.contains("high"), "confidence in {row:?}");
-    assert!(row.contains("Attack path title 0"), "{row:?}");
+    assert!(row.contains("target-0 · Attack path title 0"), "{row:?}");
 }
 
 #[test]
@@ -1481,4 +1481,126 @@ fn redraw_after_finish_clears_old_path_rows() {
     assert!(!after.contains("Attack path title 0"), "{after}");
     assert!(!after.contains("First step 0"), "{after}");
     assert!(after.contains("No Attack paths"), "{after}");
+}
+
+/// `tui::run` tells the App the size of the Detail after every frame.
+fn drawn(app: &mut App, width: u16, height: u16) -> String {
+    let mut text = String::new();
+    for _ in 0..2 {
+        let (term, areas) = render(width, height, app);
+        app.set_detail_width(areas.detail_text_width());
+        app.set_detail_height(areas.detail_inner().height);
+        text = screen(&term);
+    }
+    text
+}
+
+#[test]
+fn the_chosen_step_stays_on_a_small_screen_and_the_end_can_be_reached() {
+    let mut report = report_with_paths(1, data(4));
+    let step = report.attack_paths[0].steps[1].clone();
+    report.attack_paths[0].steps.push(AttackStep {
+        text: "Third step 0".into(),
+        ..step
+    });
+    report.attack_paths[0].attacker = "An attacker with a long description. ".repeat(4);
+    let mut app = App::new();
+    app.finish(report);
+    ch(&mut app, '4');
+    let _ = drawn(&mut app, 80, 24);
+    press(&mut app, KeyCode::Enter);
+    for step in ["First step 0", "Second step 0", "Third step 0"] {
+        let text = drawn(&mut app, 80, 24);
+        assert!(text.contains(&format!("▶ {}", step_number(step))), "{text}");
+        assert!(text.contains(step), "{text}");
+        press(&mut app, KeyCode::Down);
+    }
+    // Below the last step the keys scroll to the rest of the five parts.
+    for _ in 0..20 {
+        if drawn(&mut app, 80, 24).contains("Break here 0") {
+            break;
+        }
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(drawn(&mut app, 80, 24).contains("Break here 0"));
+    assert_eq!(app.step_selected(), Some(2));
+    // And back up to the first step and the top.
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Up);
+    }
+    let text = drawn(&mut app, 80, 24);
+    assert_eq!(app.step_selected(), Some(0));
+    assert!(text.contains("Path 01 · score 80"), "{text}");
+
+    ch(&mut app, 'G');
+    let text = drawn(&mut app, 80, 24);
+    assert_eq!(app.step_selected(), Some(2));
+    assert!(text.contains("Break here 0"), "{text}");
+}
+
+fn step_number(step: &str) -> &'static str {
+    match step.split(' ').next() {
+        Some("First") => "1.",
+        Some("Second") => "2.",
+        _ => "3.",
+    }
+}
+
+#[test]
+fn a_step_that_is_on_the_screen_does_not_scroll() {
+    let mut app = loaded_paths(1);
+    ch(&mut app, '4');
+    let _ = drawn(&mut app, 122, 31);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    let text = drawn(&mut app, 122, 31);
+    assert!(text.contains("▶ 2. Second step 0"), "{text}");
+    assert!(text.contains("Path 01 · score 80"), "{text}");
+}
+
+#[test]
+fn help_shows_the_whole_question_and_its_setting() {
+    let mut f = code("rule.q", Severity::High, Status::Fail, Exposure::Internet);
+    f.assumptions = vec![
+        "repo is public".into(),
+        "the service port is reachable from the network".into(),
+    ];
+    let mut app = App::new();
+    app.finish(report_with(vec![f], vec![], vec![]));
+    ch(&mut app, '?');
+    let text = screen(&render(80, 30, &app).0);
+    let rows: Vec<&str> = text
+        .lines()
+        .filter_map(|l| {
+            l.split('│')
+                .find(|c| !c.trim().is_empty() && c.starts_with("  "))
+        })
+        .map(str::trim)
+        .collect();
+    let help = rows.join(" ");
+    assert!(help.contains("set repo_visibility in zwei.toml"), "{text}");
+    assert!(help.contains("from the network?"), "{text}");
+}
+
+#[test]
+fn a_long_step_lists_five_findings_and_counts_the_rest() {
+    let findings: Vec<Finding> = (0..8)
+        .map(|i| {
+            code(
+                &format!("rule.f{i}"),
+                Severity::High,
+                Status::Fail,
+                Exposure::Internet,
+            )
+        })
+        .collect();
+    let mut report = report_with_paths(1, findings.clone());
+    report.attack_paths[0].steps[0].fingerprints =
+        findings.iter().map(|f| f.fingerprint.clone()).collect();
+    let mut app = App::new();
+    app.finish(report);
+    ch(&mut app, '4');
+    let text = app.detail_lines().join("\n");
+    assert_eq!(text.matches("Finding: ").count(), 5, "{text}");
+    assert!(text.contains("and 3 more: Enter, then n"), "{text}");
 }

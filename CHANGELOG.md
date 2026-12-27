@@ -3,6 +3,7 @@
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
 ## Unreleased
+- TUI: baris `4 Attack paths` menampilkan jalur serangan beserta langkahnya, `Enter` pada langkah membuka Finding pendukungnya, dan `?` memuat pertanyaan untuk pemilik
 - `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host` kini mengisi Attack Path di Report dan menampilkannya di teks, Markdown, dan JSON, beserta "Pertanyaan untuk pemilik"; `zwei paths FILE...` menggabungkan beberapa Report JSON dan merangkai jalurnya lagi, dan `--baseline` hanya menyisakan jalur dengan Finding baru
 - Report JSON kini versi 3: Finding menyebut layanannya (`service`, mis. `postgres`), dan `baseline_hidden` mencatat jumlah Finding yang dihapus `--baseline`. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah; `zwei` 0.2.8 ke bawah menolak Report versi 3
 - Attack Path: enam jenis jalur serangan dirangkai dari Finding gagal (secret ke akun provider, password database ke isi database, konten ke kredensial, repo dibuka ke mesin, Docker API ke root, kontributor luar ke secret CI), dengan teks en dan id, teknik MITRE ATT&CK, Assumption repo-host yang bisa dijawab lewat `[context.host."<hostname>"] runs_this_repo`, dan daftar pertanyaan untuk pemilik

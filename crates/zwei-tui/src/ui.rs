@@ -23,7 +23,7 @@ use zwei_core::{Coverage, CoverageState, Finding, Lang, Severity, Status, Target
 
 use crate::app::{
     App, Mode, Panel, PathLineKind, SortMode, ViewKind, ViewRow, confidence_label, exposure_label,
-    severity_label, status_label,
+    path_target, severity_label, status_label,
 };
 use crate::theme;
 
@@ -216,7 +216,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
     let (view_offset, view_row_rects) = render_view(frame, view_area, app);
     let (findings_offset, findings_row_rects, path_offset, path_row_rects) =
         if app.view() == ViewKind::AttackPaths {
-            let (offset, rows) = render_paths(frame, findings_area, app, wide);
+            let (offset, rows) = render_paths(frame, findings_area, app);
             (0, Vec::new(), offset, rows)
         } else if wide {
             let (offset, rows) = render_wide_findings(frame, findings_area, app);
@@ -695,7 +695,7 @@ fn view_row_line(row: &ViewRow, selected: bool, width: u16, wide: Option<&App>) 
             ViewKind::Category(_, _) => "  ",
         };
         let score = row.score.map(|n| format!(" {n}")).unwrap_or_default();
-        let right = format!("{}{score} ", row.fail);
+        let right = format!("{:02}{score} ", row.fail);
         let room = (width as usize).saturating_sub(right.len());
         let label = truncate(&format!(" {prefix}{}", row.label), room.saturating_sub(1));
         let pad = " ".repeat(room.saturating_sub(width_of(&label)));
@@ -838,7 +838,7 @@ fn render_wide_findings(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec
     (offset, hits)
 }
 
-fn render_paths(frame: &mut Frame, area: Rect, app: &App, _wide: bool) -> (usize, Vec<Rect>) {
+fn render_paths(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
     let focused = app.panel() == Panel::Findings;
     let block = panel_block(&app.findings_title(), focused);
     let inner = block.inner(area);
@@ -861,7 +861,7 @@ fn render_paths(frame: &mut Frame, area: Rect, app: &App, _wide: bool) -> (usize
         .min(count.saturating_sub(1));
     let header = Line::styled(
         truncate(
-            &format!("  {:>2}  Score  Confidence  Title", "#"),
+            &format!("  {:>2}  Score  Confidence  Target · title", "#"),
             inner.width as usize,
         ),
         theme::muted_style(),
@@ -886,8 +886,11 @@ fn render_paths(frame: &mut Frame, area: Rect, app: &App, _wide: bool) -> (usize
             path.score,
             confidence
         );
-        let title = display_text(&path.title);
-        let line = format!("{prefix}{title}");
+        let line = format!(
+            "{prefix}{} · {}",
+            display_text(path_target(path)),
+            display_text(&path.title)
+        );
         let style = if is_selected && focused {
             theme::selected_style().fg(ratatui::style::Color::White)
         } else if is_selected {
@@ -1370,11 +1373,12 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
                 .map(|(k, d)| format!("{k} {d}"))
                 .collect::<Vec<_>>()
                 .join("  ");
-            let summary = format!(
-                "  {keys}   {} · {} Findings",
-                app.filter_label(),
-                app.visible_count()
-            );
+            let count = if app.view() == ViewKind::AttackPaths {
+                app.attack_paths().len().to_string()
+            } else {
+                format!("{} Findings", app.visible_count())
+            };
+            let summary = format!("  {keys}   {} · {count}", app.filter_label());
             frame.render_widget(
                 Paragraph::new(summary)
                     .style(theme::selected_style().fg(ratatui::style::Color::White)),
@@ -1532,18 +1536,18 @@ fn help_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
         if !questions.is_empty() {
             rest.push(head("Questions for the owner"));
             for q in questions {
-                let setting = q
-                    .setting
-                    .map(|name| format!("; setting: {name} (zwei.toml)"))
-                    .unwrap_or_default();
-                let line = format!(
-                    "  {} [Assumption: {}; {} depend on it{}]",
-                    q.text, q.assumption, q.count, setting
-                );
-                rest.push(Line::styled(
-                    display_text(&line),
-                    Style::new().fg(theme::TEXT),
-                ));
+                let answer = match q.setting {
+                    Some(name) => format!("{} depend on it · set {name} in zwei.toml", q.count),
+                    None => format!("{} depend on it", q.count),
+                };
+                let rows = |s: &str, color| {
+                    wrap(&display_text(s), width.saturating_sub(4))
+                        .into_iter()
+                        .map(move |row| Line::styled(format!("  {row}"), Style::new().fg(color)))
+                        .collect::<Vec<_>>()
+                };
+                rest.extend(rows(&q.text, theme::TEXT));
+                rest.extend(rows(&format!("  {answer}"), theme::MUTED));
             }
         }
         if !report.suppressed.is_empty() {

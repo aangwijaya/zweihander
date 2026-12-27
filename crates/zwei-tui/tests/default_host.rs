@@ -373,7 +373,7 @@ fn child_root_path() {
             "{after_screen}"
         );
         assert!(
-            after_screen.contains("Secret in repo opens the"),
+            after_screen.contains("aws · Secret in repo"),
             "{after_screen}"
         );
         assert!(
