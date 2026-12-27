@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 2,
+      "coverage": {
+        "state": "partial",
+        "missed": [{"path": "src/missed.js", "reason": "unreadable"}]
+      }
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": []
+}

@@ -1,0 +1,46 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 1,
+      "coverage": {"state": "complete"}
+    },
+    {
+      "kind": "host",
+      "hostname": "web-01",
+      "os": "Linux",
+      "kernel": "6.1",
+      "euid": 0
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": [
+    {
+      "rule_id": "network.exposed_services",
+      "fingerprint": "fp-area-1",
+      "area": "host",
+      "category": "network",
+      "severity": "high",
+      "status": "fail",
+      "confidence": "medium",
+      "exposure": "internet",
+      "assumptions": [],
+      "title": "Fixture host finding",
+      "description": "Fixture description",
+      "evidence": ["tcp 0.0.0.0:5432 (PostgreSQL): exposed; inode=1"],
+      "remediation": "Close it",
+      "location": null,
+      "http": null,
+      "cwe": ["CWE-1327"],
+      "owasp": [],
+      "cvss": null,
+      "needs_root": false,
+      "service": "postgres"
+    }
+  ]
+}

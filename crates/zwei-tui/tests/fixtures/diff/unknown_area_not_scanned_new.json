@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 1,
+      "coverage": {"state": "complete"}
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": [
+    {
+      "rule_id": "network.exposed_services",
+      "fingerprint": "fp-area-skipped",
+      "area": "host",
+      "category": "network",
+      "severity": "high",
+      "status": "skipped",
+      "confidence": "medium",
+      "exposure": "internet",
+      "assumptions": [],
+      "title": "Fixture host skipped",
+      "description": "Fixture description",
+      "evidence": ["fixture skipped"],
+      "remediation": "Close it",
+      "location": null,
+      "http": null,
+      "cwe": ["CWE-1327"],
+      "owasp": [],
+      "cvss": null,
+      "needs_root": false,
+      "service": "postgres"
+    }
+  ]
+}

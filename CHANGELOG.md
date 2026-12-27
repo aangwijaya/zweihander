@@ -3,6 +3,7 @@
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
 ## Unreleased
+- `zwei diff OLD NEW` membandingkan dua Report JSON dan menandai Finding serta Attack Path sebagai `new`, `open`, `unknown`, atau `closed`; versi 1 dan 2 tetap dibaca dengan catatan `--baseline` dan tanpa membandingkan jalur
 - TUI: baris `4 Attack paths` menampilkan jalur serangan beserta langkahnya, `Enter` pada langkah membuka Finding pendukungnya, dan `?` memuat pertanyaan untuk pemilik
 - `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host` kini mengisi Attack Path di Report dan menampilkannya di teks, Markdown, dan JSON, beserta "Pertanyaan untuk pemilik"; `zwei paths FILE...` menggabungkan beberapa Report JSON dan merangkai jalurnya lagi, dan `--baseline` hanya menyisakan jalur dengan Finding baru
 - Report JSON kini versi 3: Finding menyebut layanannya (`service`, mis. `postgres`), dan `baseline_hidden` mencatat jumlah Finding yang dihapus `--baseline`. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah; `zwei` 0.2.8 ke bawah menolak Report versi 3

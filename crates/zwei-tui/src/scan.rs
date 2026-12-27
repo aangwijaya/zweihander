@@ -324,6 +324,12 @@ pub fn in_git_repo(dir: &Path) -> bool {
 /// message never holds file contents. An older Report is brought to the
 /// current version with [`Report::upgraded`].
 pub fn read_report(path: &Path) -> Result<Report, Failure> {
+    read_report_with_version(path).map(|(report, _)| report)
+}
+
+/// Like [`read_report`], but also returns the `version` written in the file
+/// before [`Report::upgraded`] replaces it with [`REPORT_VERSION`].
+pub fn read_report_with_version(path: &Path) -> Result<(Report, u32), Failure> {
     let shown = path.display();
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| Failure::new(EXIT_ERROR, format!("{shown}: {}", e.kind())))?;
@@ -347,9 +353,9 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
             ),
         ));
     }
-    serde_json::from_value(value)
-        .map(Report::upgraded)
-        .map_err(|_| bad("unexpected structure"))
+    let report: Report = serde_json::from_value(value).map_err(|_| bad("unexpected structure"))?;
+    let version = report.version;
+    Ok((report.upgraded(), version))
 }
 
 /// Join JSON Reports from `files` and build the Attack Paths again.
