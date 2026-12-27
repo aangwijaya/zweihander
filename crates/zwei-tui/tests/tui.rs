@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use zwei_core::fingerprint::Matched;
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, HostInfo, Lang, Location, Report, ScanEvent,
-    Severity, Status, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Exposure, Finding, HostInfo, Lang,
+    Location, Report, ScanEvent, Severity, Status, Target,
 };
-use zwei_tui::app::{App, ExportFormat};
+use zwei_tui::app::{App, ExportFormat, ViewKind};
 use zwei_tui::context::{APPLIED_CRYPTO_LONG, Context, REPO_IS_PUBLIC};
 use zwei_tui::scan::{Job, Scans};
 use zwei_tui::tui::{EditorCommand, editor_command, export, export_path, safe_name};
@@ -928,4 +929,225 @@ fn real_tui_in_pty_no_mouse() {
     assert_eq!(code, Some(0), "{out:?}");
     assert!(out.contains(ALT_ON) && out.contains(ALT_OFF));
     assert!(!out.contains(MOUSE_ON), "mouse capture turned on");
+}
+
+// ------------------------------------------------------- M7P.4 paths
+
+#[test]
+fn finished_report_builds_attack_paths_and_rebuilds_on_rescan() {
+    let token = Finding::new(
+        "secrets.github_pat",
+        Area::Code,
+        Category::Secrets,
+        Severity::Critical,
+        Exposure::Internet,
+        "GitHub token in source",
+    )
+    .describe("desc")
+    .fix("fix")
+    .place(Location {
+        file: "src/app.ts".into(),
+        line: 1,
+        column: 1,
+        snippet: vec!["FAKE".into()],
+    })
+    .matched(Matched::Plain("ghp_EXAMPLE_token"))
+    .fail();
+    let with_path = report(vec![token], code_target());
+    let mut app = App::new();
+    let mut scans = Scans::new();
+    app.start_scan();
+    scans.start(vec![Job::new(
+        Area::Code,
+        Context::default(),
+        move |_emit| Ok(with_path.clone()),
+    )]);
+    wait(&mut scans, &mut app);
+    let r = app.report().unwrap();
+    assert_eq!(
+        r.attack_paths
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["secret_to_provider:github"]
+    );
+    assert!(r.applied_context.is_empty(), "{:?}", r.applied_context);
+    app.on_key(ratatui::crossterm::event::KeyEvent::new(
+        ratatui::crossterm::event::KeyCode::Char('4'),
+        ratatui::crossterm::event::KeyModifiers::NONE,
+    ));
+    let row = app
+        .view_rows()
+        .into_iter()
+        .find(|row| row.kind == ViewKind::AttackPaths)
+        .unwrap();
+    assert_eq!(row.fail, 1);
+
+    let empty = report(vec![], code_target());
+    app.start_scan();
+    scans.start(vec![Job::new(
+        Area::Code,
+        Context::default(),
+        move |_emit| Ok(empty.clone()),
+    )]);
+    wait(&mut scans, &mut app);
+    let r = app.report().unwrap();
+    assert!(r.attack_paths.is_empty());
+    assert_eq!(
+        app.view_rows()
+            .into_iter()
+            .find(|row| row.kind == ViewKind::AttackPaths)
+            .unwrap()
+            .fail,
+        0
+    );
+}
+
+fn postgres_host_report(hostname: &str) -> Report {
+    let target = Target::Host(HostInfo {
+        hostname: hostname.into(),
+        os: "Linux".into(),
+        kernel: "6.1".into(),
+        euid: 0,
+    });
+    let finding = Finding::new(
+        "network.exposed_services",
+        Area::Host,
+        Category::Network,
+        Severity::High,
+        Exposure::Internet,
+        "PostgreSQL listens on all interfaces",
+    )
+    .subject(None, "tcp 0.0.0.0:5432")
+    .service("postgres")
+    .cwe("CWE-1327")
+    .fail();
+    report(vec![finding], target)
+}
+
+#[test]
+fn code_and_host_jobs_combine_with_code_context_like_scan_combine() {
+    for value in [true, false] {
+        let dir = Dir::new(&format!("ctx-{value}"));
+        dir.write(
+            "docker-compose.yml",
+            "services:\n  db:\n    environment:\n      - POSTGRES_PASSWORD=example # FAKE\n",
+        );
+        dir.write(
+            "zwei.toml",
+            &format!("[context.host.\"web-01\"]\nruns_this_repo = {value}\n"),
+        );
+        let (code_report, context) =
+            zwei_tui::scan::scan_code_with(&dir.0, Lang::En, true, None).expect("scan code");
+        assert!(
+            code_report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "config.default_credentials"),
+            "{:?}",
+            code_report.findings
+        );
+        let host_report = postgres_host_report("web-01");
+        let expected = zwei_tui::scan::combine(
+            vec![code_report.clone(), host_report.clone()],
+            &context,
+            Lang::En,
+        );
+
+        let mut app = App::new();
+        let mut scans = Scans::new();
+        app.start_scan();
+        let code_job = Job::code(&dir.0, Lang::En, true, None).expect("code job");
+        let host = host_report.clone();
+        let host_job = Job::new(Area::Host, Context::default(), move |emit| {
+            emit(ScanEvent::Started {
+                target: host.targets[0].clone(),
+                total_rules: 1,
+                started_at: 1,
+                zwei_version: "0".into(),
+            });
+            for finding in &host.findings {
+                emit(ScanEvent::Finding {
+                    finding: finding.clone(),
+                });
+            }
+            Ok(host.clone())
+        });
+        scans.start(vec![code_job, host_job]);
+        wait(&mut scans, &mut app);
+
+        let got = app.report().expect("finished Report");
+        assert_eq!(
+            got.attack_paths, expected.attack_paths,
+            "runs_this_repo = {value}"
+        );
+        assert_eq!(
+            got.applied_context, expected.applied_context,
+            "runs_this_repo = {value}"
+        );
+        let line = format!("host.\"web-01\".runs_this_repo = {value} (zwei.toml)");
+        assert_eq!(
+            got.applied_context.iter().filter(|l| *l == &line).count(),
+            1,
+            "{:?}",
+            got.applied_context
+        );
+        if value {
+            let path = got
+                .attack_paths
+                .iter()
+                .find(|p| p.id == "db_password_to_data:postgres:web-01")
+                .unwrap_or_else(|| panic!("{:?}", got.attack_paths));
+            assert!(
+                !path
+                    .assumptions
+                    .contains(&zwei_tui::context::RUNS_THIS_REPO_ASSUMPTION.to_string())
+            );
+        } else {
+            assert!(got.attack_paths.is_empty(), "{:?}", got.attack_paths);
+        }
+    }
+}
+
+#[test]
+fn read_report_shows_stored_attack_paths_without_rebuilding() {
+    let dir = Dir::new("stored");
+    let mut r = report(vec![], code_target());
+    r.attack_paths = vec![AttackPath {
+        id: "secret_to_provider:github".into(),
+        entry: Exposure::Internet,
+        target_asset: "github".into(),
+        title: "Stored path title".into(),
+        attacker: "Stored attacker".into(),
+        missing_control: "Stored control".into(),
+        impact: "Stored impact".into(),
+        steps: vec![AttackStep {
+            fingerprints: vec![],
+            gains: "cred.secret".into(),
+            technique: "T1552.001".into(),
+            text: "Stored step".into(),
+        }],
+        score: 72,
+        confidence: Confidence::Medium,
+        break_here: "Stored break".into(),
+        assumptions: vec![],
+        needs_manual_pentest: false,
+    }];
+    dir.write("report.json", &serde_json::to_string_pretty(&r).unwrap());
+    let read = zwei_tui::scan::read_report(&dir.0.join("report.json")).expect("read report");
+    assert_eq!(read.attack_paths, r.attack_paths);
+    let mut app = App::new();
+    app.finish(read);
+    app.on_key(ratatui::crossterm::event::KeyEvent::new(
+        ratatui::crossterm::event::KeyCode::Char('4'),
+        ratatui::crossterm::event::KeyModifiers::NONE,
+    ));
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+    assert_eq!(app.attack_paths().len(), 1);
+    assert_eq!(app.attack_paths()[0].title, "Stored path title");
+    assert!(
+        app.detail_lines()
+            .iter()
+            .any(|l| l.contains("Stored path title"))
+    );
 }
