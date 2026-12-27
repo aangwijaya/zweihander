@@ -1,0 +1,15 @@
+services:
+  app:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # FAKE
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg # FAKE
+      MYSQL_ROOT_PASSWORD: rootEXAMPLEpw # FAKE
+      RABBITMQ_DEFAULT_PASS: "${RABBIT_PASS:-}" # FAKE
+      MINIO_ROOT_USER: minioadmin # FAKE
+      DB_PASSWORD: password # FAKE
+      PGPASSWORD: postgres # FAKE
+      POSTGRES_PASSWORD_HINT: example # FAKE
+      # POSTGRES_PASSWORD=postgres # FAKE
+  worker:
+    environment:
+      POSTGRES_PASSWORD: postgres123FAKE # FAKE

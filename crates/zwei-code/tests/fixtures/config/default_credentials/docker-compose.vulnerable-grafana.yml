@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin # FAKE

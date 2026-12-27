@@ -1,0 +1,4 @@
+services:
+  db:
+    environment:
+      - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 # FAKE

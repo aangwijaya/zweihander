@@ -1,0 +1,9 @@
+services:
+  db:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${EMPTY_OK:-} # FAKE
+      MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "${EMPTY_OK-}" # FAKE
+  other:
+    environment:
+      - MYSQL_ALLOW_EMPTY_PASSWORD=${EMPTY_OK} # FAKE
+      - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=$EMPTY_OK # FAKE

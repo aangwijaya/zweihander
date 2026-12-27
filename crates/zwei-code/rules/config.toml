@@ -3,7 +3,8 @@
 # Debug mode in production config, published source maps, Dockerfile running
 # as root, docker-compose exposing database ports on 0.0.0.0 or the Docker
 # socket, privileged Compose services, Flask debugger, Django ALLOWED_HOSTS
-# wildcard, and exposed Spring actuator endpoints.
+# wildcard, exposed Spring actuator endpoints, default credentials, and
+# disabled service authentication.
 #
 # Same schema as rules/secrets.toml (see the comment block there and
 # "Mesin Rule" in docs/SPEC.md). Ids start with "config.".
@@ -201,3 +202,36 @@ source = "https://docs.docker.com/engine/containers/run/#runtime-privilege-and-l
 message = { en = "Compose service adds a dangerous Linux capability", id = "Service Compose menambahkan capability Linux berbahaya" }
 remediation = { en = "Remove ALL, SYS_ADMIN, SYS_MODULE and SYS_PTRACE from cap_add; grant only the narrow capability the container needs.", id = "Hapus ALL, SYS_ADMIN, SYS_MODULE, dan SYS_PTRACE dari cap_add; berikan hanya capability sempit yang dibutuhkan kontainer." }
 description = { en = "These capabilities weaken container isolation and can lead to host compromise.", id = "Capability ini melemahkan isolasi kontainer dan bisa berujung kompromi host." }
+
+[[rule]]
+id = "config.default_credentials"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*"]
+not_files = ["*.example", "*.sample", "*.template", "*.dist"]
+pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|MONGO_INITDB_ROOT_PASSWORD|RABBITMQ_DEFAULT_PASS|MINIO_ROOT_PASSWORD|GF_SECURITY_ADMIN_PASSWORD)["']?[ \t]*[=:][ \t]*["']?((?i:example|password|passw0rd|postgres|mysql|mariadb|mongo|root|admin|secret|changeme|guest|minioadmin|123456|12345678|test|pass))["']?[ \t]*(?:#.*)?$'''
+secret_group = 1
+assumption = "the service port is reachable from the network"
+cwe = ["CWE-1393"]
+source = "https://github.com/docker-library/docs (postgres, mysql, mariadb, mongo: content.md, compose.yaml; rabbitmq: content.md); https://docs.min.io/enterprise/aistor-object-store/reference/aistor-server/settings/root-credentials/; https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/ (admin_password)"
+message = { en = "Service uses a default or example credential", id = "Layanan memakai kredensial default atau contoh" }
+remediation = { en = "Set a unique strong password from a secret store or environment variable, and rotate the default one.", id = "Setel password unik yang kuat dari secret store atau environment variable, lalu rotasi password default." }
+description = { en = "Database, queue, object storage and dashboard images ship with known default or documentation example passwords that scanning tools try first.", id = "Image database, antrean, penyimpanan objek, dan dashboard punya password default atau contoh dokumentasi yang diketahui dan dicoba lebih dulu oleh alat pemindai." }
+
+[[rule]]
+id = "config.compose_auth_disabled"
+category = "config"
+severity = "high"
+confidence = "high"
+exposure = "internet"
+files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*", "elasticsearch.yml"]
+not_files = ["*.example", "*.sample", "*.template", "*.dist"]
+pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_HOST_AUTH_METHOD["']?[ \t]*[=:][ \t]*["']?trust|(?:MYSQL_ALLOW_EMPTY_PASSWORD|MARIADB_ALLOW_EMPTY_ROOT_PASSWORD)["']?[ \t]*[=:][ \t]*["']?(?:[^\s"'#$][^\s"'#]*|\$\{\w+:?-[^\s"'#}]+\})|xpack\.security\.enabled["']?[ \t]*[=:][ \t]*["']?false)["']?[ \t]*(?:#.*)?$'''
+assumption = "the service port is reachable from the network"
+cwe = ["CWE-306"]
+source = "https://github.com/docker-library/docs (postgres, mysql: content.md); https://github.com/MariaDB/mariadb-docker/blob/master/docker-entrypoint.sh; https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/security-settings"
+message = { en = "Service authentication is disabled", id = "Autentikasi layanan dimatikan" }
+remediation = { en = "Require a password: set POSTGRES_HOST_AUTH_METHOD=scram-sha-256, remove MYSQL_ALLOW_EMPTY_PASSWORD and MARIADB_ALLOW_EMPTY_ROOT_PASSWORD, and set xpack.security.enabled=true.", id = "Wajibkan password: setel POSTGRES_HOST_AUTH_METHOD=scram-sha-256, hapus MYSQL_ALLOW_EMPTY_PASSWORD dan MARIADB_ALLOW_EMPTY_ROOT_PASSWORD, lalu setel xpack.security.enabled=true." }
+description = { en = "Trust auth or empty passwords let anyone who reaches the service connect without credentials; turning off Elasticsearch security removes authentication for the whole cluster.", id = "Autentikasi trust atau password kosong membuat siapa pun yang menjangkau layanan bisa terhubung tanpa kredensial; mematikan keamanan Elasticsearch menghapus autentikasi untuk seluruh klaster." }

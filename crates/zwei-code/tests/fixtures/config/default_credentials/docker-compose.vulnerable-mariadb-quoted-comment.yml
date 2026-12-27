@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      - 'MARIADB_PASSWORD=Password' # dev FAKE
