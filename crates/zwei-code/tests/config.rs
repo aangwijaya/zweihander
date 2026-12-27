@@ -1159,6 +1159,12 @@ fn default_credentials_flags_each_vulnerable_form_and_masks_the_password() {
             "admin",
             "…(5)",
         ),
+        (
+            "docker-compose.vulnerable-mariadb-root.yml",
+            "docker-compose.yml",
+            "mariadb",
+            "…(7)",
+        ),
         ("dotenv.vulnerable-mysql.env", ".env", "changeme", "…(8)"),
     ];
     for (name, path, password, masked) in vulnerable {
@@ -1229,6 +1235,10 @@ fn compose_auth_disabled_flags_vulnerable_forms() {
             "docker-compose.vulnerable-elasticsearch.yml",
             "docker-compose.yml",
         ),
+        (
+            "docker-compose.vulnerable-mysql-empty-fallback.yml",
+            "docker-compose.yml",
+        ),
         ("elasticsearch.vulnerable.yml", "elasticsearch.yml"),
     ];
     for (name, path) in vulnerable {
@@ -1253,6 +1263,7 @@ fn compose_auth_disabled_ignores_safe_forms() {
     let safe = [
         ("docker-compose.safe-mapping.yml", "docker-compose.yml"),
         ("docker-compose.safe-list.yml", "docker-compose.yml"),
+        ("docker-compose.safe-variables.yml", "docker-compose.yml"),
         ("dotenv.safe-empty.env", ".env"),
         ("dotenv.safe-example.env", ".env.example"),
     ];
@@ -1433,6 +1444,24 @@ fn default_credential_fixtures_give_the_same_result_with_crlf() {
             "dotenv.safe-example.env",
             ".env.example",
             DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-mariadb-root.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.safe-variables.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-mysql-empty-fallback.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
         ),
         (
             "compose_auth_disabled",

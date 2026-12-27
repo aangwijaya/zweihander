@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      MARIADB_ROOT_PASSWORD: mariadb # FAKE
