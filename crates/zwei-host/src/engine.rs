@@ -166,6 +166,7 @@ pub fn scan(
         finished_at,
         findings,
         attack_paths: Vec::new(),
+        baseline_hidden: None,
         applied_context: Vec::new(),
         suppressed: Vec::new(),
     })

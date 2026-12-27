@@ -1,0 +1,27 @@
+services:
+  everything:
+    image: example
+    ports:
+      - "3306:5432"
+      - 5432:3306 # not "6379:6379"
+      - '0.0.0.0:8080:27017/tcp'
+      - "6379"
+      - 9200/tcp
+      - "11211:11211"
+      - "5432:5984"
+      - "8080:11434"
+    environment:
+      - POSTGRES_PASSWORD=mysql
+      - "MYSQL_PASSWORD=${POSTGRES_PASSWORD:-postgres}"
+      - MYSQL_ROOT_PASSWORD=mongo
+      - MARIADB_PASSWORD=example
+      - MARIADB_ROOT_PASSWORD=example
+      - MONGO_INITDB_ROOT_PASSWORD=mysql
+      - RABBITMQ_DEFAULT_PASS=guest
+      - MINIO_ROOT_PASSWORD=postgres
+      - GF_SECURITY_ADMIN_PASSWORD=mysql
+      - POSTGRES_HOST_AUTH_METHOD=trust
+      - MYSQL_ALLOW_EMPTY_PASSWORD=yes
+      - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes
+      - xpack.security.enabled=false
+      - WEBUI_AUTH=false

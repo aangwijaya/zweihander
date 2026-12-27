@@ -783,6 +783,114 @@ fn docker_bypass_rates_container_ports_high_and_hints_only_default_container_por
     }
 }
 
+/// `(host port, service, Fingerprint before the field existed)`.
+type Published<'a> = (&'a str, Option<&'a str>, &'a str);
+
+#[test]
+fn docker_bypass_sets_the_service_from_the_container_port() {
+    let containers: &[Published<'_>] = &[
+        // Host port 2375 in front of container port 80 is not the Docker API.
+        (
+            "2375",
+            None,
+            "d2dd2b6325a289343ed31d868d592d5afe86fde86db8658b06ac993b3f182c2f",
+        ),
+        (
+            "23",
+            None,
+            "fdd191d4169aa3e1f23cc80f8cb570b0075841d9b8d565670c3763d2e5de1f50",
+        ),
+        (
+            "8080",
+            Some("redis"),
+            "fccba2fb5aa0fe018133d57b86a4c221230cf675a3a6cadb015735b9daa0a97d",
+        ),
+        (
+            "5432",
+            Some("postgres"),
+            "acc99ecdecbe3f8b5ee620adb29786cd0fdc87ab74ae8889fb938c487dc396a2",
+        ),
+    ];
+    let ollama: &[Published<'_>] = &[(
+        "8080",
+        Some("ollama"),
+        "fccba2fb5aa0fe018133d57b86a4c221230cf675a3a6cadb015735b9daa0a97d",
+    )];
+    let panel: &[Published<'_>] = &[(
+        "8080",
+        None,
+        "fccba2fb5aa0fe018133d57b86a4c221230cf675a3a6cadb015735b9daa0a97d",
+    )];
+    // Over UDP only Memcached is the service of its default port.
+    let udp: &[Published<'_>] = &[
+        (
+            "8080",
+            None,
+            "f1b3c2a11ae0c5cd117d6d11d999ca820c3e428da1980b192fbe2253c01dd572",
+        ),
+        (
+            "8081",
+            None,
+            "8348a6cf9a40924dd089e3e863388e937a75dcf1b30f5d94f30715c598f08ed9",
+        ),
+        (
+            "8082",
+            Some("memcached"),
+            "1642d5324e2fd97d203c8824aaa1edecc3fb388f69158422cd44a9e609eb3831",
+        ),
+    ];
+    for (fixture, want) in [
+        ("nat_container_ports", containers),
+        ("nat_ollama_11434", ollama),
+        ("nat_panel_8000", panel),
+        ("nat_udp_ports", udp),
+    ] {
+        let nft = nft_runner(&format!("{fixture}_nft.json"));
+        let iptables = iptables_nat_runner(&format!("{fixture}_iptables.txt"));
+        for runner in [&nft, &iptables] {
+            for lang in [Lang::En, Lang::Id] {
+                let findings = run_with("firewall.docker_bypass", runner, 0, lang);
+                let fails: Vec<&Finding> = findings
+                    .iter()
+                    .filter(|f| f.status == Status::Fail)
+                    .collect();
+                assert_eq!(fails.len(), want.len(), "{fixture}: {findings:#?}");
+                for (port, service, fingerprint) in want {
+                    let f = fail_by_host_port(&fails, port);
+                    assert_eq!(f.service.as_deref(), *service, "{fixture} {port}");
+                    assert_eq!(f.fingerprint, *fingerprint, "{fixture} {port}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docker_bypass_sets_every_service_word() {
+    for (port, service) in [
+        (2375, Some("docker_api")),
+        (3306, Some("mysql")),
+        (5432, Some("postgres")),
+        (6379, Some("redis")),
+        (27017, Some("mongodb")),
+        (9200, Some("elasticsearch")),
+        (11211, Some("memcached")),
+        (11434, Some("ollama")),
+        (2379, None),
+        (5900, None),
+        (80, None),
+    ] {
+        let rules = format!(
+            "-N DOCKER\n-A DOCKER ! -i docker0 -p tcp -m tcp --dport 18080 -j DNAT --to-destination 172.17.0.2:{port}\n"
+        );
+        let runner = CannedRunner::new().with(IPTABLES, &NAT_DOCKER_ARGS, rules.as_bytes());
+        let findings = run("firewall.docker_bypass", &runner, 0);
+        assert_eq!(findings.len(), 1, "{port}: {findings:#?}");
+        assert_eq!(findings[0].status, Status::Fail, "{port}");
+        assert_eq!(findings[0].service.as_deref(), service, "{port}");
+    }
+}
+
 #[test]
 fn docker_bypass_names_ollama_for_container_port_11434() {
     let nft = nft_runner("nat_ollama_11434_nft.json");

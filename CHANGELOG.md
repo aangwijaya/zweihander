@@ -2,6 +2,9 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+- Report JSON kini versi 3: Finding menyebut layanannya (`service`, mis. `postgres`), dan `baseline_hidden` mencatat jumlah Finding yang dihapus `--baseline`. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah; `zwei` 0.2.8 ke bawah menolak Report versi 3
+
 ## 0.2.8
 2026-12-27
 - CI: ada 24 Rule baru untuk kode, dan yang High bisa membuat `zwei --fail-on high` gagal di repo yang sebelumnya lulus. Fingerprint Finding lama tidak berubah, jadi baseline lama tetap berlaku

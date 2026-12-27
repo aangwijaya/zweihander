@@ -123,6 +123,24 @@ struct ServiceSpec {
     udp: bool,
 }
 
+impl ServiceSpec {
+    /// The fixed word for [`Finding::service`]; `None` for the entries no
+    /// Attack Path uses.
+    fn service(&self) -> Option<&'static str> {
+        match self.port {
+            2375 => Some("docker_api"),
+            3306 => Some("mysql"),
+            5432 => Some("postgres"),
+            6379 => Some("redis"),
+            27017 => Some("mongodb"),
+            9200 => Some("elasticsearch"),
+            11211 => Some("memcached"),
+            11434 => Some("ollama"),
+            _ => None,
+        }
+    }
+}
+
 const SENSITIVE_SERVICES: &[ServiceSpec] = &[
     ServiceSpec {
         port: 2375,
@@ -273,16 +291,26 @@ fn sensitive_service(port: u16) -> Option<&'static ServiceSpec> {
     SENSITIVE_SERVICES.iter().find(|s| s.port == port)
 }
 
-/// Service name for a default port when the transport protocol can carry it.
+/// The service of a default port when the transport protocol can carry it.
 /// All listed services use TCP; only Memcached 11211 also counts on UDP. An
 /// empty protocol (a NAT rule matching any protocol) allows the TCP services.
-pub(crate) fn default_port_service_name(port: u16, protocol: &str) -> Option<&'static str> {
+fn default_port_spec(port: u16, protocol: &str) -> Option<&'static ServiceSpec> {
     let spec = sensitive_service(port)?;
     match protocol.trim().to_ascii_lowercase().as_str() {
-        "tcp" | "" | "any" => Some(spec.name),
-        "udp" if spec.udp => Some(spec.name),
+        "tcp" | "" | "any" => Some(spec),
+        "udp" if spec.udp => Some(spec),
         _ => None,
     }
+}
+
+/// Display name of the service of a default port; see [`default_port_spec`].
+pub(crate) fn default_port_service_name(port: u16, protocol: &str) -> Option<&'static str> {
+    default_port_spec(port, protocol).map(|spec| spec.name)
+}
+
+/// [`Finding::service`] word of a default port; see [`default_port_spec`].
+pub(crate) fn default_port_service(port: u16, protocol: &str) -> Option<&'static str> {
+    default_port_spec(port, protocol)?.service()
 }
 
 fn pick<'a>(lang: Lang, text: (&'a str, &'a str)) -> &'a str {
@@ -923,6 +951,9 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
             if let Some(line) = extra {
                 b = b.evidence(line);
             }
+            if let Some(service) = group.spec.service() {
+                b = b.service(service);
+            }
             out.push(b.fail());
         } else if let Some(entry) = group.unknown_entry {
             let mut finding = EXPOSED_SERVICES
@@ -938,6 +969,7 @@ fn exposed_services(ctx: &Ctx<'_>) -> Vec<Finding> {
                 ))
                 .fail();
             finding.title = pick(ctx.lang, PORT_ONLY_TITLE).to_string();
+            finding.service = group.spec.service().map(str::to_string);
             out.push(finding);
         }
     }

@@ -94,6 +94,7 @@ fn report() -> Report {
             finding("ai_leak.log_env_dump", Severity::Info, Exposure::Internet),
         ],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }

@@ -56,6 +56,7 @@ fn mk(
         owasp: vec![],
         cvss: None,
         needs_root: false,
+        service: None,
     }
 }
 
@@ -99,6 +100,7 @@ fn report_with(
         finished_at: 2,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: applied,
         suppressed,
     }
@@ -728,6 +730,7 @@ fn report_with_targets(targets: Vec<Target>) -> Report {
         finished_at: 2,
         findings: vec![],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }

@@ -356,6 +356,7 @@ pub fn read_jsonl(
         finished_at: 0,
         findings: Vec::new(),
         attack_paths: Vec::new(),
+        baseline_hidden: None,
         applied_context: Vec::new(),
         suppressed: Vec::new(),
     };
