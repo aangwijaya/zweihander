@@ -1025,7 +1025,7 @@ Dirilis sebagai v0.2.8. Tanpa jaringan, tanpa crate baru, dan tanpa perubahan fo
 
 **M7P — Jalur serangan dan perbandingan Report ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))**
 
-Dirilis sebagai v0.3.0. Tanpa jaringan dan tanpa Rule baru.
+Dirilis sebagai v0.3.0. Tanpa jaringan. Dua Rule Config susulan M7B, `config.default_credentials` dan `config.compose_auth_disabled`, ikut di rilis ini.
 
 - [ ] Syarat sebelum kode: uji lapangan M7B selesai, dan Finding yang salah sudah diperbaiki.
 - [ ] Enam jenis Attack Path di `rules/attack-paths.toml`, masing-masing dengan lima bagian yang tetap, fixture yang harus dan yang tidak boleh memicu, teks en dan id, serta teknik MITRE ATT&CK yang diverifikasi ke sumber resmi.

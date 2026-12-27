@@ -2,12 +2,15 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
-## Unreleased
-- `zwei diff OLD NEW` membandingkan dua Report JSON dan menandai Finding serta Attack Path sebagai `new`, `open`, `unknown`, atau `closed`; versi 1 dan 2 tetap dibaca dengan catatan `--baseline` dan tanpa membandingkan jalur
-- TUI: baris `4 Attack paths` menampilkan jalur serangan beserta langkahnya, `Enter` pada langkah membuka Finding pendukungnya, dan `?` memuat pertanyaan untuk pemilik
-- `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host` kini mengisi Attack Path di Report dan menampilkannya di teks, Markdown, dan JSON, beserta "Pertanyaan untuk pemilik"; `zwei paths FILE...` menggabungkan beberapa Report JSON dan merangkai jalurnya lagi, dan `--baseline` hanya menyisakan jalur dengan Finding baru
-- Report JSON kini versi 3: Finding menyebut layanannya (`service`, mis. `postgres`), dan `baseline_hidden` mencatat jumlah Finding yang dihapus `--baseline`. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah; `zwei` 0.2.8 ke bawah menolak Report versi 3
-- Attack Path: enam jenis jalur serangan dirangkai dari Finding gagal (secret ke akun provider, password database ke isi database, konten ke kredensial, repo dibuka ke mesin, Docker API ke root, kontributor luar ke secret CI), dengan teks en dan id, teknik MITRE ATT&CK, Assumption repo-host yang bisa dijawab lewat `[context.host."<hostname>"] runs_this_repo`, dan daftar pertanyaan untuk pemilik
+## 0.3.0
+2026-12-28
+- Attack Path: Finding yang saling menyambung kini dirangkai menjadi jalur serangan, tanpa jaringan dan tanpa LLM. Enam jenisnya: secret di repo ke akun provider, password database ke isi database, konten yang dibaca Coding Agent ke kredensial, repo yang dibuka ke mesin, Docker API ke root, dan kontributor luar ke secret CI. Setiap jalur menyebut penyerang, langkah dengan teknik MITRE ATT&CK, kontrol yang hilang, dampak, dan langkah termurah untuk memutusnya
+- Jalur tampil di `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host`, dalam teks, Markdown, JSON, dan TUI (baris `4 Attack paths`). Severity, exit code, `--fail-on`, dan SARIF tidak dipengaruhi jalur
+- "Pertanyaan untuk pemilik": setiap Assumption ditulis satu kali beserta jumlah Finding yang bergantung padanya; di TUI ada di `?`. Kaitan repo dan server dijawab lewat `[context.host."<hostname>"] runs_this_repo` di `zwei.toml`
+- `zwei paths FILE...` menggabungkan beberapa Report JSON, misalnya dari laptop dan server, dan merangkai jalurnya lagi
+- `zwei diff OLD NEW` membandingkan dua Report JSON dan menandai Finding serta Attack Path sebagai `new`, `open`, `unknown`, atau `closed`. `closed` hanya kalau scan baru memeriksa bagian itu; selain itu `unknown` beserta alasannya
+- CI: ada dua Rule Config baru dengan severity High, jadi `zwei --fail-on high` bisa gagal di repo yang sebelumnya lulus: password default atau contoh dokumentasi untuk database, antrean, penyimpanan objek, dan dashboard, serta autentikasi yang dimatikan (`trust` di PostgreSQL, password kosong di MySQL dan MariaDB, `xpack.security.enabled=false` di Elasticsearch). Nilai default di `${VAR:-...}` ikut dibaca
+- Report JSON kini versi 3. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah, jadi baseline lama tetap berlaku. `zwei` 0.2.8 ke bawah menolak Report versi 3, termasuk dari `zwei-host` 0.3.0, jadi perbarui `zwei` sebelum atau bersama `zwei-host`
 
 ## 0.2.8
 2026-12-27

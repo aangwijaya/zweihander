@@ -7,11 +7,11 @@
 
 # Zweihander
 
-**Zweihander is a private, offline security auditor for developers.** It scans your repo, your dev machine and your Linux servers for leaked secrets, exposed keys and risky config, finds unsafe code and supply chain risks, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Every Finding is sorted by Exposure, so what the internet can reach comes first.
+**Zweihander is a private, offline security auditor for developers.** It scans your repo, your dev machine and your Linux servers for leaked secrets, exposed keys and risky config, finds unsafe code and supply chain risks, checks the AI parts of your stack (LLM apps, agentic apps and the Coding Agents you run), and flags TLS and SSH key exchange that is not yet post-quantum ready. Findings that fit together become an [Attack Path](#attack-paths): how someone gets in, what they reach, and the cheapest place to break it. Every Finding is sorted by Exposure, so what the internet can reach comes first.
 
 **Nothing leaves your machine.** No upload, no account, no telemetry, no update checks and no third-party server. The network is used only when you ask for it with an explicit flag.
 
-> **Status:** v0.2.8. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
+> **Status:** v0.3.0. It covers your repo, your own machine and the Linux servers you run the Host Scanner on. On Windows it covers your repo.
 
 **Try it in the browser:** [aangwijaya.github.io/zweihander](https://aangwijaya.github.io/zweihander/). Pick a folder or a `.zip` and the code Rules run in your tab, compiled to WebAssembly. Nothing is uploaded; check the Network tab yourself. It also has Paste & check, a JWT inspector and a Supabase/Firebase rules check. Coding Agents and Host stay CLI only.
 
@@ -51,7 +51,7 @@ Then run `zwei`: it scans the repo of this folder, the Coding Agents of your use
 **Your code**
 - **Secrets:** around 40 rules ported from gitleaks for LLM providers, cloud, Git hosts, payments, Supabase/Firebase, private keys and database URLs, plus committed `.env` files.
 - **Client exposure:** server keys in `NEXT_PUBLIC_*`/`VITE_*` variables, Supabase tables without row level security, open Firebase rules.
-- **Config:** debug mode in production, published source maps, containers running as root, privileged or with dangerous capabilities, the Docker socket in a container, databases exposed on `0.0.0.0`.
+- **Config:** debug mode in production, published source maps, containers running as root, privileged or with dangerous capabilities, the Docker socket in a container, databases exposed on `0.0.0.0`, default passwords and login turned off for databases and dashboards in Compose and `.env` files.
 - **Local AI services:** Ollama published on every interface and Open WebUI with login turned off.
 - **Auth, injection and crypto:** JWT checks turned off, CORS open to every origin with cookies, session secrets in code, session cookies that JavaScript can read, SQL and shell commands built from variables, TLS verification turned off, predictable random tokens.
 - **Supply chain:** GitHub Actions workflows that run pull request code or text with secrets, actions not pinned to a commit, dependencies from a URL, missing lockfiles, and installs that can change versions.
@@ -65,9 +65,51 @@ Then run `zwei`: it scans the repo of this folder, the Coding Agents of your use
 **Your Linux servers**
 - **Host:** accounts, SSH, files, open services, kernel settings, firewall and deployed apps, with the separate [Host Scanner](#host).
 
-Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI.
+Output: text, JSON, Markdown and SARIF, with `--fail-on` and `--baseline` for CI, and [`zwei diff`](#compare-two-scans) to see what a fix closed.
 
 Every code scan says how complete it was. Text files over 1 MiB, files it cannot read and files that are not UTF-8 are not checked; the text, JSON and Markdown reports then say `partial` and name up to 20 of them.
+
+## Attack paths
+
+One Finding is a hole; an Attack Path shows where it leads. A database password in the repo and a database port open to the internet are two Findings and one path to your data:
+
+```text
+1. Database login in repo opens the database [db_password_to_data:postgres; score 60; confidence medium]
+   attacker: Anyone who can read the repository and reach the exposed database port
+   steps:
+     - Read the database password in the repository, or see that authentication is off. [T1552.001; gains cred.db]
+     - Connect to the database service that is reachable from the network. [T1133; gains db.access]
+     - Read the data stored in the database. [T1213.006; gains db.data]
+   break here: Close the database port, then turn authentication on and replace the password from the repo with one from a secret store.
+```
+
+<sub>Shortened: the real output also names the Findings behind each step, the missing control and the impact.</sub>
+
+There are six kinds: a secret in the repo to a provider account, a database password to its data, content read by a Coding Agent to your credentials, a repo you open to your machine, an open Docker API to root, and an outside contributor to your CI secrets. Paths come from fixed rules and only from failed Findings. They are conclusions, not proof: Zweihander does not attack anything, and paths do not change severity, exit codes or SARIF.
+
+`zwei` builds paths from everything it scans on one machine. When the repo and the server are apart, save a JSON Report on each and join them:
+
+```sh
+zwei paths repo.json server.json
+```
+
+Whether that repo runs on that server is an Assumption, listed under "Questions for the owner". Answer it in `zwei.toml`:
+
+```toml
+[context.host."web-01"]
+runs_this_repo = true
+```
+
+### Compare two scans
+
+```sh
+zwei code . --format json -o before.json
+# fix something, then scan again
+zwei code . --format json -o after.json
+zwei diff before.json after.json
+```
+
+Each Finding and path is `new`, `open`, `closed` or `unknown`. It is `closed` only when the second scan checked that part; otherwise it is `unknown` with the reason, such as a skipped file or a different `zwei` version. A closed secret still has to be rotated, because it can live on in the git history. Extra Rules from `--rules` are not recorded in a Report, so use the same Rules for both scans.
 
 ## Install scripts
 
@@ -92,7 +134,7 @@ The hash catches a broken download, not a Release that someone tampered with, be
 
 ## Windows
 
-`zwei.exe` (x86\_64) scans **code**: `zwei code <path>`, the terminal UI, all report formats, `--report`, `--baseline` and `--fail-on`. For the same files it gives the same Findings and Fingerprints as on Linux, so a baseline works on both. `zwei` without a command scans the git repo of the current folder. `zwei coding-agents` and `zwei host` are not available there; run them in WSL.
+`zwei.exe` (x86\_64) scans **code**: `zwei code <path>`, the terminal UI, all report formats, `--report`, `--baseline`, `--fail-on`, `zwei paths` and `zwei diff`. For the same files it gives the same Findings and Fingerprints as on Linux, so a baseline works on both. `zwei` without a command scans the git repo of the current folder. `zwei coding-agents` and `zwei host` are not available there; run them in WSL.
 
 To install by hand, download `zwei-<tag>-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the [Releases](https://github.com/aangwijaya/zweihander/releases) page and compare the hash in PowerShell before you unpack it:
 
@@ -143,15 +185,14 @@ Limits:
 
 ## Next
 
-- **Next release:** attack paths built from combined Findings, still offline.
-- **Then, web apps:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
+- **Next, web apps:** headers, TLS, exposed files and BaaS settings of apps you have verified you own.
 - **Later:** cost guardrails, known vulnerabilities in dependencies, and code rules that need a real parser.
 
 The full design is in [`docs/SPEC.md`](docs/SPEC.md), the terms in [`GLOSSARY.md`](GLOSSARY.md), and the decisions in [`docs/adr/`](docs/adr/). Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Bahasa Indonesia
 
-Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo, mesin developer, dan server Linux untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; mencari kode yang tidak aman dan risiko supply chain; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Di server Linux dengan Host Scanner terpasang, `zwei` ikut memeriksa host-nya; `zwei host` memeriksa host saja. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
+Zweihander adalah auditor keamanan untuk developer yang berjalan sepenuhnya di mesin Anda. Ia memindai repo, mesin developer, dan server Linux untuk secret yang bocor, key yang terekspos, dan konfigurasi berisiko; mencari kode yang tidak aman dan risiko supply chain; memeriksa bagian AI (LLM App, Agentic App, dan Coding Agent yang Anda jalankan); serta menandai key exchange TLS dan SSH yang belum siap post-quantum. Setiap Finding diurutkan berdasarkan Exposure, jadi yang bisa dijangkau dari internet muncul lebih dulu. Finding yang saling menyambung dirangkai menjadi Attack Path beserta langkah termurah untuk memutusnya, dan `zwei diff` menunjukkan apa yang tertutup setelah perbaikan. Tidak ada yang keluar dari mesin Anda: tanpa upload, tanpa akun, tanpa telemetri, tanpa server pihak ketiga. Jaringan hanya dipakai kalau Anda memintanya lewat flag eksplisit. Di server Linux dengan Host Scanner terpasang, `zwei` ikut memeriksa host-nya; `zwei host` memeriksa host saja. Di Windows, `zwei.exe` memindai kode (`zwei code <path>`) dengan hasil yang sama seperti di Linux; Coding Agent dan server diperiksa lewat WSL. Audit aplikasi web milik sendiri menyusul. Batasannya: Zweihander hanya membaca file, tidak menjalankan kode atau menghubungi layanan Anda, jadi setiap Finding adalah petunjuk, bukan bukti, dan Exposure yang tidak pasti ditulis sebagai Assumption. Proyek ini masih dalam tahap awal pengembangan. Spesifikasinya ada di [`docs/SPEC.md`](docs/SPEC.md).
 
 ## License
 
