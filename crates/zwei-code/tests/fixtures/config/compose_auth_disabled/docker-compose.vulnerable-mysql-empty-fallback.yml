@@ -1,0 +1,4 @@
+services:
+  db:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "${EMPTY_OK:-yes}" # FAKE

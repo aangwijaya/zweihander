@@ -1,0 +1,47 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 1,
+      "coverage": {"state": "complete"}
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": [
+    {
+      "rule_id": "secrets.rule_skipped",
+      "fingerprint": "fp-rule-skip-skipped",
+      "area": "code",
+      "category": "secrets",
+      "severity": "high",
+      "status": "skipped",
+      "confidence": "high",
+      "exposure": "internet",
+      "assumptions": [],
+      "title": "Fixture rule skipped",
+      "description": "Fixture description",
+      "evidence": ["fixture skipped reason"],
+      "remediation": "Fix it",
+      "location": {"file": "src/app.js", "line": 2, "column": 1, "snippet": []},
+      "http": null,
+      "cwe": ["CWE-798"],
+      "owasp": [],
+      "cvss": null,
+      "needs_root": false,
+      "service": null
+    }
+  ],
+  "suppressed": [
+    {
+      "fingerprint": "fp-rule-skip-1",
+      "rule_id": "secrets.rule_skipped",
+      "source": ".zweiignore",
+      "reason": "reviewed"
+    }
+  ]
+}

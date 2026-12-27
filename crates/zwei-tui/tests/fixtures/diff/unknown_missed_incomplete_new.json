@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 1,
+      "coverage": {"state": "partial", "entry_limit": true}
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": [
+    {
+      "rule_id": "secrets.missed_incomplete",
+      "fingerprint": "fp-incomplete-skipped",
+      "area": "code",
+      "category": "secrets",
+      "severity": "high",
+      "status": "skipped",
+      "confidence": "high",
+      "exposure": "internet",
+      "assumptions": [],
+      "title": "Fixture incomplete skipped",
+      "description": "Fixture description",
+      "evidence": ["fixture skipped"],
+      "remediation": "Fix it",
+      "location": {"file": "src/valid.js", "line": 2, "column": 1, "snippet": []},
+      "http": null,
+      "cwe": ["CWE-798"],
+      "owasp": [],
+      "cvss": null,
+      "needs_root": false,
+      "service": null
+    }
+  ]
+}

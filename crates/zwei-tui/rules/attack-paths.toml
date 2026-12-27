@@ -1,0 +1,416 @@
+# Attack Path rules for M7P.2. Every Finding id named below is a real Rule;
+# tests/paths.rs checks that. The MITRE ATT&CK technique ids were checked at
+# attack.mitre.org (v20) on 2026-12-26.
+#
+# Schema per [[rule]]:
+#   kind            one of the six Attack Path kinds
+#   asset           fixed target asset; or asset_from = "service" | "hostname"
+#   impact, ease    1..10; the path score is impact * ease
+#   title, attacker, missing_control, impact_text, break_here
+#                   non-empty English and Indonesian text
+#   needs           Finding Rule ids required with status fail
+#   supports        optional Finding Rule ids added to the primary step
+#   exposures       Finding Rule ids on the other side of a service correlation
+#   min_severity    minimum severity of the primary findings
+#   service         fixed Finding.service required on the primary findings
+#   steps           technique, gains, text and optional source
+#                   ("primary" or "exposure") for the supporting Fingerprints
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "aws"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the AWS account", id = "Secret di repo membuka akun AWS" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The AWS secret is stored in the repository and never rotated", id = "Secret AWS disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the AWS account and can read its data and spend its quota.", id = "Penyerang mengendalikan akun AWS dan bisa membaca datanya serta menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = [
+  "secrets.aws_access_token",
+  "secrets.aws_amazon_bedrock_api_key_long_lived",
+  "secrets.aws_amazon_bedrock_api_key_short_lived",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded AWS secret in the repository.", id = "Temukan secret AWS yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the AWS account.", id = "Gunakan secret itu untuk masuk ke akun AWS." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "gcp"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Google Cloud project", id = "Secret di repo membuka proyek Google Cloud" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Google Cloud secret is stored in the repository and never rotated", id = "Secret Google Cloud disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Google Cloud project and can read its data and spend its quota.", id = "Penyerang mengendalikan proyek Google Cloud dan bisa membaca datanya serta menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.gcp_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Google Cloud secret in the repository.", id = "Temukan secret Google Cloud yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the Google Cloud project.", id = "Gunakan secret itu untuk masuk ke proyek Google Cloud." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "cloudflare"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Cloudflare account", id = "Secret di repo membuka akun Cloudflare" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Cloudflare secret is stored in the repository and never rotated", id = "Secret Cloudflare disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Cloudflare account and can change DNS or spend its quota.", id = "Penyerang mengendalikan akun Cloudflare dan bisa mengubah DNS atau menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = [
+  "secrets.cloudflare_api_key",
+  "secrets.cloudflare_global_api_key",
+  "secrets.cloudflare_origin_ca_key",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Cloudflare secret in the repository.", id = "Temukan secret Cloudflare yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the Cloudflare account.", id = "Gunakan secret itu untuk masuk ke akun Cloudflare." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "azure"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Azure AD application", id = "Secret di repo membuka aplikasi Azure AD" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Azure AD secret is stored in the repository and never rotated", id = "Secret Azure AD disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Azure AD application and can read its data and spend its quota.", id = "Penyerang mengendalikan aplikasi Azure AD dan bisa membaca datanya serta menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.azure_ad_client_secret"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Azure AD secret in the repository.", id = "Temukan secret Azure AD yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the Azure AD application.", id = "Gunakan secret itu untuk masuk ke aplikasi Azure AD." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "digitalocean"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the DigitalOcean account", id = "Secret di repo membuka akun DigitalOcean" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The DigitalOcean secret is stored in the repository and never rotated", id = "Secret DigitalOcean disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the DigitalOcean account and can read its data and spend its quota.", id = "Penyerang mengendalikan akun DigitalOcean dan bisa membaca datanya serta menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.digitalocean_pat"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded DigitalOcean secret in the repository.", id = "Temukan secret DigitalOcean yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the DigitalOcean account.", id = "Gunakan secret itu untuk masuk ke akun DigitalOcean." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "flyio"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Fly.io account", id = "Secret di repo membuka akun Fly.io" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Fly.io secret is stored in the repository and never rotated", id = "Secret Fly.io disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Fly.io account and can change deployments or spend its quota.", id = "Penyerang mengendalikan akun Fly.io dan bisa mengubah deployment atau menghabiskan kuotanya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.flyio_access_token"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Fly.io secret in the repository.", id = "Temukan secret Fly.io yang tertulis langsung di repo." } },
+  { technique = "T1078.004", gains = "provider.account", text = { en = "Use the secret to sign in to the Fly.io account.", id = "Gunakan secret itu untuk masuk ke akun Fly.io." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "github"
+impact = 8
+ease = 9
+title = { en = "Secret in repo opens the GitHub account", id = "Secret di repo membuka akun GitHub" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The GitHub secret is stored in the repository and never rotated", id = "Secret GitHub disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the GitHub account and can change repositories and permissions.", id = "Penyerang mengendalikan akun GitHub dan bisa mengubah repo serta izinnya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = [
+  "secrets.github_pat",
+  "secrets.github_fine_grained_pat",
+  "secrets.github_oauth",
+  "secrets.github_app_token",
+  "secrets.github_refresh_token",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded GitHub secret in the repository.", id = "Temukan secret GitHub yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the GitHub account.", id = "Gunakan secret itu untuk masuk ke akun GitHub." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "gitlab"
+impact = 8
+ease = 9
+title = { en = "Secret in repo opens the GitLab account", id = "Secret di repo membuka akun GitLab" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The GitLab secret is stored in the repository and never rotated", id = "Secret GitLab disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the GitLab account and can change repositories and pipelines.", id = "Penyerang mengendalikan akun GitLab dan bisa mengubah repo serta pipeline." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = [
+  "secrets.gitlab_pat",
+  "secrets.gitlab_pat_routable",
+  "secrets.gitlab_runner_authentication_token",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded GitLab secret in the repository.", id = "Temukan secret GitLab yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the GitLab account.", id = "Gunakan secret itu untuk masuk ke akun GitLab." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "stripe"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Stripe account", id = "Secret di repo membuka akun Stripe" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Stripe secret is stored in the repository and never rotated", id = "Secret Stripe disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Stripe account and can read payments and move money.", id = "Penyerang mengendalikan akun Stripe dan bisa membaca pembayaran serta memindahkan dana." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.stripe_access_token"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Stripe secret in the repository.", id = "Temukan secret Stripe yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Stripe account.", id = "Gunakan secret itu untuk masuk ke akun Stripe." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "square"
+impact = 9
+ease = 9
+title = { en = "Secret in repo opens the Square account", id = "Secret di repo membuka akun Square" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Square secret is stored in the repository and never rotated", id = "Secret Square disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker controls the Square account and can read payments and move money.", id = "Penyerang mengendalikan akun Square dan bisa membaca pembayaran serta memindahkan dana." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.square_access_token"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Square secret in the repository.", id = "Temukan secret Square yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Square account.", id = "Gunakan secret itu untuk masuk ke akun Square." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "openai"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the OpenAI account", id = "Secret di repo membuka akun OpenAI" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The OpenAI secret is stored in the repository and never rotated", id = "Secret OpenAI disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the OpenAI quota and read data sent to the API.", id = "Penyerang bisa menghabiskan kuota OpenAI dan membaca data yang dikirim ke API." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.openai_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded OpenAI secret in the repository.", id = "Temukan secret OpenAI yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the OpenAI account.", id = "Gunakan secret itu untuk masuk ke akun OpenAI." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "anthropic"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the Anthropic account", id = "Secret di repo membuka akun Anthropic" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Anthropic secret is stored in the repository and never rotated", id = "Secret Anthropic disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the Anthropic quota and read data sent to the API.", id = "Penyerang bisa menghabiskan kuota Anthropic dan membaca data yang dikirim ke API." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.anthropic_api_key", "secrets.anthropic_admin_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Anthropic secret in the repository.", id = "Temukan secret Anthropic yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Anthropic account.", id = "Gunakan secret itu untuk masuk ke akun Anthropic." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "cohere"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the Cohere account", id = "Secret di repo membuka akun Cohere" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Cohere secret is stored in the repository and never rotated", id = "Secret Cohere disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the Cohere quota and read data sent to the API.", id = "Penyerang bisa menghabiskan kuota Cohere dan membaca data yang dikirim ke API." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.cohere_api_token"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Cohere secret in the repository.", id = "Temukan secret Cohere yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Cohere account.", id = "Gunakan secret itu untuk masuk ke akun Cohere." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "huggingface"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the Hugging Face account", id = "Secret di repo membuka akun Hugging Face" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Hugging Face secret is stored in the repository and never rotated", id = "Secret Hugging Face disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can read private models and spend the Hugging Face quota.", id = "Penyerang bisa membaca model privat dan menghabiskan kuota Hugging Face." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = [
+  "secrets.huggingface_access_token",
+  "secrets.huggingface_organization_api_token",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Hugging Face secret in the repository.", id = "Temukan secret Hugging Face yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Hugging Face account.", id = "Gunakan secret itu untuk masuk ke akun Hugging Face." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "perplexity"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the Perplexity account", id = "Secret di repo membuka akun Perplexity" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The Perplexity secret is stored in the repository and never rotated", id = "Secret Perplexity disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the Perplexity quota and read data sent to the API.", id = "Penyerang bisa menghabiskan kuota Perplexity dan membaca data yang dikirim ke API." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.perplexity_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded Perplexity secret in the repository.", id = "Temukan secret Perplexity yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the Perplexity account.", id = "Gunakan secret itu untuk masuk ke akun Perplexity." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "openrouter"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the OpenRouter account", id = "Secret di repo membuka akun OpenRouter" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The OpenRouter secret is stored in the repository and never rotated", id = "Secret OpenRouter disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the OpenRouter quota and route requests to models.", id = "Penyerang bisa menghabiskan kuota OpenRouter dan meneruskan permintaan ke model." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.openrouter_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded OpenRouter secret in the repository.", id = "Temukan secret OpenRouter yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the OpenRouter account.", id = "Gunakan secret itu untuk masuk ke akun OpenRouter." } },
+]
+
+[[rule]]
+kind = "secret_to_provider"
+asset = "opencode"
+impact = 5
+ease = 9
+title = { en = "Secret in repo opens the OpenCode account", id = "Secret di repo membuka akun OpenCode" }
+attacker = { en = "Anyone who can read the repository", id = "Siapa pun yang bisa membaca repo" }
+missing_control = { en = "The OpenCode secret is stored in the repository and never rotated", id = "Secret OpenCode disimpan di repo dan tidak pernah dirotasi" }
+impact_text = { en = "The attacker can spend the OpenCode quota and use its LLM providers.", id = "Penyerang bisa menghabiskan kuota OpenCode dan memakai provider LLM-nya." }
+break_here = { en = "Revoke and rotate the secret, remove it from git history, and move it to a secret manager.", id = "Cabut dan rotasi secret, hapus dari riwayat git, lalu pindahkan ke secret manager." }
+needs = ["secrets.opencode_api_key"]
+steps = [
+  { technique = "T1552.001", gains = "cred.secret", source = "primary", text = { en = "Find the hardcoded OpenCode secret in the repository.", id = "Temukan secret OpenCode yang tertulis langsung di repo." } },
+  { technique = "T1078", gains = "provider.account", text = { en = "Use the secret to sign in to the OpenCode account.", id = "Gunakan secret itu untuk masuk ke akun OpenCode." } },
+]
+
+[[rule]]
+kind = "db_password_to_data"
+asset_from = "service"
+impact = 10
+ease = 6
+title = { en = "Database login in repo opens the database", id = "Akses login database di repo membuka isi database" }
+attacker = { en = "Anyone who can read the repository and reach the exposed database port", id = "Siapa pun yang bisa membaca repo dan menjangkau port database yang terbuka" }
+missing_control = { en = "The repo holds the database password or turns authentication off, and the same database service is exposed", id = "Repo memuat password database atau mematikan autentikasinya, dan layanan database yang sama terbuka" }
+impact_text = { en = "The attacker can read and change everything in the database.", id = "Penyerang bisa membaca dan mengubah seluruh isi database." }
+break_here = { en = "Close the database port, then turn authentication on and replace the password from the repo with one from a secret store.", id = "Tutup port database, lalu aktifkan autentikasi dan ganti password dari repo dengan password dari secret store." }
+needs = [
+  "secrets.database_url_password",
+  "config.default_credentials",
+  "config.compose_auth_disabled",
+]
+exposures = [
+  "config.compose_db_port_public",
+  "network.exposed_services",
+  "firewall.docker_bypass",
+]
+steps = [
+  { technique = "T1552.001", gains = "cred.db", source = "primary", text = { en = "Read the database password in the repository, or see that authentication is off.", id = "Baca password database di repo, atau lihat bahwa autentikasinya mati." } },
+  { technique = "T1133", gains = "db.access", source = "exposure", text = { en = "Connect to the database service that is reachable from the network.", id = "Terhubung ke layanan database yang bisa dijangkau dari jaringan." } },
+  { technique = "T1213.006", gains = "db.data", text = { en = "Read the data stored in the database.", id = "Baca data yang tersimpan di database." } },
+]
+
+[[rule]]
+kind = "content_to_credentials"
+asset = "developer"
+impact = 8
+ease = 6
+min_severity = "high"
+title = { en = "Malicious content turns a Coding Agent into credential theft", id = "Konten jahat membuat Coding Agent mencuri kredensial" }
+attacker = { en = "Someone who can publish content the Coding Agent reads", id = "Seseorang yang bisa menaruh konten yang dibaca Coding Agent" }
+missing_control = { en = "The Coding Agent has sensitive access, reads untrusted content, and can act without a sandbox", id = "Coding Agent punya akses sensitif, membaca konten tak tepercaya, dan bisa bertindak tanpa sandbox" }
+impact_text = { en = "The attacker can read and send credentials from the developer machine.", id = "Penyerang bisa membaca dan mengirim kredensial dari mesin developer." }
+break_here = { en = "Turn on the sandbox, require approval for shell commands, or remove sensitive credentials from the machine.", id = "Aktifkan sandbox, minta persetujuan untuk perintah shell, atau hapus kredensial sensitif dari mesin." }
+needs = ["coding_agents.lethal_trifecta"]
+supports = [
+  "ai_leak.instruction_hidden_unicode",
+  "ai_leak.instruction_injection_phrase",
+]
+steps = [
+  { technique = "T1698", gains = "untrusted.content", source = "primary", text = { en = "Put instructions in content the Coding Agent reads.", id = "Sisipkan instruksi di konten yang dibaca Coding Agent." } },
+  { technique = "T1059", gains = "shell.command", text = { en = "The Coding Agent runs a command the attacker chose.", id = "Coding Agent menjalankan perintah yang dipilih penyerang." } },
+  { technique = "T1552.001", gains = "cred.local", text = { en = "Read credentials from files on the developer machine.", id = "Baca kredensial dari file di mesin developer." } },
+]
+
+[[rule]]
+kind = "repo_open_to_machine"
+asset = "developer"
+impact = 7
+ease = 6
+title = { en = "Opening the repo runs code on the developer machine", id = "Membuka repo menjalankan kode di mesin developer" }
+attacker = { en = "Anyone who can change the repository", id = "Siapa pun yang bisa mengubah repo" }
+missing_control = { en = "The repo runs hooks or tasks from untrusted files when opened", id = "Repo menjalankan hook atau task dari file tak tepercaya saat dibuka" }
+impact_text = { en = "The attacker can run code and read files as the developer.", id = "Penyerang bisa menjalankan kode dan membaca file sebagai developer." }
+break_here = { en = "Remove hooks and folder-open tasks that download or run code, or require a trust prompt before running them.", id = "Hapus hook dan task folder-open yang mengunduh atau menjalankan kode, atau wajibkan prompt kepercayaan sebelum menjalankannya." }
+needs = [
+  "ai_leak.repo_open_network",
+  "ai_leak.repo_open_download_run",
+]
+steps = [
+  { technique = "T1204.002", gains = "repo.open", source = "primary", text = { en = "A hook or task downloads code or reaches the network when the repo is opened.", id = "Hook atau task mengunduh kode atau mengakses jaringan saat repo dibuka." } },
+  { technique = "T1059", gains = "shell.command", text = { en = "The command runs with the developer's account.", id = "Perintah itu berjalan dengan akun developer." } },
+]
+
+[[rule]]
+kind = "docker_api_to_root"
+asset_from = "hostname"
+service = "docker_api"
+min_severity = "critical"
+impact = 10
+ease = 9
+title = { en = "Open Docker API gives root on the host", id = "Docker API terbuka memberi root di host" }
+attacker = { en = "Anyone on the network who can reach the Docker API port", id = "Siapa pun di jaringan yang bisa menjangkau port Docker API" }
+missing_control = { en = "The Docker API listens on a network address without TLS verification", id = "Docker API listen di alamat jaringan tanpa verifikasi TLS" }
+impact_text = { en = "The attacker controls the host as root.", id = "Penyerang mengendalikan host sebagai root." }
+break_here = { en = "Bind the Docker API to loopback or require TLS client certificates, or close the port at the firewall.", id = "Ikat Docker API ke loopback atau wajibkan sertifikat klien TLS, atau tutup port-nya di firewall." }
+needs = ["network.exposed_services"]
+steps = [
+  { technique = "T1133", gains = "docker.api", source = "primary", text = { en = "Connect to the Docker API without TLS verification.", id = "Terhubung ke Docker API tanpa verifikasi TLS." } },
+  { technique = "T1610", gains = "container.start", text = { en = "Start a container from an image the attacker controls.", id = "Jalankan kontainer dari image yang dikendalikan penyerang." } },
+  { technique = "T1611", gains = "host.root", text = { en = "Mount the host filesystem in the container and take root on the host.", id = "Mount filesystem host di kontainer lalu ambil root di host." } },
+]
+
+[[rule]]
+kind = "contributor_to_ci_secrets"
+asset = "ci"
+min_severity = "high"
+impact = 8
+ease = 7
+title = { en = "Outside contributor reaches CI secrets", id = "Kontributor luar menjangkau secret CI" }
+attacker = { en = "An outside contributor who can open a pull request or change workflow input", id = "Kontributor luar yang bisa membuka pull request atau mengubah input workflow" }
+missing_control = { en = "A workflow runs untrusted pull request input with repository secrets", id = "Workflow menjalankan input pull request tak tepercaya dengan secret repo" }
+impact_text = { en = "The attacker can read CI secrets and use them against the repository or its services.", id = "Penyerang bisa membaca secret CI dan memakainya terhadap repo atau layanannya." }
+break_here = { en = "Do not check out pull request code or interpolate untrusted input in workflows that hold secrets; pass data through env: and validate it in a pull_request workflow.", id = "Jangan checkout kode pull request atau menyisipkan input tak tepercaya di workflow yang memegang secret; teruskan data lewat env: dan validasi di workflow pull_request." }
+needs = [
+  "supply_chain.workflow_untrusted_checkout",
+  "supply_chain.workflow_script_injection",
+]
+steps = [
+  { technique = "T1677", gains = "ci.untrusted", source = "primary", text = { en = "Untrusted pull request code runs in a workflow with repository secrets.", id = "Kode pull request tak tepercaya berjalan di workflow dengan secret repo." } },
+  { technique = "T1552", gains = "ci.secret", text = { en = "Read the repository secrets available to the workflow.", id = "Baca secret repo yang tersedia untuk workflow." } },
+]

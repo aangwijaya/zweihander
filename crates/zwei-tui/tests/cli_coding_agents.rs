@@ -121,6 +121,8 @@ fn five_coding_agents_each_with_a_trifecta() {
     assert!((1..100).contains(&score), "{t}");
     assert!(t.contains("fail: "), "{t}");
 
+    // With a key in reach the trifecta stays High in a container too.
+    home.write(".ssh/id_ed25519", "FAKE EXAMPLE key\n");
     let report = json(&home, &[]);
     assert!(matches!(report.targets[0], Target::CodingAgents { .. }));
     let trifectas = report
@@ -129,6 +131,8 @@ fn five_coding_agents_each_with_a_trifecta() {
         .filter(|f| f.rule_id == "coding_agents.lethal_trifecta")
         .count();
     assert_eq!(trifectas, 5);
+    let paths: Vec<&str> = report.attack_paths.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(paths, ["content_to_credentials:developer"]);
     let value: serde_json::Value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["targets"][0]["kind"], "coding_agents");
 }

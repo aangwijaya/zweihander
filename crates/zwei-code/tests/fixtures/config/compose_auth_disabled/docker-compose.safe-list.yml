@@ -1,0 +1,6 @@
+services:
+  search:
+    environment:
+      - xpack.security.enabled=true # FAKE
+      - xpack.security.http.ssl.enabled=false # FAKE
+      # - xpack.security.enabled=false # FAKE

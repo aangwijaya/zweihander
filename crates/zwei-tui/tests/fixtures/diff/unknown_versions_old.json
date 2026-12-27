@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "zwei_version": "0.3.0",
+  "targets": [
+    {
+      "kind": "codebase",
+      "path": ".",
+      "git_commit": null,
+      "files_scanned": 1,
+      "coverage": {"state": "complete"}
+    }
+  ],
+  "started_at": 0,
+  "finished_at": 1,
+  "findings": [
+    {
+      "rule_id": "secrets.versions_fixture",
+      "fingerprint": "fp-versions-1",
+      "area": "code",
+      "category": "secrets",
+      "severity": "high",
+      "status": "fail",
+      "confidence": "high",
+      "exposure": "internet",
+      "assumptions": [],
+      "title": "Fixture versions",
+      "description": "Fixture description",
+      "evidence": [],
+      "remediation": "Fix it",
+      "location": {"file": "src/app.js", "line": 2, "column": 1, "snippet": []},
+      "http": null,
+      "cwe": ["CWE-798"],
+      "owasp": [],
+      "cvss": null,
+      "needs_root": false,
+      "service": null
+    }
+  ]
+}

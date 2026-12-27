@@ -12,10 +12,10 @@ use ratatui::style::Color;
 use zwei_core::score::hardening_score;
 use zwei_core::summary::area_name;
 use zwei_core::{
-    Area, Category, Confidence, Coverage, Exposure, Finding, HostInfo, Location, MissedFile,
-    Report, ScanEvent, Severity, SkippedFiles, Status, Suppression, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Coverage, Exposure, Finding, HostInfo,
+    Location, MissedFile, Report, ScanEvent, Severity, SkippedFiles, Status, Suppression, Target,
 };
-use zwei_tui::app::{App, Mode};
+use zwei_tui::app::{App, Mode, Panel, ViewKind};
 use zwei_tui::theme;
 use zwei_tui::ui::{self, Areas, Hit};
 
@@ -56,6 +56,7 @@ fn mk(
         owasp: vec![],
         cvss: None,
         needs_root: false,
+        service: None,
     }
 }
 
@@ -99,6 +100,7 @@ fn report_with(
         finished_at: 2,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: applied,
         suppressed,
     }
@@ -728,6 +730,7 @@ fn report_with_targets(targets: Vec<Target>) -> Report {
         finished_at: 2,
         findings: vec![],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }
@@ -1245,4 +1248,359 @@ fn regression_header_severity_uses_the_same_ink_as_totals() {
             assert_eq!(buf[(x, y)].fg, theme::TEXT, "{text} at {w}");
         }
     }
+}
+
+// ------------------------------------------------------- M7P.4 paths
+
+fn display_path(i: usize) -> AttackPath {
+    AttackPath {
+        id: format!("kind:target-{i}"),
+        entry: Exposure::Internet,
+        target_asset: "asset".into(),
+        title: format!("Attack path title {i}"),
+        attacker: format!("Attacker {i}"),
+        missing_control: format!("Missing control {i}"),
+        impact: format!("Impact {i}"),
+        steps: vec![
+            AttackStep {
+                fingerprints: vec![],
+                gains: "cred.secret".into(),
+                technique: "T1552.001".into(),
+                text: format!("First step {i}"),
+            },
+            AttackStep {
+                fingerprints: vec![],
+                gains: "db.data".into(),
+                technique: "T1213.006".into(),
+                text: format!("Second step {i}"),
+            },
+        ],
+        score: 80u8.saturating_sub(i as u8),
+        confidence: if i.is_multiple_of(2) {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        },
+        break_here: format!("Break here {i}"),
+        assumptions: vec![],
+        needs_manual_pentest: false,
+    }
+}
+
+fn report_with_paths(count: usize, findings: Vec<Finding>) -> Report {
+    let mut r = report(findings);
+    r.attack_paths = (0..count).map(display_path).collect();
+    r
+}
+
+fn loaded_paths(count: usize) -> App {
+    let mut app = App::new();
+    app.finish(report_with_paths(count, data(4)));
+    app
+}
+
+#[test]
+fn attack_paths_draw_at_breakpoints_with_0_1_12_paths() {
+    for count in [0usize, 1, 12] {
+        for (w, h) in [(80u16, 24u16), (122, 31), (160, 40)] {
+            for open in [false, true] {
+                if open && count == 0 {
+                    continue;
+                }
+                let mut app = loaded_paths(count);
+                ch(&mut app, '4');
+                if open {
+                    let _ = drawn(&mut app, w, h);
+                    press(&mut app, KeyCode::Enter);
+                }
+                let (term, areas) = render(w, h, &app);
+                let buf = term.backend().buffer();
+                assert_panel_borders(buf, areas.view_panel());
+                assert_panel_borders(buf, areas.findings_panel());
+                assert_panel_borders(buf, areas.detail_panel());
+                let text = screen(&term);
+                assert!(text.contains("Attack paths"), "{count} at {w}x{h}: {text}");
+                if count == 0 {
+                    assert!(text.contains("No Attack paths"), "{w}x{h}: {text}");
+                } else {
+                    assert!(
+                        text.contains("target-0 · Attack path"),
+                        "{count} at {w}x{h}: {text}"
+                    );
+                    if open {
+                        assert!(text.contains("First step 0"), "{w}x{h}: {text}");
+                    }
+                }
+            }
+        }
+        let mut app = loaded_paths(count);
+        ch(&mut app, '4');
+        let _ = render(20, 5, &app);
+    }
+}
+
+#[test]
+fn attack_paths_mouse_click_and_wheel_on_row_path_and_step() {
+    let mut app = loaded_paths(2);
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "Attack paths").expect("View row");
+    assert_eq!(areas.hit(x, y), Some(Hit::View(3)));
+    app.click_view(3);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+    assert_eq!(app.panel(), Panel::View);
+    app.wheel(Some(Panel::View), -1);
+    assert_eq!(app.view(), ViewKind::Inside);
+    app.wheel(Some(Panel::View), 1);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "target-1 · ").expect("path row");
+    assert_eq!(areas.hit(x, y), Some(Hit::Path(1)));
+    app.click_path(1);
+    assert_eq!(app.path_selected(), Some(1));
+    app.wheel(Some(Panel::Findings), -1);
+    assert_eq!(app.path_selected(), Some(0));
+    app.wheel(Some(Panel::Findings), 1);
+    assert_eq!(app.path_selected(), Some(1));
+    app.click_path(1);
+    assert!(app.path_open());
+    assert_eq!(app.panel(), Panel::Detail);
+
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "Second step 1").expect("step row");
+    assert_eq!(areas.hit(x, y), Some(Hit::Step(1)));
+    app.click_step(1);
+    assert_eq!(app.step_selected(), Some(1));
+    app.wheel(Some(Panel::Detail), -1);
+    assert_eq!(app.step_selected(), Some(0));
+    app.wheel(Some(Panel::Detail), 1);
+    assert_eq!(app.step_selected(), Some(1));
+}
+
+#[test]
+fn path_row_shows_score_confidence_and_title() {
+    let mut app = loaded_paths(2);
+    ch(&mut app, '4');
+    let (term, _areas) = render(160, 40, &app);
+    let text = screen(&term);
+    let row = text
+        .lines()
+        .find(|l| l.contains("Attack path title 0"))
+        .expect("path row");
+    assert!(row.contains("80"), "score in {row:?}");
+    assert!(row.contains("high"), "confidence in {row:?}");
+    assert!(row.contains("target-0 · Attack path title 0"), "{row:?}");
+}
+
+#[test]
+fn help_lists_questions_for_the_owner_after_applied_context() {
+    let mut f = code("rule.q", Severity::High, Status::Fail, Exposure::Internet);
+    f.assumptions = vec!["repo is public".into()];
+    let applied = vec![
+        "host.\"web-01\".runs_this_repo = true (zwei.toml)".to_string(),
+        "repo_visibility = private (zwei.toml)".to_string(),
+    ];
+    let mut app = App::new();
+    app.finish(report_with(vec![f], applied, vec![]));
+    ch(&mut app, '?');
+    let (term, _areas) = render(100, 30, &app);
+    let text = screen(&term);
+    let context_at = text
+        .find("Applied context")
+        .expect("applied context heading");
+    let questions_at = text
+        .find("Questions for the owner")
+        .expect("questions heading");
+    assert!(
+        questions_at > context_at,
+        "questions must follow applied context:\n{text}"
+    );
+    assert!(text.contains("Is the repository public?"), "{text}");
+    assert!(text.contains("repo_visibility"), "{text}");
+}
+
+#[test]
+fn hostile_path_and_question_text_is_escaped_in_the_ui() {
+    let bad = "a\u{1B}[31m\u{202E}b";
+    let mut path = display_path(0);
+    path.title = format!("T{bad}");
+    path.attacker = format!("A{bad}");
+    path.missing_control = format!("M{bad}");
+    path.impact = format!("I{bad}");
+    path.break_here = format!("B{bad}");
+    path.steps[0].text = format!("S{bad}");
+    path.assumptions = vec![format!("As{bad}")];
+    let mut r = report_with_paths(0, data(2));
+    r.attack_paths = vec![path];
+    r.applied_context = vec![format!("ctx {bad}")];
+    let original = r.clone();
+    let mut app = App::new();
+    app.finish(r);
+    ch(&mut app, '4');
+    press(&mut app, KeyCode::Enter);
+    let (term, _areas) = render(122, 31, &app);
+    let text = screen(&term);
+    assert!(!text.contains('\u{1B}'), "raw ESC in screen:\n{text}");
+    assert!(!text.contains('\u{202E}'), "raw bidi in screen:\n{text}");
+    assert!(text.contains("\\u{1B}"), "escaped bad text shown:\n{text}");
+    ch(&mut app, '?');
+    let (term, _areas) = render(122, 31, &app);
+    let text = screen(&term);
+    assert!(!text.contains('\u{1B}'), "raw ESC in help:\n{text}");
+    assert!(!text.contains('\u{202E}'), "raw bidi in help:\n{text}");
+    assert!(text.contains("Questions for the owner"), "{text}");
+    assert_eq!(app.report(), Some(&original), "Report stays untouched");
+}
+
+#[test]
+fn redraw_after_finish_clears_old_path_rows() {
+    let mut app = loaded_paths(1);
+    ch(&mut app, '4');
+    press(&mut app, KeyCode::Enter);
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| {
+            let _ = ui::draw(f, &app);
+        })
+        .unwrap();
+    let before = screen(&terminal);
+    assert!(before.contains("Attack path title 0"), "{before}");
+    assert!(before.contains("First step 0"), "{before}");
+
+    app.finish(report_with_paths(0, data(2)));
+    terminal
+        .draw(|f| {
+            let _ = ui::draw(f, &app);
+        })
+        .unwrap();
+    let after = screen(&terminal);
+    assert!(!after.contains("Attack path title 0"), "{after}");
+    assert!(!after.contains("First step 0"), "{after}");
+    assert!(after.contains("No Attack paths"), "{after}");
+}
+
+/// `tui::run` tells the App the size of the Detail after every frame.
+fn drawn(app: &mut App, width: u16, height: u16) -> String {
+    let mut text = String::new();
+    for _ in 0..2 {
+        let (term, areas) = render(width, height, app);
+        app.set_detail_width(areas.detail_text_width());
+        app.set_detail_height(areas.detail_inner().height);
+        text = screen(&term);
+    }
+    text
+}
+
+#[test]
+fn the_chosen_step_stays_on_a_small_screen_and_the_end_can_be_reached() {
+    let mut report = report_with_paths(1, data(4));
+    let step = report.attack_paths[0].steps[1].clone();
+    report.attack_paths[0].steps.push(AttackStep {
+        text: "Third step 0".into(),
+        ..step
+    });
+    report.attack_paths[0].attacker = "An attacker with a long description. ".repeat(4);
+    let mut app = App::new();
+    app.finish(report);
+    ch(&mut app, '4');
+    let _ = drawn(&mut app, 80, 24);
+    press(&mut app, KeyCode::Enter);
+    for step in ["First step 0", "Second step 0", "Third step 0"] {
+        let text = drawn(&mut app, 80, 24);
+        assert!(text.contains(&format!("▶ {}", step_number(step))), "{text}");
+        assert!(text.contains(step), "{text}");
+        press(&mut app, KeyCode::Down);
+    }
+    // Below the last step the keys scroll to the rest of the five parts.
+    for _ in 0..20 {
+        if drawn(&mut app, 80, 24).contains("Break here 0") {
+            break;
+        }
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(drawn(&mut app, 80, 24).contains("Break here 0"));
+    assert_eq!(app.step_selected(), Some(2));
+    // And back up to the first step and the top.
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Up);
+    }
+    let text = drawn(&mut app, 80, 24);
+    assert_eq!(app.step_selected(), Some(0));
+    assert!(text.contains("Path 01 · score 80"), "{text}");
+
+    ch(&mut app, 'G');
+    let text = drawn(&mut app, 80, 24);
+    assert_eq!(app.step_selected(), Some(2));
+    assert!(text.contains("Break here 0"), "{text}");
+}
+
+fn step_number(step: &str) -> &'static str {
+    match step.split(' ').next() {
+        Some("First") => "1.",
+        Some("Second") => "2.",
+        _ => "3.",
+    }
+}
+
+#[test]
+fn a_step_that_is_on_the_screen_does_not_scroll() {
+    let mut app = loaded_paths(1);
+    ch(&mut app, '4');
+    let _ = drawn(&mut app, 122, 31);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    let text = drawn(&mut app, 122, 31);
+    assert!(text.contains("▶ 2. Second step 0"), "{text}");
+    assert!(text.contains("Path 01 · score 80"), "{text}");
+}
+
+#[test]
+fn help_shows_the_whole_question_and_its_setting() {
+    let mut f = code("rule.q", Severity::High, Status::Fail, Exposure::Internet);
+    f.assumptions = vec![
+        "repo is public".into(),
+        "the service port is reachable from the network".into(),
+    ];
+    let mut app = App::new();
+    app.finish(report_with(vec![f], vec![], vec![]));
+    ch(&mut app, '?');
+    let text = screen(&render(80, 30, &app).0);
+    let rows: Vec<&str> = text
+        .lines()
+        .filter_map(|l| {
+            l.split('│')
+                .find(|c| !c.trim().is_empty() && c.starts_with("  "))
+        })
+        .map(str::trim)
+        .collect();
+    let help = rows.join(" ");
+    assert!(help.contains("set repo_visibility in zwei.toml"), "{text}");
+    assert!(help.contains("from the network?"), "{text}");
+}
+
+#[test]
+fn a_long_step_lists_five_findings_and_counts_the_rest() {
+    let findings: Vec<Finding> = (0..8)
+        .map(|i| {
+            code(
+                &format!("rule.f{i}"),
+                Severity::High,
+                Status::Fail,
+                Exposure::Internet,
+            )
+        })
+        .collect();
+    let mut report = report_with_paths(1, findings.clone());
+    report.attack_paths[0].steps[0].fingerprints =
+        findings.iter().map(|f| f.fingerprint.clone()).collect();
+    let mut app = App::new();
+    app.finish(report);
+    ch(&mut app, '4');
+    let text = app.detail_lines().join("\n");
+    assert_eq!(text.matches("Finding: ").count(), 5, "{text}");
+    assert!(text.contains("and 3 more: Enter, then n"), "{text}");
 }

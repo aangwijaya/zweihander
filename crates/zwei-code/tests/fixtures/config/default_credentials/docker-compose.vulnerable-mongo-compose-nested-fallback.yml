@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      MONGO_INITDB_ROOT_PASSWORD: ${A:-${B:-example}} # FAKE

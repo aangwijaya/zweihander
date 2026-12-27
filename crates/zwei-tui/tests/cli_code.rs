@@ -209,6 +209,25 @@ fn context_invalid_visibility_exits_two() {
 }
 
 #[test]
+fn context_invalid_runs_this_repo_exits_two() {
+    let dir = temp_dir("invalid-host");
+    copy_code_repo(&dir);
+    let long = "h".repeat(129);
+    let many: String = (0..17)
+        .map(|i| format!("[context.host.h{i}]\nruns_this_repo = true\n"))
+        .collect();
+    for text in [
+        "[context.host.web]\nruns_this_repo = \"yes\"\n".to_string(),
+        format!("[context.host.{long}]\nruns_this_repo = true\n"),
+        many,
+    ] {
+        std::fs::write(dir.join("zwei.toml"), &text).expect("write zwei.toml");
+        let out = run(&["code", to_str(&dir), "--format", "json"]);
+        assert_eq!(out.status.code(), Some(2), "{text}: {out:?}");
+    }
+}
+
+#[test]
 fn lang_id_uses_indonesian_rule_text() {
     let report = scan_json(&[
         "code",

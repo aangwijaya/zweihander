@@ -12,7 +12,10 @@ use zwei_code::rules::embedded_rules;
 use zwei_code::{ScanOpts, scan_files};
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::summary::{matrix, scores, top_outside};
-use zwei_core::{Category, Confidence, Exposure, Finding, Lang, Report, Severity, Target, counts};
+use zwei_core::{
+    AttackPath, AttackStep, Category, Confidence, Exposure, Finding, Lang, Report, Severity,
+    Status, Target, counts,
+};
 use zwei_wasm::api::{
     self, ApiError, MAX_FILES, MAX_TOTAL_BYTES, PasteKind, Scanner, markdown, paste, relabel,
     summary,
@@ -293,6 +296,59 @@ fn summary_caps_top_outside_at_five() {
     let got: Value = serde_json::from_str(&summary(&report).expect("summary")).unwrap();
     assert!(parse_report(&report).findings.len() >= 7);
     assert_eq!(got["top_outside"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn summary_ignores_paths_and_markdown_uses_the_cli_generator() {
+    let (mut report, _) = scan_fixture_repo("en");
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.status == Status::Fail)
+        .expect("fixture has a failed Finding");
+    report.attack_paths = vec![AttackPath {
+        id: "db_password_to_data:postgres".into(),
+        entry: Exposure::Internet,
+        target_asset: "postgres".into(),
+        title: "Path only in attack paths".into(),
+        attacker: "attacker".into(),
+        missing_control: "control".into(),
+        impact: "impact".into(),
+        steps: vec![AttackStep {
+            fingerprints: vec![finding.fingerprint.clone()],
+            gains: "cred.db".into(),
+            technique: "T1552.001".into(),
+            text: "step text".into(),
+        }],
+        score: 60,
+        confidence: Confidence::Medium,
+        break_here: "break".into(),
+        assumptions: vec!["this repo runs on this host".into()],
+        needs_manual_pentest: false,
+    }];
+    let json = serde_json::to_string(&report).unwrap();
+
+    let web_summary = summary(&json).expect("summary of a Report with paths");
+    let value: Value = serde_json::from_str(&web_summary).unwrap();
+    assert!(
+        value.get("attack_paths").is_none(),
+        "web summary must not show paths: {web_summary}"
+    );
+    assert!(
+        !web_summary.contains("Path only in attack paths"),
+        "web summary shows an Attack Path: {web_summary}"
+    );
+
+    let md = markdown(&json, "en").expect("markdown of a Report with paths");
+    assert_eq!(md, to_markdown(&report, Lang::En));
+    assert!(md.contains("## Attack paths"), "{md}");
+    assert!(md.contains("Path only in attack paths"), "{md}");
+    let md_id = markdown(&json, "id").expect("markdown id");
+    assert!(md_id.contains("## Jalur serangan"), "{md_id}");
+
+    let relabeled = relabel(&json, "id").expect("relabel a Report with paths");
+    let relabeled = parse_report(&relabeled);
+    assert_eq!(relabeled.attack_paths, report.attack_paths);
 }
 
 #[test]
@@ -1603,6 +1659,86 @@ fn scan_web_files(files: &[(&str, &[u8])]) -> Report {
         scanner.add_file(path, bytes).expect("add_file");
     }
     parse_report(&scanner.finish().expect("finish"))
+}
+
+/// The `service` fixtures of Area Code give the same words as the CLI core,
+/// in a version 3 Report, and survive a change of language.
+#[test]
+fn web_report_is_version_3_with_the_same_services_as_the_cli() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../zwei-code/tests/fixtures/service");
+    let files: Vec<(String, String)> = [
+        ("docker-compose.yml", "docker-compose.yml"),
+        ("src/config.ts", "database_urls.txt"),
+    ]
+    .iter()
+    .map(|(path, name)| {
+        let text = std::fs::read_to_string(dir.join(name)).expect("read fixture");
+        (path.to_string(), text)
+    })
+    .collect();
+    let bytes: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_bytes()))
+        .collect();
+    let web = scan_web_files(&bytes);
+    assert_eq!(web.version, 3);
+    assert_eq!(web.baseline_hidden, None);
+
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
+    };
+    let cli = scan_files(files, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
+    let services = |report: &Report| -> Vec<(String, u32, Option<String>)> {
+        report
+            .findings
+            .iter()
+            .filter_map(|f| {
+                let line = f.location.as_ref()?.line;
+                // Repo-root facts differ between the two inputs.
+                (f.category != Category::AiLeak)
+                    .then(|| (f.rule_id.clone(), line, f.service.clone()))
+            })
+            .collect()
+    };
+    assert_eq!(services(&web), services(&cli));
+    let words: std::collections::BTreeSet<&str> = web
+        .findings
+        .iter()
+        .filter_map(|f| f.service.as_deref())
+        .collect();
+    assert_eq!(
+        words.into_iter().collect::<Vec<_>>(),
+        [
+            "elasticsearch",
+            "memcached",
+            "mongodb",
+            "mysql",
+            "ollama",
+            "postgres",
+            "redis"
+        ]
+    );
+
+    let json = serde_json::to_string(&web).expect("serialize");
+    let id = parse_report(&relabel(&json, "id").expect("relabel"));
+    assert_eq!(services(&id), services(&web));
+
+    let pasted = paste("secrets", &read_service_urls(&dir), "en").expect("paste");
+    let pasted = parse_report(&pasted);
+    assert_eq!(pasted.version, 3);
+    assert!(
+        pasted
+            .findings
+            .iter()
+            .any(|f| f.service.as_deref() == Some("postgres"))
+    );
+}
+
+fn read_service_urls(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("database_urls.txt")).expect("read fixture")
 }
 
 fn gitignore_rule_findings(report: &Report) -> Vec<&Finding> {

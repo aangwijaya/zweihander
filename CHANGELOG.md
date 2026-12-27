@@ -2,6 +2,16 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## 0.3.0
+2026-12-28
+- Attack Path: Finding yang saling menyambung kini dirangkai menjadi jalur serangan, tanpa jaringan dan tanpa LLM. Enam jenisnya: secret di repo ke akun provider, password database ke isi database, konten yang dibaca Coding Agent ke kredensial, repo yang dibuka ke mesin, Docker API ke root, dan kontributor luar ke secret CI. Setiap jalur menyebut penyerang, langkah dengan teknik MITRE ATT&CK, kontrol yang hilang, dampak, dan langkah termurah untuk memutusnya
+- Jalur tampil di `zwei`, `zwei code`, `zwei coding-agents`, dan `zwei host`, dalam teks, Markdown, JSON, dan TUI (baris `4 Attack paths`). Severity, exit code, `--fail-on`, dan SARIF tidak dipengaruhi jalur
+- "Pertanyaan untuk pemilik": setiap Assumption ditulis satu kali beserta jumlah Finding yang bergantung padanya; di TUI ada di `?`. Kaitan repo dan server dijawab lewat `[context.host."<hostname>"] runs_this_repo` di `zwei.toml`
+- `zwei paths FILE...` menggabungkan beberapa Report JSON, misalnya dari laptop dan server, dan merangkai jalurnya lagi
+- `zwei diff OLD NEW` membandingkan dua Report JSON dan menandai Finding serta Attack Path sebagai `new`, `open`, `unknown`, atau `closed`. `closed` hanya kalau scan baru memeriksa bagian itu; selain itu `unknown` beserta alasannya
+- CI: ada dua Rule Config baru dengan severity High, jadi `zwei --fail-on high` bisa gagal di repo yang sebelumnya lulus: password default atau contoh dokumentasi untuk database, antrean, penyimpanan objek, dan dashboard, serta autentikasi yang dimatikan (`trust` di PostgreSQL, password kosong di MySQL dan MariaDB, `xpack.security.enabled=false` di Elasticsearch). Nilai default di `${VAR:-...}` ikut dibaca
+- Report JSON kini versi 3. Report versi 1 dan 2 tetap bisa dibuka, dan Fingerprint tidak berubah, jadi baseline lama tetap berlaku. `zwei` 0.2.8 ke bawah menolak Report versi 3, termasuk dari `zwei-host` 0.3.0, jadi perbarui `zwei` sebelum atau bersama `zwei-host`
+
 ## 0.2.8
 2026-12-27
 - CI: ada 24 Rule baru untuk kode, dan yang High bisa membuat `zwei --fail-on high` gagal di repo yang sebelumnya lulus. Fingerprint Finding lama tidak berubah, jadi baseline lama tetap berlaku

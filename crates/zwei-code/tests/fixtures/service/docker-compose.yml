@@ -1,0 +1,27 @@
+services:
+  everything:
+    image: example
+    ports:
+      - "3306:5432"
+      - 5432:3306 # not "6379:6379"
+      - '0.0.0.0:8080:27017/tcp'
+      - "6379"
+      - 9200/tcp
+      - "11211:11211"
+      - "5432:5984"
+      - "8080:11434"
+    environment:
+      - POSTGRES_PASSWORD=mysql # FAKE
+      - "MYSQL_PASSWORD=${POSTGRES_PASSWORD:-postgres}" # FAKE
+      - MYSQL_ROOT_PASSWORD=mongo # FAKE
+      - MARIADB_PASSWORD=example # FAKE
+      - MARIADB_ROOT_PASSWORD=example # FAKE
+      - MONGO_INITDB_ROOT_PASSWORD=mysql # FAKE
+      - RABBITMQ_DEFAULT_PASS=guest # FAKE
+      - MINIO_ROOT_PASSWORD=postgres # FAKE
+      - GF_SECURITY_ADMIN_PASSWORD=mysql # FAKE
+      - POSTGRES_HOST_AUTH_METHOD=trust
+      - MYSQL_ALLOW_EMPTY_PASSWORD=yes
+      - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes
+      - xpack.security.enabled=false
+      - WEBUI_AUTH=false

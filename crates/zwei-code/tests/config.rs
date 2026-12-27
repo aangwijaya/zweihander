@@ -1,14 +1,16 @@
-//! Acceptance tests for M2.6, M7B.5 and M7B.6: config Rules (debug in
+//! Acceptance tests for M2.6, M7B.5, M7B.6 and M7B.9: config Rules (debug in
 //! production, production source maps, Dockerfile user, exposed database
 //! ports, compose Docker socket and privileged mode, Flask debugger, Django
 //! allowed hosts, Spring actuator exposure, public Ollama port, disabled Open
-//! WebUI auth, dangerous compose capabilities).
+//! WebUI auth, dangerous compose capabilities, default credentials and
+//! disabled service authentication).
 
 use std::path::{Path, PathBuf};
 
 use zwei_code::rules::{Lang, Rule, embedded_rules};
 use zwei_code::secrets::scan_text;
 use zwei_code::{ScanOpts, scan_files};
+use zwei_core::fingerprint::{self, Matched};
 use zwei_core::{Category, Confidence, Exposure, Finding, Report, Severity, Target};
 
 const COMPOSE_SOCKET: &str = "config.compose_docker_socket";
@@ -19,6 +21,8 @@ const SPRING_ACTUATOR: &str = "config.spring_actuator_exposed";
 const COMPOSE_OLLAMA: &str = "config.compose_ollama_port_public";
 const OPEN_WEBUI_AUTH: &str = "config.open_webui_auth_disabled";
 const COMPOSE_CAPABILITY: &str = "config.compose_dangerous_capability";
+const DEFAULT_CREDENTIALS: &str = "config.default_credentials";
+const COMPOSE_AUTH_DISABLED: &str = "config.compose_auth_disabled";
 
 fn fixture(rule: &str, name: &str) -> String {
     let path: PathBuf = [
@@ -398,6 +402,20 @@ fn m7b_config_rules_have_expected_metadata() {
             Exposure::Local,
             "CWE-250",
         ),
+        (
+            DEFAULT_CREDENTIALS,
+            Severity::High,
+            Confidence::High,
+            Exposure::Internet,
+            "CWE-1393",
+        ),
+        (
+            COMPOSE_AUTH_DISABLED,
+            Severity::High,
+            Confidence::High,
+            Exposure::Internet,
+            "CWE-306",
+        ),
     ];
     for &(id, severity, confidence, exposure, cwe) in expected {
         let rule = rules
@@ -443,6 +461,14 @@ fn m7b_config_rules_have_expected_metadata() {
             Some("the Open WebUI port is reachable from the network"),
         ),
         (COMPOSE_CAPABILITY, None),
+        (
+            DEFAULT_CREDENTIALS,
+            Some("the service port is reachable from the network"),
+        ),
+        (
+            COMPOSE_AUTH_DISABLED,
+            Some("the service port is reachable from the network"),
+        ),
     ];
     for (id, assumption) in assumptions {
         let rule = rules
@@ -464,6 +490,14 @@ fn m7b_config_rules_have_expected_metadata() {
         (
             COMPOSE_CAPABILITY,
             "https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities; https://docs.docker.com/reference/compose-file/container-spec/#cap_add",
+        ),
+        (
+            DEFAULT_CREDENTIALS,
+            "https://github.com/docker-library/docs (postgres, mysql, mariadb, mongo: content.md, compose.yaml; rabbitmq: content.md); https://docs.min.io/enterprise/aistor-object-store/reference/aistor-server/settings/root-credentials/; https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/ (admin_password)",
+        ),
+        (
+            COMPOSE_AUTH_DISABLED,
+            "https://github.com/docker-library/docs (postgres, mysql: content.md); https://github.com/MariaDB/mariadb-docker/blob/master/docker-entrypoint.sh; https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/security-settings",
         ),
     ];
     for (id, source) in sources {
@@ -1070,6 +1104,613 @@ fn spring_actuator_exposed_flags_properties_and_yaml_forms() {
         assert!(
             of_rule(&safe, SPRING_ACTUATOR).is_empty(),
             "{name}: {safe:#?}"
+        );
+    }
+}
+
+#[test]
+fn default_credentials_flags_each_vulnerable_form_and_masks_the_password() {
+    let vulnerable = [
+        (
+            "docker-compose.vulnerable-postgres-example.yml",
+            "docker-compose.yml",
+            "example",
+            "…(7)",
+        ),
+        (
+            "docker-compose.vulnerable-postgres-list.yml",
+            "docker-compose.yml",
+            "postgres",
+            "…(8)",
+        ),
+        (
+            "docker-compose.vulnerable-mysql-quoted.yml",
+            "docker-compose.yml",
+            "root",
+            "…(4)",
+        ),
+        (
+            "docker-compose.vulnerable-mariadb-quoted-comment.yml",
+            "docker-compose.yml",
+            "Password",
+            "…(8)",
+        ),
+        (
+            "docker-compose.vulnerable-mongo.yml",
+            "docker-compose.yml",
+            "example",
+            "…(7)",
+        ),
+        (
+            "docker-compose.vulnerable-rabbitmq.yml",
+            "docker-compose.yml",
+            "guest",
+            "…(5)",
+        ),
+        (
+            "docker-compose.vulnerable-minio.yml",
+            "docker-compose.yml",
+            "minioadmin",
+            "…(10)",
+        ),
+        (
+            "docker-compose.vulnerable-grafana.yml",
+            "docker-compose.yml",
+            "admin",
+            "…(5)",
+        ),
+        (
+            "docker-compose.vulnerable-mariadb-root.yml",
+            "docker-compose.yml",
+            "mariadb",
+            "…(7)",
+        ),
+        ("dotenv.vulnerable-mysql.env", ".env", "changeme", "…(8)"),
+    ];
+    for (name, path, password, masked) in vulnerable {
+        let found = scan_fixture("default_credentials", name, path);
+        let hits = of_rule(&found, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-1393".to_string()], "{name}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name}"
+        );
+        assert_eq!(f.evidence, vec![masked.to_string()], "{name}");
+        let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+        assert!(
+            snippet.contains(masked),
+            "{name}: snippet does not mask: {snippet:?}"
+        );
+        assert!(
+            !snippet.contains(password),
+            "{name}: snippet leaks {password:?}: {snippet:?}"
+        );
+        assert!(
+            !f.evidence.iter().any(|line| line.contains(password)),
+            "{name}: evidence leaks {password:?}: {:?}",
+            f.evidence
+        );
+    }
+}
+
+#[test]
+fn default_credentials_ignores_safe_forms() {
+    let safe = [
+        ("docker-compose.safe-mapping.yml", "docker-compose.yml"),
+        ("docker-compose.safe-list.yml", "docker-compose.yml"),
+        ("dotenv.safe-example.env", ".env.example"),
+    ];
+    for (name, path) in safe {
+        let found = scan_fixture("default_credentials", name, path);
+        assert!(
+            of_rule(&found, DEFAULT_CREDENTIALS).is_empty(),
+            "{name} at {path}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn compose_auth_disabled_flags_vulnerable_forms() {
+    let vulnerable = [
+        (
+            "docker-compose.vulnerable-postgres-trust.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-mysql-empty-quoted.yml",
+            "docker-compose.yml",
+        ),
+        ("dotenv.vulnerable-mysql-empty-no.env", ".env"),
+        (
+            "docker-compose.vulnerable-mariadb-empty.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-elasticsearch.yml",
+            "docker-compose.yml",
+        ),
+        (
+            "docker-compose.vulnerable-mysql-empty-fallback.yml",
+            "docker-compose.yml",
+        ),
+        ("elasticsearch.vulnerable.yml", "elasticsearch.yml"),
+    ];
+    for (name, path) in vulnerable {
+        let found = scan_fixture("compose_auth_disabled", name, path);
+        let hits = of_rule(&found, COMPOSE_AUTH_DISABLED);
+        assert_eq!(hits.len(), 1, "{name} at {path}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name} at {path}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name} at {path}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name} at {path}");
+        assert_eq!(f.cwe, vec!["CWE-306".to_string()], "{name} at {path}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name} at {path}"
+        );
+    }
+}
+
+#[test]
+fn compose_auth_disabled_ignores_safe_forms() {
+    let safe = [
+        ("docker-compose.safe-mapping.yml", "docker-compose.yml"),
+        ("docker-compose.safe-list.yml", "docker-compose.yml"),
+        ("docker-compose.safe-variables.yml", "docker-compose.yml"),
+        ("dotenv.safe-empty.env", ".env"),
+        ("dotenv.safe-example.env", ".env.example"),
+    ];
+    for (name, path) in safe {
+        let found = scan_fixture("compose_auth_disabled", name, path);
+        assert!(
+            of_rule(&found, COMPOSE_AUTH_DISABLED).is_empty(),
+            "{name} at {path}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn default_credentials_fingerprint_uses_the_masked_password() {
+    let path = "docker-compose.yml";
+    let scan = |value: &str| {
+        let text =
+            format!("services:\n  app:\n    environment:\n      POSTGRES_PASSWORD: {value}\n");
+        let report = scan_report(&[(path.to_string(), text)]);
+        let hits = of_rule(&report.findings, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 1, "{value}: {:#?}", report.findings);
+        let f = hits[0];
+        let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+        (f.fingerprint.clone(), f.evidence.clone(), snippet)
+    };
+
+    let (postgres_fp, postgres_evidence, postgres_snippet) = scan("postgres");
+    let (example_fp, example_evidence, example_snippet) = scan("example");
+    assert_ne!(postgres_fp, example_fp);
+    assert_eq!(
+        postgres_fp,
+        fingerprint::code(DEFAULT_CREDENTIALS, path, Matched::Secret("postgres"))
+    );
+    assert_eq!(
+        example_fp,
+        fingerprint::code(DEFAULT_CREDENTIALS, path, Matched::Secret("example"))
+    );
+    assert_eq!(postgres_evidence, vec!["…(8)".to_string()]);
+    assert_eq!(example_evidence, vec!["…(7)".to_string()]);
+    assert!(postgres_snippet.contains("POSTGRES_PASSWORD: …(8)"));
+    assert!(example_snippet.contains("POSTGRES_PASSWORD: …(7)"));
+    assert!(!postgres_snippet.contains("postgres"));
+    assert!(!example_snippet.contains("example"));
+    assert_eq!(postgres_fp, scan("postgres").0);
+    assert_eq!(example_fp, scan("example").0);
+}
+
+#[test]
+fn default_credential_rules_are_in_the_web_core_with_the_same_fixtures() {
+    let rules = embedded_rules().expect("embedded rules load");
+    for id in [DEFAULT_CREDENTIALS, COMPOSE_AUTH_DISABLED] {
+        assert!(rules.iter().any(|rule| rule.id == id), "missing {id}");
+    }
+
+    let cases = [
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-postgres-example.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+            1,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.safe-mapping.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+            0,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-postgres-trust.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+            1,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.safe-mapping.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+            0,
+        ),
+    ];
+    for (dir, name, path, rule, want) in cases {
+        let text = fixture(dir, name);
+        let core = scan_text(&rules, path, &text, Lang::En);
+        let files = scan_report(&[(path.to_string(), text)]);
+        assert_eq!(of_rule(&core, rule).len(), want, "{dir}/{name}: scan_text");
+        assert_eq!(
+            of_rule(&files.findings, rule).len(),
+            want,
+            "{dir}/{name}: scan_files"
+        );
+        let core_fps: Vec<String> = of_rule(&core, rule)
+            .iter()
+            .map(|f| f.fingerprint.clone())
+            .collect();
+        let files_fps: Vec<String> = of_rule(&files.findings, rule)
+            .iter()
+            .map(|f| f.fingerprint.clone())
+            .collect();
+        assert_eq!(core_fps, files_fps, "{dir}/{name}: fingerprints differ");
+    }
+}
+
+#[test]
+fn default_credential_fixtures_give_the_same_result_with_crlf() {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-postgres-example.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-postgres-list.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-mysql-quoted.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-mariadb-quoted-comment.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-mongo.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-rabbitmq.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-minio.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-grafana.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "dotenv.vulnerable-mysql.env",
+            ".env",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.safe-mapping.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.safe-list.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "dotenv.safe-example.env",
+            ".env.example",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "default_credentials",
+            "docker-compose.vulnerable-mariadb-root.yml",
+            "docker-compose.yml",
+            DEFAULT_CREDENTIALS,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.safe-variables.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-mysql-empty-fallback.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-postgres-trust.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-mysql-empty-quoted.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "dotenv.vulnerable-mysql-empty-no.env",
+            ".env",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-mariadb-empty.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.vulnerable-elasticsearch.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "elasticsearch.vulnerable.yml",
+            "elasticsearch.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.safe-mapping.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "docker-compose.safe-list.yml",
+            "docker-compose.yml",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "dotenv.safe-empty.env",
+            ".env",
+            COMPOSE_AUTH_DISABLED,
+        ),
+        (
+            "compose_auth_disabled",
+            "dotenv.safe-example.env",
+            ".env.example",
+            COMPOSE_AUTH_DISABLED,
+        ),
+    ];
+    for &(dir, name, path, rule) in cases {
+        let text = fixture(dir, name);
+        let lf = scan_report(&[(path.to_string(), text.clone())]);
+        let crlf = scan_report(&[(path.to_string(), text.replace('\n', "\r\n"))]);
+        assert_eq!(
+            of_rule(&lf.findings, rule).len(),
+            of_rule(&crlf.findings, rule).len(),
+            "{dir}/{name}: Finding count differs"
+        );
+        assert_eq!(lf.findings, crlf.findings, "{dir}/{name}: Findings differ");
+        assert_eq!(
+            lf.suppressed, crlf.suppressed,
+            "{dir}/{name}: Suppressions differ"
+        );
+    }
+}
+
+#[test]
+fn default_credentials_flags_defaults_behind_compose_variables() {
+    let vulnerable = [
+        (
+            "docker-compose.vulnerable-postgres-compose-fallback.yml",
+            "postgres",
+            "…(8)",
+        ),
+        (
+            "docker-compose.vulnerable-mysql-root-compose-fallback.yml",
+            "root",
+            "…(4)",
+        ),
+        (
+            "docker-compose.vulnerable-grafana-compose-fallback.yml",
+            "admin",
+            "…(5)",
+        ),
+        (
+            "docker-compose.vulnerable-minio-compose-fallback.yml",
+            "minioadmin",
+            "…(10)",
+        ),
+        (
+            "docker-compose.vulnerable-mongo-compose-nested-fallback.yml",
+            "example",
+            "…(7)",
+        ),
+    ];
+    for (name, password, masked) in vulnerable {
+        let found = scan_fixture("default_credentials", name, "docker-compose.yml");
+        let hits = of_rule(&found, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-1393".to_string()], "{name}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name}"
+        );
+        assert_eq!(f.evidence, vec![masked.to_string()], "{name}");
+        let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+        assert!(
+            snippet.contains(masked),
+            "{name}: snippet does not mask: {snippet:?}"
+        );
+        assert!(
+            !snippet.contains(password),
+            "{name}: snippet leaks {password:?}: {snippet:?}"
+        );
+        assert!(
+            !f.evidence.iter().any(|line| line.contains(password)),
+            "{name}: evidence leaks {password:?}: {:?}",
+            f.evidence
+        );
+    }
+}
+
+#[test]
+fn default_credentials_ignores_safe_compose_variables() {
+    let found = scan_fixture(
+        "default_credentials",
+        "docker-compose.safe-compose-variables.yml",
+        "docker-compose.yml",
+    );
+    assert!(
+        of_rule(&found, DEFAULT_CREDENTIALS).is_empty(),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn default_credentials_compose_fallback_fingerprint_matches_plain_form() {
+    let path = "docker-compose.yml";
+    let cases = [
+        (
+            "POSTGRES_PASSWORD: ${DB_PASS:-postgres} # FAKE",
+            "POSTGRES_PASSWORD: postgres # FAKE",
+            "postgres",
+            "…(8)",
+        ),
+        (
+            "MYSQL_ROOT_PASSWORD: \"${DB_PASS-root}\" # FAKE",
+            "MYSQL_ROOT_PASSWORD: \"root\" # FAKE",
+            "root",
+            "…(4)",
+        ),
+        (
+            "- GF_SECURITY_ADMIN_PASSWORD=${GF_PASS:-admin} # FAKE",
+            "- GF_SECURITY_ADMIN_PASSWORD=admin # FAKE",
+            "admin",
+            "…(5)",
+        ),
+        (
+            "- \"MINIO_ROOT_PASSWORD=${MINIO_PASS:-minioadmin}\" # FAKE",
+            "- MINIO_ROOT_PASSWORD=minioadmin # FAKE",
+            "minioadmin",
+            "…(10)",
+        ),
+        (
+            "MONGO_INITDB_ROOT_PASSWORD: ${A:-${B:-example}} # FAKE",
+            "MONGO_INITDB_ROOT_PASSWORD: example # FAKE",
+            "example",
+            "…(7)",
+        ),
+    ];
+    for (variable, plain, password, masked) in cases {
+        let text = format!(
+            "services:\n  var:\n    environment:\n      {variable}\n  plain:\n    environment:\n      {plain}\n"
+        );
+        let report = scan_report(&[(path.to_string(), text)]);
+        let hits = of_rule(&report.findings, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 2, "{variable}: {:#?}", report.findings);
+        let expected = fingerprint::code(DEFAULT_CREDENTIALS, path, Matched::Secret(password));
+        for f in &hits {
+            assert_eq!(f.fingerprint, expected, "{variable}: {f:#?}");
+            assert_eq!(f.evidence, vec![masked.to_string()], "{variable}: {f:#?}");
+            let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+            assert!(
+                snippet.contains(masked),
+                "{variable}: snippet does not mask: {snippet:?}"
+            );
+            assert!(
+                !snippet.contains(password),
+                "{variable}: snippet leaks {password:?}: {snippet:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compose_auth_disabled_flags_trust_off_behind_compose_variables() {
+    let vulnerable = [
+        "docker-compose.vulnerable-postgres-trust-compose-fallback.yml",
+        "docker-compose.vulnerable-postgres-trust-list-fallback.yml",
+        "docker-compose.vulnerable-elasticsearch-compose-fallback.yml",
+        "docker-compose.vulnerable-mysql-empty-compose-nested-fallback.yml",
+    ];
+    for name in vulnerable {
+        let found = scan_fixture("compose_auth_disabled", name, "docker-compose.yml");
+        let hits = of_rule(&found, COMPOSE_AUTH_DISABLED);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-306".to_string()], "{name}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn compose_auth_disabled_ignores_safe_compose_variables() {
+    let safe = [
+        "docker-compose.safe-postgres-auth-compose-variables.yml",
+        "docker-compose.safe-elasticsearch-compose-variables.yml",
+        "docker-compose.safe-mysql-empty-compose-variables.yml",
+    ];
+    for name in safe {
+        let found = scan_fixture("compose_auth_disabled", name, "docker-compose.yml");
+        assert!(
+            of_rule(&found, COMPOSE_AUTH_DISABLED).is_empty(),
+            "{name}: {found:#?}"
         );
     }
 }

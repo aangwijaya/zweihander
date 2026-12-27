@@ -138,6 +138,74 @@ fn parses_report_help_and_version() {
 }
 
 #[test]
+fn parses_paths_files_and_options() {
+    let c = command(&[
+        "paths",
+        "a.json",
+        "b.json",
+        "--format",
+        "md",
+        "--lang",
+        "id",
+        "-o",
+        "out.md",
+        "--baseline",
+        "base.json",
+    ]);
+    let files = |names: &[&str]| Mode::Paths {
+        files: names.iter().map(PathBuf::from).collect(),
+    };
+    assert_eq!(c.mode, files(&["a.json", "b.json"]));
+    assert_eq!(c.format, Some(Format::Md));
+    assert_eq!(c.lang, Lang::Id);
+    assert_eq!(c.output, Some(PathBuf::from("out.md")));
+    assert_eq!(c.baseline, Some(PathBuf::from("base.json")));
+    assert!(!c.wants_tui());
+    // Options may come before the files.
+    let c = command(&["paths", "--format", "json", "a.json"]);
+    assert_eq!(c.mode, files(&["a.json"]));
+    assert_eq!(c.format, Some(Format::Json));
+    assert!(!command(&["paths", "a.json"]).wants_tui());
+}
+
+#[test]
+fn parses_diff_reports_and_options() {
+    let c = command(&[
+        "diff", "old.json", "new.json", "--format", "md", "--lang", "id", "-o", "out.md",
+    ]);
+    assert_eq!(c.format, Some(Format::Md));
+    assert_eq!(c.lang, Lang::Id);
+    assert_eq!(c.output, Some(PathBuf::from("out.md")));
+    assert!(!c.wants_tui());
+    let mode = format!("{:?}", c.mode);
+    assert!(
+        mode.contains("Diff") && mode.contains("old.json") && mode.contains("new.json"),
+        "{mode}"
+    );
+    let c = command(&["diff", "--format", "json", "old.json", "new.json"]);
+    assert_eq!(c.format, Some(Format::Json));
+
+    rejected(&["diff"]);
+    rejected(&["diff", "old.json"]);
+    rejected(&["diff", "old.json", "new.json", "extra.json"]);
+    rejected(&["diff", "old.json", "new.json", "--format", "sarif"]);
+    rejected(&["diff", "old.json", "new.json", "--rules", "r.toml"]);
+    rejected(&["diff", "old.json", "new.json", "--shell-history"]);
+    rejected(&["diff", "old.json", "new.json", "--no-host"]);
+    rejected(&["diff", "old.json", "new.json", "--baseline", "b.json"]);
+    rejected(&["diff", "old.json", "new.json", "--fail-on", "high"]);
+    assert!(cli::HELP.contains("diff OLD NEW"));
+}
+
+#[test]
+fn windows_help_names_paths_and_diff() {
+    let help = zwei_tui::os::WINDOWS_HELP;
+    assert!(help.contains("`zwei paths`"), "{help}");
+    assert!(help.contains("`zwei diff`"), "{help}");
+    assert!(help.contains("--report"), "{help}");
+}
+
+#[test]
 fn no_host_is_only_for_zwei_without_a_command() {
     assert!(!command(&[]).no_host);
     let c = command(&["--no-host"]);
@@ -194,10 +262,16 @@ fn rejects_bad_arguments() {
             .to_string()
             .contains("not available")
     );
-    for sub in ["web", "paths", "attack"] {
+    for sub in ["web", "attack"] {
         let err = parse(&[sub]).unwrap_err().to_string();
         assert!(err.contains("not available"), "{sub}: {err}");
     }
+    // `zwei paths` needs at least one FILE and cannot write SARIF.
+    rejected(&["paths"]);
+    rejected(&["paths", "a.json", "--format", "sarif"]);
+    rejected(&["paths", "a.json", "--rules", "r.toml"]);
+    rejected(&["paths", "a.json", "--shell-history"]);
+    rejected(&["paths", "a.json", "--no-host"]);
     // SARIF is allowed for Code and for bare `zwei`.
     assert!(parse(&["code", ".", "--format", "sarif"]).is_ok());
     assert!(parse(&["--format", "sarif"]).is_ok());
@@ -401,6 +475,7 @@ fn saved_report(dir: &Dir, change: impl FnOnce(&mut Report)) -> PathBuf {
         finished_at: 2,
         findings: vec![finding],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec!["con\u{1b}text".into()],
         suppressed: vec![],
     };

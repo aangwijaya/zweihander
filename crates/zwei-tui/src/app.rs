@@ -13,10 +13,14 @@ use std::time::{Duration, Instant};
 
 use crate::ui::display_text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use zwei_core::attack::{
+    Question, SHOWN_FINDINGS, evidence_place, questions as owner_questions, supporting,
+};
 use zwei_core::score::hardening_score;
 use zwei_core::summary::{area_name, category_name, display_order};
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, Report, ScanEvent, Severity, Status, Target,
+    Area, AttackPath, Category, Confidence, Exposure, Finding, Lang, Report, ScanEvent, Severity,
+    Status, Target,
 };
 
 /// How long a toast stays on screen.
@@ -74,6 +78,7 @@ pub enum ViewKind {
     All,
     Outside,
     Inside,
+    AttackPaths,
     Area(Area),
     Category(Area, Category),
 }
@@ -97,6 +102,38 @@ pub struct ViewRow {
     pub fail: usize,
     /// Hardening Score, for Areas that have one.
     pub score: Option<u8>,
+}
+
+/// One logical line of the Attack Path Detail panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PathLine {
+    pub text: String,
+    /// Step index this line belongs to, when it is part of a step.
+    pub step: Option<usize>,
+    pub kind: PathLineKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathLineKind {
+    Normal,
+    Heading,
+    Step,
+    Finding,
+}
+
+/// What tells two paths of one kind apart: the part of the id after the kind,
+/// such as `postgres:web-01`.
+pub(crate) fn path_target(path: &AttackPath) -> &str {
+    path.id
+        .split_once(':')
+        .map_or(path.target_asset.as_str(), |(_, target)| target)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PathPopup {
+    /// Indices into `raw`/`items` of the step's supporting Findings.
+    findings: Vec<usize>,
+    pos: usize,
 }
 
 /// Rows of the FilterMenu.
@@ -155,12 +192,24 @@ pub struct App {
     detail_scroll: usize,
     /// Width the Detail text wraps at, from the last frame (0 before the first).
     detail_width: u16,
+    detail_height: u16,
     wide_detail_height: Option<u16>,
     /// The scanned repo as the header shows it (resolved, `~` for home), when
     /// this session scanned one; a saved Report keeps its own path.
     code_root: Option<String>,
     /// A live session with the Host Scanner: `R` rescans with sudo.
     sudo_rescan: bool,
+
+    /// Selected Attack Path in `report.attack_paths`.
+    path_selected: Option<usize>,
+    /// The selected path was opened; Up/Down choose a step.
+    path_open: bool,
+    /// Selected step of the open path.
+    step_selected: Option<usize>,
+    /// Detail popup showing a step's supporting Findings.
+    path_popup: Option<PathPopup>,
+    /// Language for "Questions for the owner".
+    lang: Lang,
 
     panel: Panel,
     mode: Mode,
@@ -200,9 +249,15 @@ impl App {
             sel_key: None,
             detail_scroll: 0,
             detail_width: 0,
+            detail_height: 0,
             wide_detail_height: None,
             code_root: None,
             sudo_rescan: false,
+            path_selected: None,
+            path_open: false,
+            step_selected: None,
+            path_popup: None,
+            lang: Lang::En,
             panel: Panel::Findings,
             mode: Mode::Normal,
             menu_row: 0,
@@ -226,6 +281,10 @@ impl App {
         self.scanning = true;
         self.scan_started = Some(Instant::now());
         self.mode = Mode::Normal;
+        self.path_selected = None;
+        self.path_open = false;
+        self.step_selected = None;
+        self.path_popup = None;
         self.refresh();
     }
 
@@ -313,9 +372,20 @@ impl App {
             self.push(f.clone());
         }
         self.targets = report.targets.clone();
+        let had_popup = self.path_popup.take().is_some();
         self.report = Some(report);
         self.scanning = false;
         self.scan_started = None;
+        self.path_selected = if self.attack_paths().is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.path_open = false;
+        self.step_selected = None;
+        if had_popup && self.mode == Mode::DetailPopup {
+            self.mode = Mode::Normal;
+        }
         self.refresh();
     }
 
@@ -336,6 +406,53 @@ impl App {
     /// The original Report, for export. `None` until [`App::finish`].
     pub fn report(&self) -> Option<&Report> {
         self.report.as_ref()
+    }
+
+    /// The Attack Paths stored in the Report, or an empty slice.
+    pub fn attack_paths(&self) -> &[AttackPath] {
+        self.report
+            .as_ref()
+            .map_or(&[][..], |r| r.attack_paths.as_slice())
+    }
+
+    /// Selected row of the Attack Path list.
+    pub fn path_selected(&self) -> Option<usize> {
+        self.path_selected
+    }
+
+    /// The selected Attack Path was opened and its steps can be chosen.
+    pub fn path_open(&self) -> bool {
+        self.path_open
+    }
+
+    /// Selected step of the open Attack Path.
+    pub fn step_selected(&self) -> Option<usize> {
+        self.step_selected
+    }
+
+    pub fn selected_path(&self) -> Option<&AttackPath> {
+        let index = self.path_selected?;
+        self.attack_paths().get(index)
+    }
+
+    /// True when the Detail panel shows an Attack Path rather than a Finding.
+    pub fn showing_path(&self) -> bool {
+        self.view == ViewKind::AttackPaths && self.path_popup.is_none()
+    }
+
+    /// "Questions for the owner" of the Report in the App language.
+    pub fn questions(&self) -> Vec<Question> {
+        self.report
+            .as_ref()
+            .map_or_else(Vec::new, |r| owner_questions(r, self.lang))
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang
     }
 
     /// Show `text` as a toast (control characters escaped).
@@ -432,7 +549,7 @@ impl App {
         self.selected
     }
     pub fn selected_finding(&self) -> Option<&Finding> {
-        self.selected_index().map(|i| &self.items[i])
+        self.detail_index().map(|i| &self.items[i])
     }
     /// Elapsed time since the current scan started, if it has.
     pub fn scan_elapsed(&self) -> Option<Duration> {
@@ -462,6 +579,13 @@ impl App {
         self.selected.and_then(|r| self.visible.get(r).copied())
     }
 
+    fn detail_index(&self) -> Option<usize> {
+        if let Some(popup) = &self.path_popup {
+            return popup.findings.get(popup.pos).copied();
+        }
+        self.selected_index()
+    }
+
     fn key_of(&self, i: usize) -> Key {
         let f = &self.items[i];
         let (file, line) = f
@@ -476,6 +600,7 @@ impl App {
             ViewKind::All => true,
             ViewKind::Outside => f.exposure.is_outside(),
             ViewKind::Inside => !f.exposure.is_outside(),
+            ViewKind::AttackPaths => false,
             ViewKind::Area(a) => f.area == a,
             ViewKind::Category(a, c) => f.area == a && f.category == c,
         }
@@ -512,6 +637,13 @@ impl App {
             row(ViewKind::All, 0, "All".into(), None),
             row(ViewKind::Outside, 0, "Outside".into(), None),
             row(ViewKind::Inside, 0, "Inside".into(), None),
+            ViewRow {
+                kind: ViewKind::AttackPaths,
+                depth: 0,
+                label: "Attack paths".into(),
+                fail: self.attack_paths().len(),
+                score: None,
+            },
         ];
         let areas: BTreeSet<Area> = self.items.iter().map(|f| f.area).collect();
         for area in areas {
@@ -550,6 +682,7 @@ impl App {
         let old_row = self.selected;
 
         self.fix_view();
+        self.fix_path_state();
         let mut idx: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i)).collect();
         let items = &self.items;
         match self.sort {
@@ -581,7 +714,7 @@ impl App {
         self.selected = new_row;
         self.sel_key = new_key;
         self.clamp_scroll();
-        if self.visible.is_empty() && self.mode == Mode::DetailPopup {
+        if self.mode == Mode::DetailPopup && self.path_popup.is_none() && self.visible.is_empty() {
             self.mode = Mode::Normal;
         }
     }
@@ -604,6 +737,33 @@ impl App {
         };
     }
 
+    fn fix_path_state(&mut self) {
+        let count = self.attack_paths().len();
+        if count == 0 {
+            self.path_selected = None;
+            self.path_open = false;
+            self.step_selected = None;
+            self.path_popup = None;
+            return;
+        }
+        let selected = self.path_selected.unwrap_or(0).min(count - 1);
+        self.path_selected = Some(selected);
+        let steps = self.attack_paths()[selected].steps.len();
+        if steps == 0 {
+            self.path_open = false;
+            self.step_selected = None;
+        } else if let Some(step) = self.step_selected {
+            self.step_selected = Some(step.min(steps - 1));
+        }
+        let stale_popup = self
+            .path_popup
+            .as_ref()
+            .is_some_and(|popup| popup.findings.iter().any(|&i| i >= self.items.len()));
+        if stale_popup {
+            self.path_popup = None;
+        }
+    }
+
     fn clamp_scroll(&mut self) {
         let max = self.detail_rows().saturating_sub(1);
         self.detail_scroll = self.detail_scroll.min(max);
@@ -611,7 +771,9 @@ impl App {
 
     /// Rows the Detail text takes once wrapped at the last drawn width.
     fn detail_rows(&self) -> usize {
-        if let Some(height) = self.wide_detail_height {
+        if !self.showing_path()
+            && let Some(height) = self.wide_detail_height
+        {
             return crate::ui::wide_detail(self, self.detail_width, height).len();
         }
         let width = usize::from(self.detail_width);
@@ -633,6 +795,49 @@ impl App {
         self.clamp_scroll();
     }
 
+    /// Record the height of the Detail panel, so the chosen step of an Attack
+    /// Path stays on the screen.
+    pub fn set_detail_height(&mut self, height: u16) {
+        self.detail_height = height;
+    }
+
+    /// The first and last row of `step` in the wrapped Detail of the path.
+    fn step_rows(&self, step: usize) -> Option<(usize, usize)> {
+        let width = usize::from(self.detail_width);
+        let mut row = 0;
+        let mut found: Option<(usize, usize)> = None;
+        for line in self.path_lines() {
+            let next = row + crate::ui::wrap(&line.text, width).len();
+            if line.step == Some(step) {
+                found = Some((found.map_or(row, |(first, _)| first), next - 1));
+            }
+            row = next;
+        }
+        found
+    }
+
+    /// Choose `step` of the open path and scroll only as far as needed to see it.
+    fn choose_step(&mut self, step: usize) {
+        self.path_open = true;
+        self.step_selected = Some(step);
+        let height = usize::from(self.detail_height);
+        let Some((first, last)) = self.step_rows(step) else {
+            return;
+        };
+        if first < self.detail_scroll {
+            self.detail_scroll = first;
+        } else if height > 0 && last >= self.detail_scroll + height {
+            self.detail_scroll = first.min(last + 1 - height);
+        }
+    }
+
+    /// Open the selected path at its first step, from the top.
+    fn open_path(&mut self) {
+        self.panel = Panel::Detail;
+        self.detail_scroll = 0;
+        self.choose_step(0);
+    }
+
     fn set_selected(&mut self, row: usize) {
         if self.visible.is_empty() {
             return;
@@ -651,8 +856,48 @@ impl App {
         }
     }
 
+    fn move_path(&mut self, delta: isize) {
+        let count = self.attack_paths().len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.path_selected.unwrap_or(0);
+        let next = cur.saturating_add_signed(delta).min(count - 1);
+        if next != cur || self.path_selected.is_none() {
+            self.path_selected = Some(next);
+            self.path_open = false;
+            self.step_selected = None;
+            self.detail_scroll = 0;
+        }
+    }
+
+    fn move_step(&mut self, delta: isize) {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let count = path.steps.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.step_selected.unwrap_or(0);
+        // Above the first step is the attacker, below the last one the missing
+        // control, the impact and "break here": there the keys scroll.
+        let below = self
+            .step_rows(cur)
+            .is_some_and(|(first, _)| first < self.detail_scroll);
+        if (cur == count - 1 && (delta > 0 || below)) || (cur == 0 && delta < 0) {
+            self.scroll(delta);
+            return;
+        }
+        let next = cur.saturating_add_signed(delta).min(count - 1);
+        self.choose_step(next);
+    }
+
     fn set_view(&mut self, view: ViewKind) {
         self.view = view;
+        self.path_open = false;
+        self.step_selected = None;
+        self.path_popup = None;
         self.refresh();
     }
 
@@ -711,6 +956,7 @@ impl App {
             KeyCode::Char('1') => self.set_view(ViewKind::All),
             KeyCode::Char('2') => self.set_view(ViewKind::Outside),
             KeyCode::Char('3') => self.set_view(ViewKind::Inside),
+            KeyCode::Char('4') => self.set_view(ViewKind::AttackPaths),
             KeyCode::Char('/') => self.mode = Mode::Search,
             KeyCode::Char('f') => {
                 self.mode = Mode::FilterMenu;
@@ -750,17 +996,24 @@ impl App {
             KeyCode::Tab => self.cycle_panel(true),
             KeyCode::BackTab => self.cycle_panel(false),
             KeyCode::Enter => self.enter(),
-            KeyCode::Esc => {
-                if !self.query.is_empty() {
-                    self.query.clear();
-                    self.refresh();
-                } else {
-                    self.panel_left();
-                }
-            }
+            KeyCode::Esc => self.escape_back(),
             _ => {}
         }
         Action::None
+    }
+
+    fn escape_back(&mut self) {
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.refresh();
+        } else if self.path_open {
+            self.path_open = false;
+            self.step_selected = None;
+            self.panel = Panel::Findings;
+            self.detail_scroll = 0;
+        } else {
+            self.panel_left();
+        }
     }
 
     fn edit_action(&mut self) -> Action {
@@ -781,7 +1034,11 @@ impl App {
     fn step(&mut self, delta: isize) {
         match self.panel {
             Panel::View => self.move_view(|cur, _| cur.saturating_add_signed(delta)),
+            Panel::Findings if self.view == ViewKind::AttackPaths => self.move_path(delta),
             Panel::Findings => self.move_selected(delta),
+            Panel::Detail if self.view == ViewKind::AttackPaths && self.path_open => {
+                self.move_step(delta);
+            }
             Panel::Detail => self.scroll(delta),
         }
     }
@@ -789,9 +1046,29 @@ impl App {
     fn jump(&mut self, end: bool) {
         match self.panel {
             Panel::View => self.move_view(|_, len| if end { len - 1 } else { 0 }),
+            Panel::Findings if self.view == ViewKind::AttackPaths => {
+                let count = self.attack_paths().len();
+                if count > 0 {
+                    self.path_selected = Some(if end { count - 1 } else { 0 });
+                    self.path_open = false;
+                    self.step_selected = None;
+                    self.detail_scroll = 0;
+                }
+            }
             Panel::Findings => {
                 let last = self.visible.len().saturating_sub(1);
                 self.set_selected(if end { last } else { 0 });
+            }
+            Panel::Detail if self.view == ViewKind::AttackPaths && self.path_open => {
+                let steps = self.selected_path().map_or(0, |p| p.steps.len());
+                if end && steps > 0 {
+                    self.choose_step(steps - 1);
+                    // The last page, not only the last row.
+                    let page = usize::from(self.detail_height).max(1);
+                    self.detail_scroll = self.detail_rows().saturating_sub(page);
+                } else if steps > 0 {
+                    self.open_path();
+                }
             }
             Panel::Detail => {
                 self.detail_scroll = if end {
@@ -809,6 +1086,11 @@ impl App {
     }
 
     fn panel_left(&mut self) {
+        if self.panel == Panel::Detail && self.path_open {
+            self.path_open = false;
+            self.step_selected = None;
+            self.detail_scroll = 0;
+        }
         self.panel = match self.panel {
             Panel::View | Panel::Findings => Panel::View,
             Panel::Detail => Panel::Findings,
@@ -828,9 +1110,34 @@ impl App {
             (Panel::Findings, true) | (Panel::View, false) => Panel::Detail,
             (Panel::Detail, true) | (Panel::Findings, false) => Panel::View,
         };
+        if self.panel != Panel::Detail {
+            self.path_open = false;
+            self.step_selected = None;
+        }
     }
 
     fn enter(&mut self) {
+        if self.view == ViewKind::AttackPaths {
+            match self.panel {
+                Panel::View | Panel::Findings => {
+                    if self.path_selected.is_some() {
+                        self.open_path();
+                    } else {
+                        self.panel = Panel::Findings;
+                    }
+                }
+                Panel::Detail => {
+                    if self.path_open {
+                        self.open_step_finding();
+                    } else if self.path_selected.is_some() {
+                        self.open_path();
+                    } else {
+                        self.notify("No Attack path to open");
+                    }
+                }
+            }
+            return;
+        }
         match self.panel {
             Panel::View => match self.view {
                 ViewKind::Area(a) => {
@@ -847,6 +1154,52 @@ impl App {
                 }
             }
         }
+    }
+
+    fn supporting_indices(&self, path_idx: usize, step_idx: usize) -> Vec<usize> {
+        let Some(report) = &self.report else {
+            return Vec::new();
+        };
+        let Some(path) = report.attack_paths.get(path_idx) else {
+            return Vec::new();
+        };
+        let Some(step) = path.steps.get(step_idx) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for fingerprint in &step.fingerprints {
+            let Some(finding) = supporting(report, path, fingerprint) else {
+                continue;
+            };
+            if let Some(index) = report
+                .findings
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, finding))
+                && !out.contains(&index)
+            {
+                out.push(index);
+            }
+        }
+        out
+    }
+
+    fn open_step_finding(&mut self) {
+        let Some(path) = self.path_selected else {
+            self.notify("No Attack path to open");
+            return;
+        };
+        let Some(step) = self.step_selected else {
+            self.notify("No step selected");
+            return;
+        };
+        let findings = self.supporting_indices(path, step);
+        if findings.is_empty() {
+            self.notify("No Finding for this step");
+            return;
+        }
+        self.path_popup = Some(PathPopup { findings, pos: 0 });
+        self.mode = Mode::DetailPopup;
+        self.detail_scroll = 0;
     }
 
     fn key_search(&mut self, key: KeyEvent, ctrl: bool) {
@@ -874,14 +1227,42 @@ impl App {
 
     fn key_popup(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => self.mode = Mode::Normal,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => self.close_detail_popup(),
             KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll(1),
             KeyCode::PageUp => self.scroll(-(PAGE as isize)),
             KeyCode::PageDown => self.scroll(PAGE as isize),
-            KeyCode::Char('n') => self.move_selected(1),
-            KeyCode::Char('N') => self.move_selected(-1),
+            KeyCode::Char('n') => self.popup_next(1),
+            KeyCode::Char('N') => self.popup_next(-1),
             _ => {}
+        }
+    }
+
+    fn close_detail_popup(&mut self) {
+        let from_path = self.path_popup.take().is_some();
+        self.mode = Mode::Normal;
+        if from_path {
+            self.panel = Panel::Detail;
+            self.detail_scroll = 0;
+            self.choose_step(self.step_selected.unwrap_or(0));
+        }
+    }
+
+    fn popup_next(&mut self, delta: isize) {
+        if let Some(popup) = &mut self.path_popup {
+            if popup.findings.is_empty() {
+                return;
+            }
+            let next = popup
+                .pos
+                .saturating_add_signed(delta)
+                .min(popup.findings.len() - 1);
+            if next != popup.pos {
+                popup.pos = next;
+                self.detail_scroll = 0;
+            }
+        } else {
+            self.move_selected(delta);
         }
     }
 
@@ -966,8 +1347,24 @@ impl App {
             (Mode::Normal | Mode::Search, Some(Panel::View)) => {
                 self.move_view(|cur, _| cur.saturating_add_signed(delta));
             }
-            (Mode::Normal | Mode::Search, Some(Panel::Findings)) => self.move_selected(delta),
-            (Mode::Normal | Mode::Search, Some(Panel::Detail)) => self.scroll(delta),
+            (Mode::Normal | Mode::Search, Some(Panel::Findings)) => {
+                if self.view == ViewKind::AttackPaths {
+                    self.move_path(delta);
+                } else {
+                    self.move_selected(delta);
+                }
+            }
+            (Mode::Normal | Mode::Search, Some(Panel::Detail)) => {
+                if self.view == ViewKind::AttackPaths && self.path_selected.is_some() {
+                    if self.path_open {
+                        self.move_step(delta);
+                    } else {
+                        self.scroll(delta);
+                    }
+                } else {
+                    self.scroll(delta);
+                }
+            }
             _ => {}
         }
     }
@@ -987,7 +1384,14 @@ impl App {
     /// Click on row `row` of the Findings table; a click on the selected row
     /// opens the detail popup.
     pub fn click_finding(&mut self, row: usize) {
-        if !matches!(self.mode, Mode::Normal | Mode::Search) || row >= self.visible.len() {
+        if !matches!(self.mode, Mode::Normal | Mode::Search) {
+            return;
+        }
+        if self.view == ViewKind::AttackPaths {
+            self.click_path(row);
+            return;
+        }
+        if row >= self.visible.len() {
             return;
         }
         self.panel = Panel::Findings;
@@ -995,6 +1399,42 @@ impl App {
             self.mode = Mode::DetailPopup;
         } else {
             self.set_selected(row);
+        }
+    }
+
+    /// Click on row `row` of the Attack Path list; clicking the selected path
+    /// opens it.
+    pub fn click_path(&mut self, row: usize) {
+        if !matches!(self.mode, Mode::Normal | Mode::Search) || row >= self.attack_paths().len() {
+            return;
+        }
+        self.panel = Panel::Findings;
+        if self.path_selected == Some(row) {
+            self.open_path();
+        } else {
+            self.path_selected = Some(row);
+            self.path_open = false;
+            self.step_selected = None;
+            self.detail_scroll = 0;
+        }
+    }
+
+    /// Click on step `row` of the open Attack Path.
+    pub fn click_step(&mut self, row: usize) {
+        if !matches!(self.mode, Mode::Normal | Mode::Search) {
+            return;
+        }
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        if row >= path.steps.len() {
+            return;
+        }
+        self.panel = Panel::Detail;
+        let already = self.path_open && self.step_selected == Some(row);
+        self.choose_step(row);
+        if already {
+            self.open_step_finding();
         }
     }
 
@@ -1008,7 +1448,11 @@ impl App {
     /// Click outside an open popup or menu: close it. True if one was open.
     pub fn close_popup(&mut self) -> bool {
         match self.mode {
-            Mode::DetailPopup | Mode::FilterMenu | Mode::ExportMenu | Mode::Help => {
+            Mode::DetailPopup => {
+                self.close_detail_popup();
+                true
+            }
+            Mode::FilterMenu | Mode::ExportMenu | Mode::Help => {
                 self.mode = Mode::Normal;
                 true
             }
@@ -1042,19 +1486,41 @@ impl App {
             ],
             Mode::Help => vec![("Esc", "close"), ("Ctrl+C", "quit")],
             Mode::Normal => {
-                let mut k = match self.panel {
-                    Panel::View => vec![("↑↓", "move"), ("→", "findings"), ("Enter", "open")],
-                    Panel::Findings => {
-                        vec![("↑↓", "move"), ("←", "view"), ("Enter", "detail")]
+                let paths = self.view == ViewKind::AttackPaths;
+                let mut k = if paths {
+                    if self.path_selected.is_none() {
+                        match self.panel {
+                            Panel::Findings => vec![("←", "view")],
+                            Panel::Detail => vec![("↑↓", "scroll"), ("←", "findings")],
+                            Panel::View => vec![("↑↓", "move"), ("→", "attack paths")],
+                        }
+                    } else if self.panel == Panel::Detail && self.path_open {
+                        vec![("↑↓", "step"), ("Enter", "finding"), ("Esc", "back")]
+                    } else if self.panel == Panel::Findings {
+                        vec![("↑↓", "path"), ("←", "view"), ("Enter", "open path")]
+                    } else if self.panel == Panel::Detail {
+                        vec![("↑↓", "scroll"), ("←", "paths"), ("Enter", "open path")]
+                    } else {
+                        vec![("↑↓", "move"), ("→", "attack paths"), ("Enter", "paths")]
                     }
-                    Panel::Detail => vec![("↑↓", "scroll"), ("←", "findings"), ("Enter", "popup")],
+                } else {
+                    match self.panel {
+                        Panel::View => vec![("↑↓", "move"), ("→", "findings"), ("Enter", "open")],
+                        Panel::Findings => {
+                            vec![("↑↓", "move"), ("←", "view"), ("Enter", "detail")]
+                        }
+                        Panel::Detail => {
+                            vec![("↑↓", "scroll"), ("←", "findings"), ("Enter", "popup")]
+                        }
+                    }
                 };
                 if !self.query.is_empty() {
                     k.push(("Esc", "clear search"));
                 }
-                if self
-                    .selected_index()
-                    .is_some_and(|i| self.raw[i].location.is_some())
+                if !paths
+                    && self
+                        .selected_index()
+                        .is_some_and(|i| self.raw[i].location.is_some())
                 {
                     k.push(("x", "edit"));
                 }
@@ -1069,12 +1535,10 @@ impl App {
                 if self.report.is_some() {
                     k.push(("e", "export"));
                 }
-                k.extend([
-                    ("/", "search"),
-                    ("f", "filter"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ]);
+                if !paths {
+                    k.extend([("/", "search"), ("f", "filter")]);
+                }
+                k.extend([("?", "help"), ("q", "quit")]);
                 k
             }
         }
@@ -1082,6 +1546,9 @@ impl App {
 
     /// `Findings 6/24`: shown / all in this View.
     pub fn findings_title(&self) -> String {
+        if self.view == ViewKind::AttackPaths {
+            return format!("Attack paths {}", self.attack_paths().len());
+        }
         let total = self
             .items
             .iter()
@@ -1096,6 +1563,7 @@ impl App {
             ViewKind::All => "All".into(),
             ViewKind::Outside => "Outside".into(),
             ViewKind::Inside => "Inside".into(),
+            ViewKind::AttackPaths => "Attack paths".into(),
             ViewKind::Area(a) => area_name(a).into(),
             ViewKind::Category(a, c) => format!("{} / {}", area_name(a), category_name(c)),
         }
@@ -1124,6 +1592,21 @@ impl App {
 
     /// Why the table is empty, with the keys that help; `None` when it is not.
     pub fn empty_reason(&self) -> Option<String> {
+        if self.view == ViewKind::AttackPaths {
+            if !self.attack_paths().is_empty() {
+                return None;
+            }
+            if self.scanning {
+                return Some("Waiting for results…".into());
+            }
+            return Some(match &self.report {
+                None => "No Attack paths: no Report yet".into(),
+                Some(r) if !r.findings.iter().any(|f| f.status == Status::Fail) => {
+                    "No Attack paths: there are no failed Findings".into()
+                }
+                Some(_) => "No Attack paths: no Rule links these Findings".into(),
+            });
+        }
         if !self.visible.is_empty() {
             return None;
         }
@@ -1148,9 +1631,142 @@ impl App {
         ))
     }
 
+    /// Logical lines of the selected Attack Path Detail (escaped).
+    pub(crate) fn path_lines(&self) -> Vec<PathLine> {
+        let Some(report) = &self.report else {
+            return Vec::new();
+        };
+        let Some(path) = self.selected_path() else {
+            return Vec::new();
+        };
+        let path_index = self.path_selected.unwrap_or(0);
+        let mut lines = Vec::new();
+        let mut push = |text: String, step: Option<usize>, kind: PathLineKind| {
+            lines.push(PathLine { text, step, kind });
+        };
+        push(
+            format!(
+                "Path {:02} · score {} · confidence {}",
+                path_index + 1,
+                path.score,
+                confidence_label(path.confidence).to_lowercase()
+            ),
+            None,
+            PathLineKind::Normal,
+        );
+        push(display_text(&path.title), None, PathLineKind::Step);
+        push(
+            format!("Target: {}", display_text(path_target(path))),
+            None,
+            PathLineKind::Normal,
+        );
+        push(String::new(), None, PathLineKind::Normal);
+
+        push("Attacker".into(), None, PathLineKind::Heading);
+        push(
+            format!("  {}", display_text(&path.attacker)),
+            None,
+            PathLineKind::Normal,
+        );
+        push(String::new(), None, PathLineKind::Normal);
+
+        push("Steps".into(), None, PathLineKind::Heading);
+        for (index, step) in path.steps.iter().enumerate() {
+            let selected = self.path_open && self.step_selected == Some(index);
+            let marker = if selected { "▶" } else { "●" };
+            push(
+                format!("{marker} {}. {}", index + 1, display_text(&step.text)),
+                Some(index),
+                PathLineKind::Step,
+            );
+            push(
+                format!(
+                    "    {} · {}",
+                    display_text(&step.technique),
+                    display_text(&step.gains)
+                ),
+                Some(index),
+                PathLineKind::Normal,
+            );
+            for fingerprint in step.fingerprints.iter().take(SHOWN_FINDINGS) {
+                match supporting(report, path, fingerprint) {
+                    Some(finding) => {
+                        let place = if let Some(location) = &finding.location {
+                            format!("{}:{}", display_text(&location.file), location.line)
+                        } else if let Some(place) = evidence_place(finding) {
+                            display_text(place)
+                        } else {
+                            "no location".into()
+                        };
+                        push(
+                            format!("    Finding: {} at {}", display_text(&finding.title), place),
+                            Some(index),
+                            PathLineKind::Finding,
+                        );
+                    }
+                    None => push(
+                        "    Finding: hidden by baseline".into(),
+                        Some(index),
+                        PathLineKind::Finding,
+                    ),
+                }
+            }
+            let more = step.fingerprints.len().saturating_sub(SHOWN_FINDINGS);
+            if more > 0 {
+                push(
+                    format!("    … and {more} more: Enter, then n"),
+                    Some(index),
+                    PathLineKind::Finding,
+                );
+            }
+            if index + 1 < path.steps.len() {
+                push("│".into(), Some(index), PathLineKind::Normal);
+            }
+        }
+        push(String::new(), None, PathLineKind::Normal);
+
+        push("Missing control".into(), None, PathLineKind::Heading);
+        push(
+            format!("  {}", display_text(&path.missing_control)),
+            None,
+            PathLineKind::Normal,
+        );
+        push(String::new(), None, PathLineKind::Normal);
+
+        push("Impact".into(), None, PathLineKind::Heading);
+        push(
+            format!("  {}", display_text(&path.impact)),
+            None,
+            PathLineKind::Normal,
+        );
+        push(String::new(), None, PathLineKind::Normal);
+
+        push("Break here".into(), None, PathLineKind::Heading);
+        push(
+            format!("  {}", display_text(&path.break_here)),
+            None,
+            PathLineKind::Normal,
+        );
+        if !path.assumptions.is_empty() {
+            push(String::new(), None, PathLineKind::Normal);
+            push("Assumptions".into(), None, PathLineKind::Heading);
+            for assumption in &path.assumptions {
+                push(
+                    format!("  {}", display_text(assumption)),
+                    None,
+                    PathLineKind::Normal,
+                );
+            }
+        }
+        lines
+    }
+
     /// Lines of the Detail panel for the selected Finding (escaped).
     pub fn detail_lines(&self) -> Vec<String> {
-        let Some(i) = self.selected_index() else {
+        if self.showing_path() {
+            return self.path_lines().into_iter().map(|l| l.text).collect();
+        }
+        let Some(i) = self.detail_index() else {
             return Vec::new();
         };
         let f = &self.items[i];

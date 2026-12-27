@@ -1,0 +1,6 @@
+services:
+  db:
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256 # FAKE
+      MYSQL_ALLOW_EMPTY_PASSWORD: "" # FAKE
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes" # FAKE

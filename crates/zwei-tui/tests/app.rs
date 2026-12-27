@@ -3,14 +3,17 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use zwei_core::fingerprint::Matched;
 use zwei_core::summary::display_order;
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, HostInfo, HttpEvidence, Location, Report,
-    ScanEvent, Severity, Status, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Exposure, Finding, HostInfo, HttpEvidence,
+    Lang, Location, Report, ScanEvent, Severity, Status, Target,
 };
 use zwei_tui::app::{
     Action, App, ExportFormat, FILTER_ROWS, Mode, PAGE, Panel, SortMode, ViewKind,
 };
+use zwei_tui::context::Context;
+use zwei_tui::paths;
 
 const SEVS: [Severity; 5] = [
     Severity::Info,
@@ -87,6 +90,7 @@ fn finding(i: usize) -> Finding {
         owasp: vec![],
         cvss: None,
         needs_root: false,
+        service: None,
     }
 }
 
@@ -104,6 +108,7 @@ fn report(findings: Vec<Finding>) -> Report {
         finished_at: 2,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }
@@ -237,6 +242,8 @@ fn view_panel_selects_view_and_toggles_areas() {
     press(&mut app, KeyCode::Up);
     assert_eq!(app.view(), ViewKind::All);
     ch(&mut app, '3');
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.view(), ViewKind::Area(Area::Code));
     // Enter on an Area opens it, and shows its Categories.
@@ -768,12 +775,13 @@ fn drive_filters(app: &mut App, view: usize, sev: usize, conf: usize, pass: bool
 #[test]
 fn every_filter_combination_matches_a_plain_filter() {
     let all = data(60);
-    // View rows: All, Outside, Inside, Code, Coding Agents.
+    // View rows: All, Outside, Inside, Attack paths, Code, Coding Agents.
     type ViewPred = Box<dyn Fn(&Finding) -> bool>;
-    let views: [ViewPred; 5] = [
+    let views: [ViewPred; 6] = [
         Box::new(|_| true),
         Box::new(|f| f.exposure.is_outside()),
         Box::new(|f| !f.exposure.is_outside()),
+        Box::new(|_| false),
         Box::new(|f| f.area == Area::Code),
         Box::new(|f| f.area == Area::CodingAgents),
     ];
@@ -817,7 +825,7 @@ fn every_filter_combination_matches_a_plain_filter() {
             }
         }
     }
-    assert_eq!(combos, 5 * 5 * 4 * 2 * 5);
+    assert_eq!(combos, 6 * 5 * 4 * 2 * 5);
     assert!(nonempty > 100, "the data must exercise non-empty results");
 }
 
@@ -1669,4 +1677,422 @@ fn click_outside_closes_every_popup() {
     assert_eq!(app.mode(), Mode::Search);
     assert!(!app.close_popup());
     assert_eq!(app.mode(), Mode::Search, "search is not a popup");
+}
+
+// ------------------------------------------------------- M7P.4 paths
+
+fn path(i: usize) -> AttackPath {
+    AttackPath {
+        id: format!("path-{i}"),
+        entry: Exposure::Internet,
+        target_asset: "asset".into(),
+        title: format!("Attack path title {i}"),
+        attacker: format!("Attacker {i}"),
+        missing_control: format!("Missing control {i}"),
+        impact: format!("Impact {i}"),
+        steps: vec![
+            AttackStep {
+                fingerprints: vec![],
+                gains: "cred.secret".into(),
+                technique: "T1552.001".into(),
+                text: format!("First step {i}"),
+            },
+            AttackStep {
+                fingerprints: vec![],
+                gains: "db.data".into(),
+                technique: "T1213.006".into(),
+                text: format!("Second step {i}"),
+            },
+        ],
+        score: 80u8.saturating_sub(i as u8),
+        confidence: if i.is_multiple_of(2) {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        },
+        break_here: format!("Break here {i}"),
+        assumptions: vec![],
+        needs_manual_pentest: false,
+    }
+}
+
+fn paths_report(count: usize, findings: Vec<Finding>) -> Report {
+    let mut r = report(findings);
+    r.attack_paths = (0..count).map(path).collect();
+    r
+}
+
+fn shown_paths(count: usize) -> App {
+    let mut app = App::new();
+    app.finish(paths_report(count, data(4)));
+    app
+}
+
+#[test]
+fn attack_paths_row_count_key_and_empty_reason() {
+    let mut app = loaded(data(4));
+    ch(&mut app, '4');
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+    let row = app
+        .view_rows()
+        .into_iter()
+        .find(|r| r.kind == ViewKind::AttackPaths)
+        .expect("Attack paths row");
+    assert_eq!(row.label, "Attack paths");
+    assert_eq!(row.fail, 0);
+    assert_eq!(app.attack_paths().len(), 0);
+    let reason = app.empty_reason().expect("empty reason");
+    assert!(reason.contains("No Attack paths"), "{reason}");
+
+    app.finish(paths_report(3, data(2)));
+    let row = app
+        .view_rows()
+        .into_iter()
+        .find(|r| r.kind == ViewKind::AttackPaths)
+        .unwrap();
+    assert_eq!(row.fail, 3);
+    assert_eq!(app.attack_paths().len(), 3);
+    assert_eq!(app.empty_reason(), None);
+    assert_eq!(app.path_selected(), Some(0));
+}
+
+#[test]
+fn search_and_filters_do_not_hide_paths() {
+    let mut app = shown_paths(2);
+    ch(&mut app, '4');
+    ch(&mut app, '/');
+    type_str(&mut app, "no-such-text");
+    press(&mut app, KeyCode::Enter);
+    ch(&mut app, 'f');
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+    assert_eq!(app.visible_count(), 0);
+    assert_eq!(app.attack_paths().len(), 2);
+    assert_eq!(app.empty_reason(), None);
+    assert_eq!(app.path_selected(), Some(0));
+    let lines = app.detail_lines().join("\n");
+    assert!(lines.contains("Attack path title 0"), "{lines}");
+}
+
+#[test]
+fn path_enter_steps_popup_next_and_escape_levels() {
+    let alpha = Finding::new(
+        "secrets.github_pat",
+        Area::Code,
+        Category::Secrets,
+        Severity::Critical,
+        Exposure::Internet,
+        "Alpha token",
+    )
+    .describe("desc")
+    .fix("fix")
+    .place(Location {
+        file: "src/a.ts".into(),
+        line: 2,
+        column: 1,
+        snippet: vec![],
+    })
+    .matched(Matched::Plain("alpha-key"))
+    .fail();
+    let beta = Finding::new(
+        "secrets.github_pat",
+        Area::Code,
+        Category::Secrets,
+        Severity::Critical,
+        Exposure::Internet,
+        "Beta token",
+    )
+    .describe("desc")
+    .fix("fix")
+    .place(Location {
+        file: "src/b.ts".into(),
+        line: 3,
+        column: 1,
+        snippet: vec![],
+    })
+    .matched(Matched::Plain("beta-key"))
+    .fail();
+    let mut r = report(vec![alpha, beta]);
+    r.attack_paths = paths::build(std::slice::from_ref(&r), &Context::default(), Lang::En);
+    assert_eq!(r.attack_paths.len(), 1);
+    let mut app = App::new();
+    app.finish(r);
+
+    ch(&mut app, '4');
+    assert_eq!(app.path_selected(), Some(0));
+    assert!(!app.path_open());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.panel(), Panel::Detail);
+    assert!(app.path_open());
+    assert_eq!(app.step_selected(), Some(0));
+    let detail = app.detail_lines().join("\n");
+    assert!(detail.contains("Attacker"), "{detail}");
+    assert!(detail.contains("Steps"), "{detail}");
+    assert!(detail.contains("Missing control"), "{detail}");
+    assert!(detail.contains("Impact"), "{detail}");
+    assert!(detail.contains("Break here"), "{detail}");
+    assert!(detail.contains("Alpha token"), "{detail}");
+    assert!(detail.contains("Beta token"), "{detail}");
+    assert!(detail.contains("src/a.ts:2"), "{detail}");
+    assert!(detail.contains("src/b.ts:3"), "{detail}");
+
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.step_selected(), Some(1));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.step_selected(), Some(0));
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.mode(), Mode::DetailPopup);
+    let first = selected_title(&app).expect("first supporting Finding");
+    assert!(first == "Alpha token" || first == "Beta token", "{first}");
+    ch(&mut app, 'n');
+    let next = selected_title(&app).expect("next supporting Finding");
+    assert_ne!(next, first);
+    assert!(next == "Alpha token" || next == "Beta token", "{next}");
+    ch(&mut app, 'N');
+    assert_eq!(selected_title(&app).as_deref(), Some(first.as_str()));
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.mode(), Mode::Normal);
+    assert_eq!(app.panel(), Panel::Detail);
+    assert!(app.path_open());
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.panel(), Panel::Findings);
+    assert!(!app.path_open());
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.panel(), Panel::View);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+
+    // A narrative step without supporting Findings opens no popup.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.path_open());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.step_selected(), Some(1));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.mode(), Mode::Normal);
+    assert!(app.toast().is_some());
+}
+
+#[test]
+fn path_selection_moves_and_clamps() {
+    let mut app = shown_paths(3);
+    ch(&mut app, '4');
+    assert_eq!(app.path_selected(), Some(0));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.path_selected(), Some(1));
+    ch(&mut app, 'j');
+    assert_eq!(app.path_selected(), Some(2));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.path_selected(), Some(2));
+    ch(&mut app, 'g');
+    assert_eq!(app.path_selected(), Some(0));
+    ch(&mut app, 'G');
+    assert_eq!(app.path_selected(), Some(2));
+}
+
+#[test]
+fn host_path_uses_evidence_place_without_location() {
+    let docker = Finding::new(
+        "network.exposed_services",
+        Area::Host,
+        Category::Network,
+        Severity::Critical,
+        Exposure::Internet,
+        "Docker API listens without TLS",
+    )
+    .subject(None, "tcp 0.0.0.0:2375")
+    .evidence("tcp 0.0.0.0:2375 (Docker API): exposed")
+    .service("docker_api")
+    .fail();
+    let mut r = report(vec![docker]);
+    let host_target = Target::Host(HostInfo {
+        hostname: "web-01".into(),
+        os: "Linux".into(),
+        kernel: "6.1".into(),
+        euid: 0,
+    });
+    r.targets = vec![host_target];
+    r.attack_paths = paths::build(std::slice::from_ref(&r), &Context::default(), Lang::En);
+    assert_eq!(r.attack_paths.len(), 1);
+    assert_eq!(r.attack_paths[0].id, "docker_api_to_root:web-01");
+    let mut app = App::new();
+    app.finish(r);
+    ch(&mut app, '4');
+    let detail = app.detail_lines().join("\n");
+    assert!(
+        detail.contains("tcp 0.0.0.0:2375 (Docker API): exposed"),
+        "{detail}"
+    );
+    for want in [
+        "Attacker",
+        "Steps",
+        "Missing control",
+        "Impact",
+        "Break here",
+        "Connect to the Docker API without TLS verification.",
+        "Mount the host filesystem in the container and take root on the host.",
+    ] {
+        assert!(detail.contains(want), "{want:?} missing from {detail}");
+    }
+    assert_eq!(
+        app.selected_path().map(|p| p.id.as_str()),
+        Some("docker_api_to_root:web-01")
+    );
+}
+
+#[test]
+fn two_databases_with_one_password_open_the_mongodb_finding() {
+    let key = "example";
+    let place = |line| Location {
+        file: "docker-compose.yml".into(),
+        line,
+        column: 1,
+        snippet: vec![],
+    };
+    let postgres = Finding::new(
+        "config.default_credentials",
+        Area::Code,
+        Category::Config,
+        Severity::High,
+        Exposure::Internet,
+        "Postgres default password",
+    )
+    .place(place(7))
+    .matched(Matched::Plain(key))
+    .service("postgres")
+    .fail();
+    let mongodb = Finding::new(
+        "config.default_credentials",
+        Area::Code,
+        Category::Config,
+        Severity::High,
+        Exposure::Internet,
+        "MongoDB default password",
+    )
+    .place(place(8))
+    .matched(Matched::Plain(key))
+    .service("mongodb")
+    .fail();
+    assert_eq!(postgres.fingerprint, mongodb.fingerprint);
+    let port = Finding::new(
+        "config.compose_db_port_public",
+        Area::Code,
+        Category::Config,
+        Severity::Medium,
+        Exposure::Internet,
+        "MongoDB port public",
+    )
+    .place(place(2))
+    .matched(Matched::Plain("27017:27017"))
+    .service("mongodb")
+    .fail();
+    let mut r = report(vec![postgres, mongodb, port]);
+    r.attack_paths = paths::build(std::slice::from_ref(&r), &Context::default(), Lang::En);
+    assert_eq!(
+        r.attack_paths
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["db_password_to_data:mongodb"]
+    );
+    let mut app = App::new();
+    app.finish(r);
+    ch(&mut app, '4');
+    press(&mut app, KeyCode::Enter);
+    assert!(app.path_open());
+    let detail = app.detail_lines().join("\n");
+    assert!(detail.contains("MongoDB default password"), "{detail}");
+    assert!(detail.contains("docker-compose.yml:8"), "{detail}");
+    assert!(!detail.contains("Postgres default password"), "{detail}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.mode(), Mode::DetailPopup);
+    assert_eq!(
+        selected_title(&app).as_deref(),
+        Some("MongoDB default password")
+    );
+}
+
+#[test]
+fn stored_report_paths_are_shown_without_rebuilding() {
+    let mut r = report(vec![]);
+    r.attack_paths = vec![path(0)];
+    let mut app = App::new();
+    app.finish(r);
+    ch(&mut app, '4');
+    assert_eq!(app.attack_paths().len(), 1);
+    assert_eq!(app.attack_paths()[0].title, "Attack path title 0");
+    assert!(app.detail_lines().iter().any(|l| l.contains("Attacker 0")));
+}
+
+#[test]
+fn path_text_from_a_hostile_report_is_escaped() {
+    let mut hostile = path(0);
+    hostile.title = format!("T{BAD}");
+    hostile.attacker = format!("A{BAD}");
+    hostile.missing_control = format!("M{BAD}");
+    hostile.impact = format!("I{BAD}");
+    hostile.break_here = format!("B{BAD}");
+    hostile.steps[0].text = format!("S{BAD}");
+    hostile.assumptions = vec![format!("As{BAD}")];
+    let mut f = finding(1);
+    f.title = format!("F{BAD}");
+    f.status = Status::Fail;
+    let original = paths_report(0, vec![f]);
+    let mut original = original;
+    original.attack_paths = vec![hostile];
+    let mut app = App::new();
+    app.finish(original.clone());
+    ch(&mut app, '4');
+    for line in app.detail_lines() {
+        assert!(is_clean(&line), "{line:?}");
+    }
+    assert!(app.detail_lines().iter().any(|l| l.contains("\\u{1B}")));
+    assert_eq!(app.report(), Some(&original), "Report stays untouched");
+}
+
+#[test]
+fn footer_shows_only_keys_that_work_in_attack_paths() {
+    let mut app = shown_paths(1);
+    ch(&mut app, '4');
+    let hints = |a: &App| {
+        a.key_hints()
+            .into_iter()
+            .map(|(k, d)| format!("{k} {d}"))
+            .collect::<Vec<_>>()
+    };
+    let list = hints(&app);
+    assert!(list.iter().any(|h| h.contains("open path")), "{list:?}");
+    assert!(!list.iter().any(|h| h.contains("detail")), "{list:?}");
+    assert!(!list.iter().any(|h| h.contains("edit")), "{list:?}");
+    press(&mut app, KeyCode::Enter);
+    let steps = hints(&app);
+    assert!(steps.iter().any(|h| h.contains("step")), "{steps:?}");
+    assert!(steps.iter().any(|h| h.contains("finding")), "{steps:?}");
+    assert!(steps.iter().any(|h| h.contains("back")), "{steps:?}");
+    assert!(!steps.iter().any(|h| h.contains("detail")), "{steps:?}");
+    assert!(!steps.iter().any(|h| h.contains("edit")), "{steps:?}");
+}
+
+#[test]
+fn path_questions_come_from_the_shared_helper() {
+    let mut c = finding(1);
+    c.status = Status::Fail;
+    c.assumptions = vec!["repo is public".into()];
+    let mut r = paths_report(1, vec![c]);
+    r.attack_paths[0].assumptions = vec!["this repo runs on this host".into()];
+    let mut app = App::new();
+    app.finish(r.clone());
+    let got = app.questions();
+    let want = zwei_core::attack::questions(&r, Lang::En);
+    assert_eq!(got, want);
+    assert!(got.iter().any(|q| q.assumption == "repo is public"));
+    assert!(
+        got.iter()
+            .any(|q| q.assumption == "this repo runs on this host")
+    );
 }

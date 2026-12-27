@@ -22,8 +22,8 @@ use zwei_core::text::escape_invisible;
 use zwei_core::{Coverage, CoverageState, Finding, Lang, Severity, Status, Target};
 
 use crate::app::{
-    App, Mode, Panel, SortMode, ViewRow, confidence_label, exposure_label, severity_label,
-    status_label,
+    App, Mode, Panel, PathLineKind, SortMode, ViewKind, ViewRow, confidence_label, exposure_label,
+    path_target, severity_label, status_label,
 };
 use crate::theme;
 
@@ -44,8 +44,12 @@ const SCROLLBAR_WIDTH: u16 = 1;
 pub enum Hit {
     /// A row of the View panel, index into `App::view_rows()`.
     View(usize),
-    /// A data row of the Findings table, index into `App::visible()`.
+    /// A row of the Findings table, index into `App::visible()`.
     Finding(usize),
+    /// A row of the Attack Path list, index into `App::attack_paths()`.
+    Path(usize),
+    /// A step of the open Attack Path, index into its steps.
+    Step(usize),
     /// The Detail panel.
     Detail,
     /// Anywhere else: borders, header, gutters, the button bar.
@@ -67,6 +71,9 @@ pub struct Areas {
     pub(crate) wide_detail_height: Option<u16>,
     view_offset: usize,
     view_rows: Vec<Rect>,
+    path_offset: usize,
+    path_rows: Vec<Rect>,
+    step_rows: Vec<(usize, Rect)>,
     findings_offset: usize,
     findings_rows: Vec<Rect>,
     popup: Option<Rect>,
@@ -117,9 +124,19 @@ impl Areas {
                 return Some(Hit::View(self.view_offset + i));
             }
         }
+        for (i, rect) in self.path_rows.iter().enumerate() {
+            if rect.contains(pos) {
+                return Some(Hit::Path(self.path_offset + i));
+            }
+        }
         for (i, rect) in self.findings_rows.iter().enumerate() {
             if rect.contains(pos) {
                 return Some(Hit::Finding(self.findings_offset + i));
+            }
+        }
+        for &(step, rect) in &self.step_rows {
+            if rect.contains(pos) {
+                return Some(Hit::Step(step));
             }
         }
         if self
@@ -197,12 +214,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
 
     let show_area = findings_area.width >= 70;
     let (view_offset, view_row_rects) = render_view(frame, view_area, app);
-    let (findings_offset, findings_row_rects) = if wide {
-        render_wide_findings(frame, findings_area, app)
-    } else {
-        render_findings(frame, findings_area, app, show_area)
-    };
-    let detail_rect = render_detail(frame, detail_area, app, wide);
+    let (findings_offset, findings_row_rects, path_offset, path_row_rects) =
+        if app.view() == ViewKind::AttackPaths {
+            let (offset, rows) = render_paths(frame, findings_area, app);
+            (0, Vec::new(), offset, rows)
+        } else if wide {
+            let (offset, rows) = render_wide_findings(frame, findings_area, app);
+            (offset, rows, 0, Vec::new())
+        } else {
+            let (offset, rows) = render_findings(frame, findings_area, app, show_area);
+            (offset, rows, 0, Vec::new())
+        };
+    let (detail_rect, step_rows) = render_detail(frame, detail_area, app, wide);
     render_key_bar(frame, keys, app);
 
     let popup = render_popup(frame, size, app);
@@ -224,6 +247,9 @@ pub fn draw(frame: &mut Frame, app: &App) -> Areas {
         },
         view_offset,
         view_rows: view_row_rects,
+        path_offset,
+        path_rows: path_row_rects,
+        step_rows,
         findings_offset,
         findings_rows: findings_row_rects,
         popup,
@@ -658,12 +684,12 @@ fn render_view(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
 }
 
 fn view_row_line(row: &ViewRow, selected: bool, width: u16, wide: Option<&App>) -> Line<'static> {
-    use crate::app::ViewKind;
     if let Some(app) = wide {
         let prefix = match row.kind {
             ViewKind::All => "1 ",
             ViewKind::Outside => "2 ",
             ViewKind::Inside => "3 ",
+            ViewKind::AttackPaths => "4 ",
             ViewKind::Area(a) if app.is_open(a) => "− ",
             ViewKind::Area(_) => "+ ",
             ViewKind::Category(_, _) => "  ",
@@ -683,6 +709,13 @@ fn view_row_line(row: &ViewRow, selected: bool, width: u16, wide: Option<&App>) 
         return Line::styled(format!("{label}{pad}{right}"), style);
     }
     let indent = if row.depth > 0 { "  " } else { "" };
+    let prefix = match row.kind {
+        ViewKind::All => "1 ",
+        ViewKind::Outside => "2 ",
+        ViewKind::Inside => "3 ",
+        ViewKind::AttackPaths => "4 ",
+        _ => "",
+    };
     let count = row.fail.to_string();
     let score = row.score.map(|s| s.to_string());
 
@@ -690,7 +723,7 @@ fn view_row_line(row: &ViewRow, selected: bool, width: u16, wide: Option<&App>) 
     let label_max = (width as usize)
         .saturating_sub(right_width)
         .saturating_sub(1);
-    let label = truncate(&format!("{indent}{}", row.label), label_max);
+    let label = truncate(&format!("{indent}{prefix}{}", row.label), label_max);
     let label_width = width_of(&label);
     let pad = (width as usize).saturating_sub(1 + label_width + right_width);
 
@@ -803,6 +836,75 @@ fn render_wide_findings(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec
         hits.push(rect);
     }
     (offset, hits)
+}
+
+fn render_paths(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<Rect>) {
+    let focused = app.panel() == Panel::Findings;
+    let block = panel_block(&app.findings_title(), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return (0, Vec::new());
+    }
+    if let Some(reason) = app.empty_reason() {
+        frame.render_widget(
+            Paragraph::new(reason).style(Style::new().fg(theme::MUTED)),
+            inner,
+        );
+        return (0, Vec::new());
+    }
+    let paths = app.attack_paths();
+    let count = paths.len();
+    let selected = app
+        .path_selected()
+        .unwrap_or(0)
+        .min(count.saturating_sub(1));
+    let header = Line::styled(
+        truncate(
+            &format!("  {:>2}  Score  Confidence  Target · title", "#"),
+            inner.width as usize,
+        ),
+        theme::muted_style(),
+    );
+    frame.render_widget(header, Rect::new(inner.x, inner.y, inner.width, 1));
+    let capacity = usize::from(inner.height.saturating_sub(1));
+    let offset = selected
+        .saturating_sub(capacity / 2)
+        .min(count.saturating_sub(capacity));
+    let number_width = count.to_string().len().max(2);
+    let mut rects = Vec::new();
+    for (j, path) in paths.iter().skip(offset).take(capacity).enumerate() {
+        let index = offset + j;
+        let is_selected = index == selected;
+        let y = inner.y + 1 + j as u16;
+        let rect = Rect::new(inner.x, y, inner.width, 1);
+        let marker = if is_selected { "▶" } else { " " };
+        let confidence = confidence_label(path.confidence).to_lowercase();
+        let prefix = format!(
+            "{marker} {:>number_width$}  {:>5}  {:<10}  ",
+            index + 1,
+            path.score,
+            confidence
+        );
+        let line = format!(
+            "{prefix}{} · {}",
+            display_text(path_target(path)),
+            display_text(&path.title)
+        );
+        let style = if is_selected && focused {
+            theme::selected_style().fg(ratatui::style::Color::White)
+        } else if is_selected {
+            theme::selected_style()
+        } else {
+            Style::new().fg(theme::TEXT)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(truncate(&line, inner.width as usize), style)),
+            rect,
+        );
+        rects.push(rect);
+    }
+    (offset, rects)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1133,13 +1235,26 @@ pub(crate) fn wide_detail(app: &App, width: u16, height: u16) -> Vec<Line<'stati
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_detail(frame: &mut Frame, area: Rect, app: &App, wide: bool) -> Rect {
+fn render_detail(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    wide: bool,
+) -> (Rect, Vec<(usize, Rect)>) {
     let focused = app.panel() == Panel::Detail;
-    let title = app
-        .selected()
-        .map_or_else(|| "Detail".to_owned(), |i| format!("Detail {:02}", i + 1));
+    let title = if app.showing_path() {
+        app.path_selected().map_or_else(
+            || "Attack path".to_owned(),
+            |i| format!("Path {:02}", i + 1),
+        )
+    } else {
+        app.selected()
+            .map_or_else(|| "Detail".to_owned(), |i| format!("Detail {:02}", i + 1))
+    };
     let mut block = panel_block(&title, focused);
-    if let Some(assumption) = app.selected_finding().and_then(|f| f.assumptions.first()) {
+    if !app.showing_path()
+        && let Some(assumption) = app.selected_finding().and_then(|f| f.assumptions.first())
+    {
         block = block.title_bottom(
             Line::styled(
                 format!("Assumption: {assumption}"),
@@ -1153,7 +1268,19 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App, wide: bool) -> Rect {
     draw_detail_body(frame, inner, app, wide)
 }
 
-fn draw_detail_body(frame: &mut Frame, mut inner: Rect, app: &App, wide: bool) -> Rect {
+fn draw_detail_body(
+    frame: &mut Frame,
+    mut inner: Rect,
+    app: &App,
+    wide: bool,
+) -> (Rect, Vec<(usize, Rect)>) {
+    if app.showing_path() {
+        if wide {
+            inner.x += 1;
+            inner.width = inner.width.saturating_sub(2);
+        }
+        return draw_path_detail(frame, inner, app);
+    }
     let lines = if wide {
         inner.x += 1;
         inner.width -= 2;
@@ -1173,7 +1300,51 @@ fn draw_detail_body(frame: &mut Frame, mut inner: Rect, app: &App, wide: bool) -
         .style(Style::new().fg(theme::TEXT)),
         inner,
     );
-    inner
+    (inner, Vec::new())
+}
+
+fn draw_path_detail(frame: &mut Frame, inner: Rect, app: &App) -> (Rect, Vec<(usize, Rect)>) {
+    if inner.width == 0 || inner.height == 0 {
+        return (inner, Vec::new());
+    }
+    let width = usize::from(inner.width);
+    let selected_step = app.step_selected();
+    let open = app.path_open();
+    let mut rows: Vec<(Line<'static>, Option<usize>)> = Vec::new();
+    for line in app.path_lines() {
+        let style = match line.kind {
+            PathLineKind::Heading => Style::new().fg(theme::ACCENT),
+            PathLineKind::Step => {
+                if line.step.is_none() {
+                    Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)
+                } else if open && line.step == selected_step {
+                    theme::selected_style().fg(ratatui::style::Color::White)
+                } else {
+                    Style::new().fg(theme::TEXT)
+                }
+            }
+            PathLineKind::Finding => theme::muted_style(),
+            PathLineKind::Normal => Style::new().fg(theme::TEXT),
+        };
+        for row in wrap(&line.text, width) {
+            rows.push((Line::styled(row, style), line.step));
+        }
+    }
+    let start = app.detail_scroll().min(rows.len().saturating_sub(1));
+    let mut step_rects = Vec::new();
+    for (offset, (line, step)) in rows
+        .into_iter()
+        .skip(start)
+        .take(usize::from(inner.height))
+        .enumerate()
+    {
+        let rect = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
+        frame.render_widget(line, rect);
+        if let Some(step) = step {
+            step_rects.push((step, rect));
+        }
+    }
+    (inner, step_rects)
 }
 
 fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
@@ -1202,11 +1373,12 @@ fn render_key_bar(frame: &mut Frame, area: Rect, app: &App) {
                 .map(|(k, d)| format!("{k} {d}"))
                 .collect::<Vec<_>>()
                 .join("  ");
-            let summary = format!(
-                "  {keys}   {} · {} Findings",
-                app.filter_label(),
-                app.visible_count()
-            );
+            let count = if app.view() == ViewKind::AttackPaths {
+                app.attack_paths().len().to_string()
+            } else {
+                format!("{} Findings", app.visible_count())
+            };
+            let summary = format!("  {keys}   {} · {count}", app.filter_label());
             frame.render_widget(
                 Paragraph::new(summary)
                     .style(theme::selected_style().fg(ratatui::style::Color::White)),
@@ -1261,7 +1433,7 @@ fn render_detail_popup(frame: &mut Frame, size: Rect, app: &App) -> Rect {
         .title_top(Line::styled("Detail", Style::new().fg(theme::ACCENT)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    draw_detail_body(frame, inner, app, size.width >= 120);
+    let _ = draw_detail_body(frame, inner, app, size.width >= 120);
     area
 }
 
@@ -1336,7 +1508,7 @@ fn help_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
         ("←→/hl · Tab", "switch panel"),
         ("Enter", "detail / toggle area"),
         ("Esc", "back"),
-        ("1 2 3", "All / Outside / Inside"),
+        ("1 2 3 4", "All / Outside / Inside / Attack paths"),
         ("/  f  e  x  r", "search · filter · export · edit · rescan"),
         ("? · q / Ctrl+C", "help · quit"),
     ];
@@ -1358,6 +1530,24 @@ fn help_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
                     format!("  {}", display_text(c)),
                     Style::new().fg(theme::TEXT),
                 ));
+            }
+        }
+        let questions = app.questions();
+        if !questions.is_empty() {
+            rest.push(head("Questions for the owner"));
+            for q in questions {
+                let answer = match q.setting {
+                    Some(name) => format!("{} depend on it · set {name} in zwei.toml", q.count),
+                    None => format!("{} depend on it", q.count),
+                };
+                let rows = |s: &str, color| {
+                    wrap(&display_text(s), width.saturating_sub(4))
+                        .into_iter()
+                        .map(move |row| Line::styled(format!("  {row}"), Style::new().fg(color)))
+                        .collect::<Vec<_>>()
+                };
+                rest.extend(rows(&q.text, theme::TEXT));
+                rest.extend(rows(&format!("  {answer}"), theme::MUTED));
             }
         }
         if !report.suppressed.is_empty() {

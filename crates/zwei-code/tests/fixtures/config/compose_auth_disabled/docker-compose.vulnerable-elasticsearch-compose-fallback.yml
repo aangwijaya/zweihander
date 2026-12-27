@@ -1,0 +1,4 @@
+services:
+  search:
+    environment:
+      - xpack.security.enabled=${SEC:-false} # FAKE

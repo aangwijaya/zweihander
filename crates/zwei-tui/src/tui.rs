@@ -247,6 +247,8 @@ pub fn run(command: &Command, machine: &host::Machine) -> Option<u8> {
         Mode::Report { file } => (Some(scan::read_report(file).ok()?), None),
         Mode::Code { path } => (None, std::fs::canonicalize(path).ok().map(os::plain)),
         Mode::CodingAgents | Mode::Host => (None, None),
+        // Text only; `wants_tui` says so before this runs.
+        Mode::Paths { .. } | Mode::Diff { .. } => return None,
         Mode::Default => {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
@@ -402,10 +404,12 @@ impl<'a> Live<'a> {
             HostScan::Refused(why) => {
                 errors.push(why.lines().next().unwrap_or_default().to_string());
             }
-            HostScan::Ready(run) => jobs.push(Job::host(run.clone(), &self.sudo)),
+            HostScan::Ready(run) => {
+                jobs.push(Job::host(run.clone(), &self.sudo).with_lang(command.lang));
+            }
         }
         match &command.mode {
-            Mode::Report { .. } => return,
+            Mode::Report { .. } | Mode::Paths { .. } | Mode::Diff { .. } => return,
             Mode::Host => {}
             Mode::Code { path } => match code(path, command.rules.as_deref()) {
                 Ok(job) => jobs.push(job),
@@ -494,6 +498,7 @@ fn event_loop(
     saved: Option<Report>,
 ) -> io::Result<(u8, Option<String>)> {
     let mut app = App::new();
+    app.set_lang(session.command.lang);
     if let Some(root) = &session.root {
         let home = os::home();
         app.set_code_root(ui::home_relative(root, home.as_deref()));
@@ -524,6 +529,7 @@ fn event_loop(
         if dirty {
             terminal.draw(|frame| areas = ui::draw(frame, &app))?;
             app.set_detail_layout(areas.detail_text_width(), areas.wide_detail_height);
+            app.set_detail_height(areas.detail_inner().height);
             dirty = false;
         }
 
@@ -695,6 +701,8 @@ fn on_mouse(app: &mut App, areas: &Areas, mouse: MouseEvent) -> bool {
             let panel = match hit {
                 None => None,
                 Some(Hit::View(_)) => Some(Panel::View),
+                Some(Hit::Path(_)) => Some(Panel::Findings),
+                Some(Hit::Step(_)) => Some(Panel::Detail),
                 Some(Hit::Finding(_)) => Some(Panel::Findings),
                 Some(Hit::Detail) => Some(Panel::Detail),
                 Some(Hit::Outside) => return false,
@@ -707,6 +715,8 @@ fn on_mouse(app: &mut App, areas: &Areas, mouse: MouseEvent) -> bool {
                 None => return false,
                 Some(Hit::Outside) => return app.close_popup(),
                 Some(Hit::View(row)) => app.click_view(row),
+                Some(Hit::Path(row)) => app.click_path(row),
+                Some(Hit::Step(row)) => app.click_step(row),
                 Some(Hit::Finding(row)) => app.click_finding(row),
                 Some(Hit::Detail) => app.click_detail(),
             }

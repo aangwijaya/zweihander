@@ -9,9 +9,11 @@ pub mod app;
 pub mod ci;
 pub mod cli;
 pub mod context;
+pub mod diff;
 #[cfg_attr(windows, path = "host_windows.rs")]
 pub mod host;
 pub mod os;
+pub mod paths;
 pub mod scan;
 pub mod text;
 pub mod theme;
@@ -80,6 +82,8 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
     let mut incomplete = false;
     let mut report = match &command.mode {
         Mode::Report { file } => scan::read_report(file)?,
+        Mode::Paths { files } => scan::join_paths(files, command.lang)?,
+        Mode::Diff { old, new } => return diff::run(old, new, command),
         Mode::Code { path } => scan::scan_code(
             path,
             command.lang,
@@ -100,13 +104,12 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
                 )?);
             }
             let here = Path::new(".");
+            let mut context = context::Context::default();
             if scan::in_git_repo(here) {
-                reports.push(scan::scan_code(
-                    here,
-                    command.lang,
-                    command.allow_root,
-                    None,
-                )?);
+                let (code, of_repo) =
+                    scan::scan_code_with(here, command.lang, command.allow_root, None)?;
+                context = of_repo;
+                reports.push(code);
             }
             match default_host(command, machine) {
                 Ok(report) => reports.extend(report),
@@ -115,7 +118,7 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
                     incomplete = true;
                 }
             }
-            scan::merge(reports)
+            scan::combine(reports, &context, command.lang)
         }
     };
 
@@ -185,7 +188,7 @@ fn code_only(report: &Report) -> Report {
 }
 
 /// Write to stdout; a closed pipe (`| head -1`) is not an error.
-fn write_stdout(text: &str) -> io::Result<()> {
+pub(crate) fn write_stdout(text: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),

@@ -37,6 +37,7 @@ fn report(version: u32, coverage: Coverage) -> Report {
         finished_at: 2,
         findings: vec![],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec!["kept".to_string()],
         suppressed: vec![],
     }

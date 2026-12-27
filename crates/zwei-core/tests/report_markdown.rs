@@ -2,8 +2,8 @@
 
 use zwei_core::report::markdown::to_markdown;
 use zwei_core::{
-    Area, Category, Exposure, Finding, HostInfo, Lang, Location, REPORT_VERSION, Report, Severity,
-    Suppression, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Exposure, Finding, HostInfo, Lang,
+    Location, REPORT_VERSION, Report, Severity, Suppression, Target,
 };
 
 fn report(findings: Vec<Finding>) -> Report {
@@ -26,6 +26,7 @@ fn report(findings: Vec<Finding>) -> Report {
         finished_at: 86_400,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }
@@ -262,6 +263,7 @@ fn full_report_has_every_section_and_correct_numbers() {
             "## Target and time",
             "## Executive summary",
             "## Findings",
+            "## Questions for the owner",
             "## Skipped and info",
             "## Context and suppressions",
             "## Notes"
@@ -512,8 +514,8 @@ fn en_and_id_differ_on_every_section_heading() {
     let r = full();
     let en = sections(&to_markdown(&r, Lang::En));
     let id = sections(&to_markdown(&r, Lang::Id));
-    assert_eq!(en.len(), 6);
-    assert_eq!(id.len(), 6);
+    assert_eq!(en.len(), 7);
+    assert_eq!(id.len(), 7);
     for (e, i) in en.iter().zip(&id) {
         assert_ne!(e, i);
     }
@@ -549,4 +551,180 @@ fn the_order_of_findings_in_the_report_does_not_matter() {
         to_markdown(&reversed, Lang::En),
         to_markdown(&full(), Lang::En)
     );
+}
+
+fn invented_path(title: &str, fingerprints: Vec<String>) -> AttackPath {
+    AttackPath {
+        id: format!("kind:{title}"),
+        entry: Exposure::Internet,
+        target_asset: "database".into(),
+        title: title.into(),
+        attacker: "anyone who can read the repository".into(),
+        missing_control: "the database password is in the repository".into(),
+        impact: "the attacker reads every row".into(),
+        steps: vec![AttackStep {
+            fingerprints,
+            gains: "cred.db".into(),
+            technique: "T1552.001".into(),
+            text: "Read the database URL in the repository.".into(),
+        }],
+        score: 80,
+        confidence: Confidence::High,
+        break_here: "Rotate the database password and close the port.".into(),
+        assumptions: vec!["this repo runs on this host".into()],
+        needs_manual_pentest: false,
+    }
+}
+
+#[test]
+fn attack_paths_show_five_and_questions_after_them() {
+    let mut finding = code_fail(
+        "c.crit",
+        Severity::Critical,
+        Exposure::Internet,
+        "Crit title",
+    );
+    finding.assumptions.push("repo is public".into());
+    let fingerprints = vec![finding.fingerprint.clone()];
+    let mut r = report(vec![finding]);
+    r.attack_paths = (1..=7)
+        .map(|i| invented_path(&format!("Path {i}"), fingerprints.clone()))
+        .collect();
+
+    let md = to_markdown(&r, Lang::En);
+    assert!(md.contains("## Attack paths"), "{md}");
+    assert!(
+        md.contains("Attack paths are conclusions from Findings, not proof of an attack."),
+        "{md}"
+    );
+    for i in 1..=5 {
+        assert!(
+            md.contains(&format!("### {i}. Path {i}")),
+            "missing path {i}:\n{md}"
+        );
+        assert!(md.contains(&format!("kind:Path {i}")), "{md}");
+    }
+    assert!(!md.contains("Path 6"));
+    assert!(!md.contains("Path 7"));
+    assert!(md.contains("and 2 more"), "{md}");
+    assert!(!md.contains("and 1 more"));
+    for needle in [
+        "anyone who can read the repository",
+        "Read the database URL in the repository.",
+        "T1552.001",
+        "cred.db",
+        "the database password is in the repository",
+        "the attacker reads every row",
+        "Rotate the database password and close the port.",
+        "Crit title",
+        "`src/a.js:7:2`",
+        "this repo runs on this host",
+    ] {
+        assert!(md.contains(needle), "{needle} missing:\n{md}");
+    }
+    let paths_at = md.find("## Attack paths").unwrap();
+    let questions_at = md.find("## Questions for the owner").unwrap();
+    assert!(paths_at < questions_at, "{md}");
+    assert!(md.contains("Is the repository public?"), "{md}");
+    assert!(
+        md.contains("Is this assumption correct: this repo runs on this host?")
+            || md.contains("repo_visibility")
+            || md.contains("runs_this_repo"),
+        "{md}"
+    );
+    assert!(md.contains("repo_visibility"), "{md}");
+    assert!(md.contains("runs_this_repo"), "{md}");
+    for fp in &fingerprints {
+        assert!(!md.contains(fp), "fingerprint leaked:\n{md}");
+    }
+    assert!(!has_hex64(&md), "hex64 leaked:\n{md}");
+    assert_safe(&md);
+
+    let id = to_markdown(&r, Lang::Id);
+    assert!(id.contains("## Jalur serangan"), "{id}");
+    assert!(id.contains("## Pertanyaan untuk pemilik"), "{id}");
+    assert!(id.contains("dan 2 lainnya"), "{id}");
+    assert!(id.contains("Apakah repo ini publik?"), "{id}");
+    assert!(!id.contains("## Attack paths"));
+    assert!(!id.contains("## Questions for the owner"));
+    assert!(!has_hex64(&id));
+    assert_safe(&id);
+}
+
+#[test]
+fn hidden_step_says_baseline_and_does_not_print_fingerprint() {
+    let shown = code_fail(
+        "c.crit",
+        Severity::Critical,
+        Exposure::Internet,
+        "Shown title",
+    );
+    let hidden = "a".repeat(64);
+    let mut path = invented_path("Host path", vec![hidden.clone(), shown.fingerprint.clone()]);
+    path.steps.push(AttackStep {
+        fingerprints: vec![hidden.clone()],
+        gains: "host.root".into(),
+        technique: "T1611".into(),
+        text: "Hidden step.".into(),
+    });
+    let mut r = report(vec![shown]);
+    r.attack_paths = vec![path];
+    r.baseline_hidden = Some(1);
+    let md = to_markdown(&r, Lang::En);
+    assert!(md.contains("hidden by baseline"), "{md}");
+    assert!(md.contains("Shown title"), "{md}");
+    assert!(!md.contains(&hidden), "hidden fingerprint leaked:\n{md}");
+    assert_safe(&md);
+    let id = to_markdown(&r, Lang::Id);
+    assert!(id.contains("disembunyikan baseline"), "{id}");
+    assert!(!id.contains(&hidden));
+}
+
+#[test]
+fn hostile_attack_paths_cannot_escape_markdown() {
+    fn hostile(evil: &str) -> Report {
+        let mut finding = Finding::new(
+            "secrets.evil",
+            Area::Code,
+            Category::Secrets,
+            Severity::High,
+            Exposure::Internet,
+            evil,
+        )
+        .describe(evil)
+        .fix(evil)
+        .evidence(evil)
+        .place(loc(evil, 1, &[evil]))
+        .matched(zwei_core::fingerprint::Matched::Plain("m"))
+        .assume(evil)
+        .fail();
+        let fp = finding.fingerprint.clone();
+        finding.assumptions = vec![evil.into()];
+        let mut path = invented_path(evil, vec![fp]);
+        path.id = format!("id:{evil}");
+        path.attacker = evil.into();
+        path.missing_control = evil.into();
+        path.impact = evil.into();
+        path.break_here = evil.into();
+        path.assumptions = vec![evil.into()];
+        path.steps[0].gains = evil.into();
+        path.steps[0].technique = evil.into();
+        path.steps[0].text = evil.into();
+        let mut r = report(vec![finding]);
+        r.attack_paths = vec![path];
+        r
+    }
+    let benign = to_markdown(&hostile("benign"), Lang::En);
+    let benign_headings = scan(&benign).headings;
+    for evil in EVIL {
+        for lang in [Lang::En, Lang::Id] {
+            let md = to_markdown(&hostile(evil), lang);
+            let s = assert_safe(&md);
+            assert_eq!(
+                s.headings, benign_headings,
+                "extra heading for {evil:?}:\n{md}"
+            );
+            assert!(!md.contains(&"a".repeat(64)));
+        }
+    }
 }

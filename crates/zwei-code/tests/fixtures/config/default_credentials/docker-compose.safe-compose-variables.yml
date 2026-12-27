@@ -1,0 +1,26 @@
+services:
+  unset:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS} # FAKE
+  empty:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:-} # FAKE
+  error:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:?postgres} # FAKE
+  alternate:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:+postgres} # FAKE
+  no_operator:
+    environment:
+      POSTGRES_PASSWORD: ${postgres} # FAKE
+  long:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:-postgres123FAKE} # FAKE
+  nested_unset:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:-${postgres}} # FAKE
+  user:
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres} # FAKE
+      # POSTGRES_PASSWORD: ${DB_PASS:-postgres} # FAKE

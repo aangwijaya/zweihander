@@ -29,6 +29,10 @@ pub enum Mode {
     Report { file: PathBuf },
     /// `zwei host`: run the local Host Scanner.
     Host,
+    /// `zwei paths FILE...`: the JSON Reports to join, in order.
+    Paths { files: Vec<PathBuf> },
+    /// `zwei diff OLD NEW`: compare two saved Reports.
+    Diff { old: PathBuf, new: PathBuf },
 }
 
 /// A parsed command line.
@@ -60,7 +64,8 @@ impl Command {
     /// True when no option asks for machine output (`--format`, `-o`,
     /// `--fail-on`, `--baseline`). The caller also checks for a terminal.
     pub fn wants_tui(&self) -> bool {
-        self.format.is_none()
+        !matches!(self.mode, Mode::Paths { .. } | Mode::Diff { .. })
+            && self.format.is_none()
             && self.output.is_none()
             && self.fail_on.is_none()
             && self.baseline.is_none()
@@ -102,6 +107,8 @@ USAGE:
     zwei coding-agents [OPTIONS]       scan Coding Agents of this user
     zwei host [OPTIONS]                scan this host with the Host Scanner
     zwei --report FILE [OPTIONS]       show a saved JSON report
+    zwei paths FILE... [OPTIONS]       join JSON Reports and build Attack Paths
+    zwei diff OLD NEW [OPTIONS]        compare two saved Reports
 
 OPTIONS:
     --format text|json|md|sarif        output format (sarif: Code only)
@@ -125,7 +132,7 @@ OPTIONS:
 EXIT CODES: 0 ok, 1 --fail-on met, 2 bad arguments, 3 scan or file error
 ";
 
-const UNAVAILABLE_COMMANDS: [&str; 3] = ["web", "paths", "attack"];
+const UNAVAILABLE_COMMANDS: [&str; 2] = ["web", "attack"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -133,6 +140,8 @@ enum Kind {
     Code,
     CodingAgents,
     Host,
+    Paths,
+    Diff,
 }
 
 fn set_once<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), CliError> {
@@ -165,6 +174,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
             "code" => Kind::Code,
             "coding-agents" => Kind::CodingAgents,
             "host" => Kind::Host,
+            "paths" => Kind::Paths,
+            "diff" => Kind::Diff,
             c if UNAVAILABLE_COMMANDS.contains(&c) => {
                 return err(format!("`zwei {c}` is not available yet"));
             }
@@ -175,6 +186,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
 
     let mut path: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut diff_files: Vec<PathBuf> = Vec::new();
     let mut format = None;
     let mut output = None;
     let mut fail_on = None;
@@ -266,12 +279,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
                 return err(format!("{arg} is not available yet"));
             }
             _ if arg.starts_with('-') => return err(format!("unknown argument `{arg}`")),
-            _ => {
-                if kind != Kind::Code {
-                    return err(format!("unexpected argument `{arg}`"));
-                }
-                set_once(&mut path, "PATH", PathBuf::from(arg))?;
-            }
+            _ => match kind {
+                Kind::Code => set_once(&mut path, "PATH", PathBuf::from(arg))?,
+                Kind::Paths => paths.push(PathBuf::from(arg)),
+                Kind::Diff => diff_files.push(PathBuf::from(arg)),
+                _ => return err(format!("unexpected argument `{arg}`")),
+            },
         }
         i += 1;
     }
@@ -340,6 +353,47 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
                 return err("--format sarif applies only to Code");
             }
             Mode::CodingAgents
+        }
+        (Kind::Paths, None) => {
+            if rules.is_some() {
+                return err("--rules applies only to `zwei code`");
+            }
+            if shell_history {
+                return err("--shell-history does not apply to `zwei paths`");
+            }
+            if format == Some(Format::Sarif) {
+                return err("--format sarif applies only to Code");
+            }
+            if paths.is_empty() {
+                return err("zwei paths needs at least one FILE");
+            }
+            Mode::Paths { files: paths }
+        }
+        (Kind::Diff, None) => {
+            if rules.is_some() {
+                return err("--rules applies only to `zwei code`");
+            }
+            if shell_history {
+                return err("--shell-history does not apply to `zwei diff`");
+            }
+            if baseline.is_some() {
+                return err("--baseline does not apply to `zwei diff`");
+            }
+            if fail_on.is_some() {
+                return err("--fail-on does not apply to `zwei diff`");
+            }
+            if format == Some(Format::Sarif) {
+                return err("--format sarif applies only to Code");
+            }
+            if diff_files.len() < 2 {
+                return err("zwei diff needs OLD and NEW Reports");
+            }
+            if diff_files.len() > 2 {
+                return err("zwei diff takes exactly OLD and NEW");
+            }
+            let new = diff_files.pop().expect("two diff files");
+            let old = diff_files.pop().expect("two diff files");
+            Mode::Diff { old, new }
         }
     };
 

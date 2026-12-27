@@ -1,0 +1,7 @@
+services:
+  explicit:
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: ${M:-scram-sha-256} # FAKE
+  error:
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: ${M:?trust} # FAKE

@@ -12,6 +12,11 @@
 //! severity; it never lowers anything. The default is `"short"`, because not
 //! every application needs post-quantum resistance.
 //!
+//! `[context.host."<hostname>"] runs_this_repo = true|false` answers whether a
+//! repo runs on that host. Attack Paths use it to drop the `"this repo runs on
+//! this host"` Assumption or the repo-host path, and record it there: [`apply`]
+//! sees one Report, never the repo together with the Host.
+//!
 //! Each correction is always recorded in `Report.applied_context`, because
 //! `zwei.toml` comes from the scanned repo, which is untrusted.
 //!
@@ -21,17 +26,26 @@
 
 use std::fmt;
 
+use zwei_core::text::escape_invisible;
 use zwei_core::{Confidence, Exposure, Report, Severity};
 
 /// Largest `zwei.toml` read; a `[context]` section needs a few lines.
 pub const MAX_BYTES: u64 = 64 * 1024;
 
 /// The Assumption every `secrets` Rule adds by default.
-pub const REPO_IS_PUBLIC: &str = "repo is public";
+pub use zwei_core::attack::REPO_IS_PUBLIC;
+/// The Assumption a repo-host Attack Path adds when `runs_this_repo` is unset.
+pub use zwei_core::attack::RUNS_THIS_REPO as RUNS_THIS_REPO_ASSUMPTION;
 /// Recorded in `Report.applied_context` when `repo_visibility = "private"`.
 pub const APPLIED_PRIVATE: &str = "repo_visibility = private (zwei.toml)";
 /// Recorded in `Report.applied_context` when `crypto_lifetime = "long"`.
 pub const APPLIED_CRYPTO_LONG: &str = "crypto_lifetime = long (zwei.toml)";
+
+/// Most `[context.host."<hostname>"]` entries kept; `Context` is [`Copy`]
+/// because the TUI scan jobs copy it into their threads.
+pub const MAX_HOSTS: usize = 16;
+/// Longest hostname key stored in [`Context`], in bytes.
+pub const MAX_HOSTNAME_BYTES: usize = 128;
 
 /// How long data protected by a key must stay secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,12 +57,69 @@ pub enum CryptoLifetime {
     Long,
 }
 
+/// One `runs_this_repo` setting, stored inline so [`Context`] stays [`Copy`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostSetting {
+    name_len: u8,
+    name: [u8; MAX_HOSTNAME_BYTES],
+    runs_this_repo: bool,
+}
+
+impl HostSetting {
+    const EMPTY: HostSetting = HostSetting {
+        name_len: 0,
+        name: [0; MAX_HOSTNAME_BYTES],
+        runs_this_repo: false,
+    };
+
+    fn new(hostname: &str, runs_this_repo: bool) -> Option<HostSetting> {
+        let len = u8::try_from(hostname.len()).ok()?;
+        if hostname.len() > MAX_HOSTNAME_BYTES {
+            return None;
+        }
+        let mut name = [0; MAX_HOSTNAME_BYTES];
+        name[..hostname.len()].copy_from_slice(hostname.as_bytes());
+        Some(HostSetting {
+            name_len: len,
+            name,
+            runs_this_repo,
+        })
+    }
+
+    fn hostname(&self) -> &str {
+        std::str::from_utf8(&self.name[..usize::from(self.name_len)]).unwrap_or("")
+    }
+}
+
 /// The `[context]` decisions from `zwei.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Context {
     /// `repo_visibility = "private"`.
     private: bool,
     crypto_lifetime: CryptoLifetime,
+    host_count: u8,
+    hosts: [HostSetting; MAX_HOSTS],
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("private", &self.private)
+            .field("crypto_lifetime", &self.crypto_lifetime)
+            .field("hosts", &self.hosts().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl Default for Context {
+    fn default() -> Context {
+        Context {
+            private: false,
+            crypto_lifetime: CryptoLifetime::Short,
+            host_count: 0,
+            hosts: [HostSetting::EMPTY; MAX_HOSTS],
+        }
+    }
 }
 
 impl Context {
@@ -56,21 +127,36 @@ impl Context {
     pub fn private() -> Context {
         Context {
             private: true,
-            crypto_lifetime: CryptoLifetime::Short,
+            ..Context::default()
         }
     }
 
     /// The context of `crypto_lifetime = "long"` with a public repo.
     pub fn crypto_long() -> Context {
         Context {
-            private: false,
             crypto_lifetime: CryptoLifetime::Long,
+            ..Context::default()
         }
     }
 
-    /// True when no `[context]` value changes a Finding.
+    /// True when no `[context]` value changes a Finding or an Attack Path.
     pub fn is_none(&self) -> bool {
-        !self.private && self.crypto_lifetime == CryptoLifetime::Short
+        !self.private && self.crypto_lifetime == CryptoLifetime::Short && self.host_count == 0
+    }
+
+    /// The `runs_this_repo` value for `hostname`, if `zwei.toml` sets one.
+    pub fn runs_this_repo(&self, hostname: &str) -> Option<bool> {
+        self.hosts()
+            .find(|(name, _)| *name == hostname)
+            .map(|(_, value)| value)
+    }
+
+    /// Every `(hostname, runs_this_repo)` pair from `[context.host]`, sorted by
+    /// hostname.
+    pub fn hosts(&self) -> impl Iterator<Item = (&str, bool)> + '_ {
+        self.hosts[..usize::from(self.host_count)]
+            .iter()
+            .map(|setting| (setting.hostname(), setting.runs_this_repo))
     }
 
     /// Parses the `[context]` section from the raw bytes of `zwei.toml`.
@@ -94,6 +180,12 @@ pub enum ContextError {
     InvalidVisibility(String),
     /// `crypto_lifetime` has a value other than `short` or `long`.
     InvalidLifetime(String),
+    /// `runs_this_repo` of this host is not a boolean.
+    InvalidRunsThisRepo(String),
+    /// A `[context.host]` hostname is longer than [`MAX_HOSTNAME_BYTES`].
+    HostnameTooLong,
+    /// There are more than [`MAX_HOSTS`] host sections.
+    TooManyHosts,
 }
 
 impl fmt::Display for ContextError {
@@ -106,10 +198,30 @@ impl fmt::Display for ContextError {
             ContextError::NotUtf8 => f.write_str("zwei.toml: not UTF-8"),
             ContextError::Parse(e) => write!(f, "zwei.toml: invalid TOML: {}", e.message()),
             ContextError::InvalidVisibility(v) => {
-                write!(f, "zwei.toml: invalid repo_visibility `{v}`")
+                write!(
+                    f,
+                    "zwei.toml: invalid repo_visibility `{}`",
+                    escape_invisible(v)
+                )
             }
             ContextError::InvalidLifetime(v) => {
-                write!(f, "zwei.toml: invalid crypto_lifetime `{v}`")
+                write!(
+                    f,
+                    "zwei.toml: invalid crypto_lifetime `{}`",
+                    escape_invisible(v)
+                )
+            }
+            ContextError::InvalidRunsThisRepo(host) => write!(
+                f,
+                "zwei.toml: invalid runs_this_repo for host `{}`: expected true or false",
+                escape_invisible(host)
+            ),
+            ContextError::HostnameTooLong => write!(
+                f,
+                "zwei.toml: a [context.host] name is longer than {MAX_HOSTNAME_BYTES} bytes"
+            ),
+            ContextError::TooManyHosts => {
+                write!(f, "zwei.toml: more than {MAX_HOSTS} host sections")
             }
         }
     }
@@ -154,10 +266,52 @@ pub fn parse(bytes: &[u8]) -> Result<Context, ContextError> {
         Some(_) => return Err(ContextError::InvalidLifetime("(not a string)".to_string())),
     };
 
+    let mut host_settings: Vec<(String, bool)> = Vec::new();
+    if let Some(context) = context
+        && let Some(toml::Value::Table(hosts)) = context.get("host")
+    {
+        for (hostname, value) in hosts {
+            let Some(settings) = value.as_table() else {
+                continue;
+            };
+            let Some(runs_this_repo) = settings.get("runs_this_repo") else {
+                continue;
+            };
+            match runs_this_repo {
+                toml::Value::Boolean(value) => {
+                    host_settings.push((hostname.clone(), *value));
+                }
+                _ => {
+                    return Err(ContextError::InvalidRunsThisRepo(hostname.clone()));
+                }
+            }
+        }
+    }
+    host_settings.sort_by(|a, b| a.0.cmp(&b.0));
+    if host_settings.len() > MAX_HOSTS {
+        return Err(ContextError::TooManyHosts);
+    }
+
+    let mut hosts = [HostSetting::EMPTY; MAX_HOSTS];
+    for (index, (hostname, runs_this_repo)) in host_settings.iter().enumerate() {
+        let Some(setting) = HostSetting::new(hostname, *runs_this_repo) else {
+            return Err(ContextError::HostnameTooLong);
+        };
+        hosts[index] = setting;
+    }
+
     Ok(Context {
         private,
         crypto_lifetime,
+        host_count: host_settings.len() as u8,
+        hosts,
     })
+}
+
+/// The `applied_context` line for one `[context.host."<hostname>"]` decision.
+pub fn applied_runs_this_repo(hostname: &str, value: bool) -> String {
+    let shown = escape_invisible(hostname).replace('"', "\\\"");
+    format!("host.\"{shown}\".runs_this_repo = {value} (zwei.toml)")
 }
 
 /// Applies `context` to every Finding and records the corrections.

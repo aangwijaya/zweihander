@@ -11,9 +11,12 @@ use serde::{Deserialize, Serialize};
 /// Version of the report / scan-event wire format.
 ///
 /// Any change to the report or scan-event format must bump this number.
-/// Version 2 added [`Coverage`] to [`Target::Codebase`].
-pub const REPORT_VERSION: u32 = 2;
+/// Version 2 added [`Coverage`] to [`Target::Codebase`]. Version 3 added
+/// [`Finding::service`], [`Report::baseline_hidden`], and the text and
+/// Assumptions of an [`AttackPath`].
+pub const REPORT_VERSION: u32 = 3;
 
+pub mod attack;
 pub mod command;
 pub mod coverage;
 pub mod exposure;
@@ -176,6 +179,12 @@ pub struct Finding {
     /// CVSS v3.1 base vector, always shown as an estimate.
     pub cvss: Option<String>,
     pub needs_root: bool,
+    /// The service this Finding is about, a fixed word set by the Rule:
+    /// `postgres`, `mysql`, `redis`, `mongodb`, `elasticsearch`, `memcached`,
+    /// `docker_api` or `ollama`. Not part of the Fingerprint. An older Host
+    /// Scanner or Report does not send it.
+    #[serde(default)]
+    pub service: Option<String>,
 }
 
 /// Truncated, masked HTTP exchange for a Web Finding.
@@ -237,6 +246,9 @@ pub struct AttackStep {
     pub gains: String,
     /// MITRE ATT&CK technique, e.g. `"T1552.001"`.
     pub technique: String,
+    /// One sentence for people.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// A chain of Findings from an entry Exposure to a target asset.
@@ -245,11 +257,25 @@ pub struct AttackPath {
     pub id: String,
     pub entry: Exposure,
     pub target_asset: String,
+    #[serde(default)]
+    pub title: String,
+    /// Who can walk this path.
+    #[serde(default)]
+    pub attacker: String,
+    /// The control whose absence makes the path possible.
+    #[serde(default)]
+    pub missing_control: String,
+    /// What the attacker gets at the end.
+    #[serde(default)]
+    pub impact: String,
     pub steps: Vec<AttackStep>,
     pub score: u8,
     pub confidence: Confidence,
     /// Cheapest step that breaks the path.
     pub break_here: String,
+    /// Relations between Findings that cannot be verified.
+    #[serde(default)]
+    pub assumptions: Vec<String>,
     pub needs_manual_pentest: bool,
 }
 
@@ -277,6 +303,10 @@ pub struct Report {
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub attack_paths: Vec<AttackPath>,
+    /// Findings removed by `--baseline`; `None` when no baseline was used or
+    /// the Report is too old to say.
+    #[serde(default)]
+    pub baseline_hidden: Option<usize>,
     /// Assumption corrections from `zwei.toml`.
     #[serde(default)]
     pub applied_context: Vec<String>,
@@ -287,9 +317,15 @@ pub struct Report {
 impl Report {
     /// A Report read from a file, brought to [`REPORT_VERSION`]. Version 1
     /// did not record Coverage, so whatever such a file says about it is
-    /// dropped and the state is [`CoverageState::Unknown`]. Everything else is
-    /// kept, and a Report of a newer version is left as it is.
+    /// dropped and the state is [`CoverageState::Unknown`]. Versions 1 and 2
+    /// had neither the parts of an Attack Path nor the use of `--baseline`, so
+    /// `attack_paths` is emptied and `baseline_hidden` is `None`. Everything
+    /// else is kept, and a Report of a newer version is left as it is.
     pub fn upgraded(mut self) -> Report {
+        if self.version < 3 {
+            self.attack_paths.clear();
+            self.baseline_hidden = None;
+        }
         if self.version < 2 {
             for target in &mut self.targets {
                 if let Target::Codebase { coverage, .. } = target {
@@ -365,6 +401,7 @@ impl Finding {
             owasp: Vec::new(),
             cvss: None,
             needs_root: false,
+            service: None,
         }
     }
 }
@@ -373,9 +410,9 @@ impl Finding {
 ///
 /// Use it as `Finding::new(rule_id, area, category, severity, exposure, title)`
 /// followed by any of the `describe`, `fix`, `evidence`, `place`, `matched`,
-/// `subject`, `assume`, `confidence`, `cwe`, `owasp`, `cvss` and `root`
-/// setters in any order, then a finalizing call to `pass`, `fail`, `info`,
-/// `skipped` or `error`.
+/// `subject`, `assume`, `confidence`, `cwe`, `owasp`, `cvss`, `root` and
+/// `service` setters in any order, then a finalizing call to `pass`, `fail`,
+/// `info`, `skipped` or `error`.
 pub struct FindingBuilder {
     rule_id: String,
     area: Area,
@@ -397,6 +434,7 @@ pub struct FindingBuilder {
     owasp: Vec<String>,
     cvss: Option<String>,
     needs_root: bool,
+    service: Option<String>,
 }
 
 /// Owned form of [`fingerprint::Matched`], so the builder needs no lifetime.
@@ -497,6 +535,13 @@ impl FindingBuilder {
         self
     }
 
+    /// Set the service the Finding is about; see [`Finding::service`] for the
+    /// fixed words.
+    pub fn service(mut self, service: &str) -> Self {
+        self.service = Some(service.to_string());
+        self
+    }
+
     /// Finish with status `pass`.
     pub fn pass(self) -> Finding {
         self.finish(Status::Pass)
@@ -562,6 +607,7 @@ impl FindingBuilder {
             owasp: self.owasp,
             cvss: self.cvss,
             needs_root: self.needs_root,
+            service: self.service,
         }
     }
 }
