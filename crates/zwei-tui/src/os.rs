@@ -73,8 +73,8 @@ pub fn program_name(program: &str) -> String {
 
 /// Added to `--help` on Windows.
 pub const WINDOWS_HELP: &str = "
-ON WINDOWS: Code scans, `zwei diff` and --report. `zwei` without a command scans the git
-repo of this folder. Use WSL for `zwei coding-agents` and `zwei host`.
+ON WINDOWS: Code scans, `zwei paths`, `zwei diff` and --report. `zwei` without a command scans
+the git repo of this folder. Use WSL for `zwei coding-agents` and `zwei host`.
 ";
 
 /// Why `command` cannot run on this platform; the exit code is 2.

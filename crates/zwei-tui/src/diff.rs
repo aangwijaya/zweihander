@@ -259,10 +259,21 @@ fn old_version_note(version: u32, lang: Lang) -> String {
 fn new_version_note(version: u32, lang: Lang) -> String {
     match lang {
         Lang::En => format!(
-            "NEW is a version {version} Report: Attack Paths are not recorded, so paths are not compared."
+            "NEW is a version {version} Report: it did not record --baseline; Attack Paths are not recorded, so paths are not compared."
         ),
         Lang::Id => format!(
-            "NEW adalah Report versi {version}: Attack Path tidak dicatat, jadi jalur tidak dibandingkan."
+            "NEW adalah Report versi {version}: tidak mencatat pemakaian --baseline; Attack Path tidak dicatat, jadi jalur tidak dibandingkan."
+        ),
+    }
+}
+
+fn old_baseline_note(hidden: usize, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!(
+            "OLD was made with --baseline ({hidden} hidden): Findings it hid can appear as new."
+        ),
+        Lang::Id => format!(
+            "OLD dibuat dengan --baseline ({hidden} disembunyikan): Finding yang disembunyikannya bisa muncul sebagai new."
         ),
     }
 }
@@ -462,6 +473,17 @@ fn skip_covers(skipped: &Finding, old: &Finding) -> bool {
     if skipped.rule_id == old.rule_id {
         return true;
     }
+    let open_command_ids = zwei_code::open_commands::OPEN_COMMAND_RULE_IDS;
+    if open_command_ids.contains(&skipped.rule_id.as_str())
+        && open_command_ids.contains(&old.rule_id.as_str())
+    {
+        let (Some(skipped_location), Some(old_location)) = (&skipped.location, &old.location)
+        else {
+            return false;
+        };
+        return normalize_report_path(&skipped_location.file)
+            == normalize_report_path(&old_location.file);
+    }
     if skipped.rule_id == zwei_code::NESTED_GIT_REPOSITORY_ID {
         let (Some(location), Some(old_location)) = (&skipped.location, &old.location) else {
             return false;
@@ -486,8 +508,24 @@ fn skip_covers(skipped: &Finding, old: &Finding) -> bool {
     false
 }
 
-fn unknown_reason(old: &Report, new: &Report, finding: &Finding) -> Option<Reason> {
-    if !has_area(new, finding.area) {
+fn host_group_scanned(new: &Report, finding: &Finding) -> bool {
+    let Some(group) = finding.rule_id.split('.').next() else {
+        return false;
+    };
+    new.findings
+        .iter()
+        .any(|f| f.area == Area::Host && f.rule_id.split('.').next() == Some(group))
+}
+
+fn unknown_reason(
+    old: &Report,
+    new: &Report,
+    new_version: u32,
+    finding: &Finding,
+) -> Option<Reason> {
+    if !has_area(new, finding.area)
+        || (finding.area == Area::Host && !host_group_scanned(new, finding))
+    {
         return Some(Reason::AreaNotScanned);
     }
     let code_coverage = codebases(new);
@@ -515,7 +553,7 @@ fn unknown_reason(old: &Report, new: &Report, finding: &Finding) -> Option<Reaso
     {
         return Some(Reason::SuppressedInNew);
     }
-    if new.baseline_hidden.is_some() {
+    if new.baseline_hidden.is_some() || new_version < 3 {
         return Some(Reason::NewUsedBaseline);
     }
     if old.zwei_version != new.zwei_version {
@@ -621,8 +659,12 @@ pub fn compare(
     let mut notes = Vec::new();
     if old_version < 3 {
         notes.push(old_version_note(old_version, lang));
-    } else if new_version < 3 {
+    }
+    if new_version < 3 {
         notes.push(new_version_note(new_version, lang));
+    }
+    if let Some(hidden) = old.baseline_hidden {
+        notes.push(old_baseline_note(hidden, lang));
     }
     if has_area(old, Area::Code) && has_area(new, Area::Code) {
         let old_paths = repo_paths(old);
@@ -688,17 +730,33 @@ pub fn compare(
         let common: Vec<Option<&str>> = old_services.intersection(&new_services).copied().collect();
         for service in common {
             loop {
-                let old_pos = old_left
+                let old_same: Vec<usize> = old_left
                     .iter()
-                    .position(|&i| old.findings[i].service.as_deref() == service);
-                let new_pos = new_left
+                    .copied()
+                    .filter(|&i| old.findings[i].service.as_deref() == service)
+                    .collect();
+                let new_same: Vec<usize> = new_left
                     .iter()
-                    .position(|&i| new.findings[i].service.as_deref() == service);
-                let (Some(old_pos), Some(new_pos)) = (old_pos, new_pos) else {
+                    .copied()
+                    .filter(|&i| new.findings[i].service.as_deref() == service)
+                    .collect();
+                if old_same.is_empty() || new_same.is_empty() {
                     break;
-                };
-                let old_index = old_left.remove(old_pos);
-                let new_index = new_left.remove(new_pos);
+                }
+                let mut pair = None;
+                'same_location: for &old_index in &old_same {
+                    for &new_index in &new_same {
+                        if finding_key(&old.findings[old_index])
+                            == finding_key(&new.findings[new_index])
+                        {
+                            pair = Some((old_index, new_index));
+                            break 'same_location;
+                        }
+                    }
+                }
+                let (old_index, new_index) = pair.unwrap_or((old_same[0], new_same[0]));
+                old_left.retain(|&i| i != old_index);
+                new_left.retain(|&i| i != new_index);
                 old_outcomes[old_index] = Some(Outcome {
                     state: State::Open,
                     reason: None,
@@ -726,7 +784,7 @@ pub fn compare(
             ));
         }
         for old_index in old_left {
-            let reason = unknown_reason(old, new, &old.findings[old_index]);
+            let reason = unknown_reason(old, new, new_version, &old.findings[old_index]);
             let state = if reason.is_some() {
                 State::Unknown
             } else {
@@ -1004,7 +1062,7 @@ pub fn run(old: &Path, new: &Path, command: &Command) -> Result<u8, Failure> {
     ) {
         Ok(diff) => diff,
         Err(mismatch) => {
-            eprintln!("{mismatch}");
+            eprintln!("{}", escape_invisible(&mismatch.0));
             return Ok(EXIT_ARG);
         }
     };

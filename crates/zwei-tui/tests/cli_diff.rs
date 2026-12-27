@@ -1272,3 +1272,359 @@ fn no_secret_and_no_fingerprint_and_hostile_text_is_escaped() {
     let parsed: Value = serde_json::from_str(&json_body).expect("JSON with hostile text");
     assert_eq!(parsed["summary"]["closed"], 1, "{parsed}");
 }
+
+// ------------------------------------------------------- review regressions
+
+#[test]
+fn open_command_skip_covers_network_and_download_run_in_the_same_file() {
+    let work = TempDir::new("open_command_skip");
+    let base = fixture_value("unknown_rule_skipped_old.json");
+    let template = base["findings"][0].clone();
+    let open = |rule_id: &str, fingerprint: &str, file: &str| {
+        let mut f = template.clone();
+        f["rule_id"] = json!(rule_id);
+        f["fingerprint"] = json!(fingerprint);
+        f["status"] = json!("fail");
+        f["category"] = json!("ai_leak");
+        f["location"] = json!({"file": file, "line": 1, "column": 1, "snippet": []});
+        f["evidence"] = json!([format!("{file}:1: event #1")]);
+        f["service"] = Value::Null;
+        f
+    };
+    let mut old = base.clone();
+    old["findings"] = json!([
+        open(
+            "ai_leak.repo_open_network",
+            "fp-open-net",
+            ".claude/settings.json"
+        ),
+        open(
+            "ai_leak.repo_open_download_run",
+            "fp-open-dl",
+            ".claude/settings.json"
+        ),
+        open(
+            "ai_leak.repo_open_network",
+            "fp-open-other",
+            ".vscode/tasks.json"
+        ),
+    ]);
+    let mut skipped = template.clone();
+    skipped["rule_id"] = json!("ai_leak.repo_open_command");
+    skipped["fingerprint"] = json!("fp-open-skipped");
+    skipped["status"] = json!("skipped");
+    skipped["category"] = json!("ai_leak");
+    skipped["location"] =
+        json!({"file": ".claude/settings.json", "line": 1, "column": 1, "snippet": []});
+    skipped["evidence"] = json!([".claude/settings.json"]);
+    skipped["service"] = Value::Null;
+    let mut new = base.clone();
+    new["findings"] = json!([skipped]);
+
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+    let value = diff_json(&old_file, &new_file, &[]);
+    let findings = value["findings"].as_array().expect("findings");
+    for (rule, file, state, reason) in [
+        (
+            "ai_leak.repo_open_network",
+            ".claude/settings.json",
+            "unknown",
+            Some("rule_skipped_or_error"),
+        ),
+        (
+            "ai_leak.repo_open_download_run",
+            ".claude/settings.json",
+            "unknown",
+            Some("rule_skipped_or_error"),
+        ),
+        (
+            "ai_leak.repo_open_network",
+            ".vscode/tasks.json",
+            "closed",
+            None,
+        ),
+    ] {
+        let finding = findings
+            .iter()
+            .find(|f| {
+                f["rule_id"] == rule && f["place"].as_str().unwrap_or_default().contains(file)
+            })
+            .unwrap_or_else(|| panic!("{rule} in {file}: {value}"));
+        assert_eq!(finding["state"], state, "{rule} in {file}: {value}");
+        if let Some(reason) = reason {
+            assert_eq!(finding["reason"], reason, "{rule} in {file}: {value}");
+        }
+    }
+}
+
+#[test]
+fn version_1_or_2_new_report_missing_findings_are_unknown_not_closed() {
+    let work = TempDir::new("new_v2_baseline");
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+
+    for (old_version, new_version) in [(3, 2), (2, 2)] {
+        let mut old = fixture_value("closed_old.json");
+        let mut new = fixture_value("closed_new.json");
+        old["version"] = json!(old_version);
+        new["version"] = json!(new_version);
+        old.as_object_mut().unwrap().remove("baseline_hidden");
+        new.as_object_mut().unwrap().remove("baseline_hidden");
+        write_json(&old_file, &old);
+        write_json(&new_file, &new);
+
+        let value = diff_json(&old_file, &new_file, &[]);
+        assert_eq!(
+            value["summary"],
+            json!({"new": 0, "open": 0, "unknown": 1, "closed": 0}),
+            "OLD v{old_version}, NEW v{new_version}: {value}"
+        );
+        assert_eq!(
+            value["findings"][0]["reason"], "new_used_baseline",
+            "{value}"
+        );
+        let notes = value["notes"].as_array().expect("notes");
+        assert!(
+            notes.iter().any(|note| {
+                let note = note.as_str().unwrap_or_default();
+                note.contains("NEW") && note.contains("--baseline")
+            }),
+            "NEW note must mention --baseline: {value}"
+        );
+    }
+}
+
+#[test]
+fn host_groups_left_out_by_only_are_unknown_but_scanned_groups_can_close() {
+    let work = TempDir::new("host_only");
+    let base = fixture_value("unknown_area_not_scanned_old.json");
+    let host_target = base["targets"][1].clone();
+    let template = base["findings"][0].clone();
+    let mut old_network = template.clone();
+    old_network["fingerprint"] = json!("fp-host-network");
+    let mut old_ssh = template.clone();
+    old_ssh["rule_id"] = json!("ssh.config");
+    old_ssh["fingerprint"] = json!("fp-host-ssh");
+    old_ssh["category"] = json!("ssh");
+    let mut new_ssh = template.clone();
+    new_ssh["rule_id"] = json!("ssh.host_keys");
+    new_ssh["fingerprint"] = json!("fp-host-ssh-pass");
+    new_ssh["status"] = json!("pass");
+    new_ssh["category"] = json!("ssh");
+
+    let mut old = base.clone();
+    old["targets"] = json!([host_target]);
+    old["findings"] = json!([old_network, old_ssh]);
+    let mut new = base;
+    new["targets"] = json!([host_target]);
+    new["findings"] = json!([new_ssh]);
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+
+    let value = diff_json(&old_file, &new_file, &[]);
+    let network = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "network.exposed_services")
+        .expect("network finding");
+    assert_eq!(network["state"], "unknown", "{value}");
+    assert_eq!(network["reason"], "area_not_scanned", "{value}");
+    let ssh = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule_id"] == "ssh.config")
+        .expect("ssh finding");
+    assert_eq!(ssh["state"], "closed", "{value}");
+}
+
+#[test]
+fn target_mismatch_on_stderr_escapes_hostile_names() {
+    let work = TempDir::new("hostile_mismatch");
+    let home = TempDir::new("hostile_mismatch_home");
+    let base = fixture_value("unknown_area_not_scanned_old.json");
+    let mut old = base.clone();
+    old["findings"] = json!([]);
+    old["targets"][1]["hostname"] = json!("web\u{1b}[31m");
+    let mut new = base;
+    new["findings"] = json!([]);
+    new["targets"][1]["hostname"] = json!("web\u{202e}x");
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+
+    let out = diff_with(&old_file, &new_file, "text", &[], work.path(), home.path());
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("hostname differs"), "{err}");
+    assert!(!err.contains('\u{1b}'), "raw ESC on stderr: {err:?}");
+    assert!(!err.contains('\u{202e}'), "raw bidi on stderr: {err:?}");
+    assert!(err.contains("\\u{1B}"), "ESC not shown: {err}");
+    assert!(err.contains("\\u{202E}"), "bidi not shown: {err}");
+}
+
+#[test]
+fn same_service_findings_pair_by_location_before_count() {
+    let work = TempDir::new("same_service_location");
+    let base = fixture_value("closed_old.json");
+    let template = base["findings"][0].clone();
+    let at_line = |line: u32| {
+        let mut f = template.clone();
+        f["rule_id"] = json!("secrets.two_lines");
+        f["fingerprint"] = json!("fp-two-lines");
+        f["service"] = json!("postgres");
+        f["location"]["file"] = json!("src/app.env");
+        f["location"]["line"] = json!(line);
+        f
+    };
+    let mut old = base.clone();
+    old["findings"] = json!([at_line(5), at_line(9)]);
+    let mut new = base;
+    new["findings"] = json!([at_line(9)]);
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+
+    let value = diff_json(&old_file, &new_file, &[]);
+    assert_eq!(
+        value["summary"],
+        json!({"new": 0, "open": 1, "unknown": 0, "closed": 1}),
+        "{value}"
+    );
+    let findings = value["findings"].as_array().expect("findings");
+    let open = findings
+        .iter()
+        .find(|f| f["state"] == "open")
+        .expect("open finding");
+    let closed = findings
+        .iter()
+        .find(|f| f["state"] == "closed")
+        .expect("closed finding");
+    assert!(
+        open["place"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("src/app.env:9"),
+        "{value}"
+    );
+    assert!(
+        closed["place"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("src/app.env:5"),
+        "{value}"
+    );
+    let text = diff_ok(&old_file, &new_file, "text", &[]);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("secrets.two_lines"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("open ") && l.contains("src/app.env:9")),
+        "{text}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("closed ") && l.contains("src/app.env:5")),
+        "{text}"
+    );
+}
+
+#[test]
+fn old_version_3_baseline_adds_a_note() {
+    let work = TempDir::new("old_baseline_note");
+    let mut old = fixture_value("closed_old.json");
+    old["findings"] = json!([]);
+    old["baseline_hidden"] = json!(2);
+    let new = fixture_value("new_new.json");
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+
+    let value = diff_json(&old_file, &new_file, &[]);
+    assert_eq!(value["summary"]["new"], 1, "{value}");
+    let notes = value["notes"].as_array().expect("notes");
+    assert!(
+        notes.iter().any(|note| {
+            let note = note.as_str().unwrap_or_default();
+            note.contains("OLD") && note.contains("--baseline")
+        }),
+        "missing OLD --baseline note: {value}"
+    );
+    let text = diff_ok(&old_file, &new_file, "text", &[]);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("OLD") && line.contains("--baseline")),
+        "{text}"
+    );
+}
+
+#[test]
+fn shell_file_unreadable_skip_covers_findings_from_that_file_only() {
+    let work = TempDir::new("shell_file_skip");
+    let base = fixture_value("unknown_rule_skipped_old.json");
+    let template = base["findings"][0].clone();
+    let targets = json!([{
+        "kind": "coding_agents",
+        "users": ["alice"],
+        "platform": "linux"
+    }]);
+    let mut old = base.clone();
+    old["targets"] = targets.clone();
+    old["findings"] = json!([
+        coding_agent_finding(
+            &template,
+            "coding_agents.shell.dangerous_alias",
+            "fp-shell-bashrc",
+            "fail",
+            json!([".bashrc:1: claude --dangerously-skip-permissions"]),
+        ),
+        coding_agent_finding(
+            &template,
+            "coding_agents.shell.dangerous_alias",
+            "fp-shell-zshrc",
+            "fail",
+            json!([".zshrc:1: claude --dangerously-skip-permissions"]),
+        ),
+    ]);
+    let mut new = base;
+    new["targets"] = targets;
+    new["findings"] = json!([coding_agent_finding(
+        &template,
+        "coding_agents.shell.file_unreadable",
+        "fp-shell-skip",
+        "skipped",
+        json!(["permission denied", ".bashrc"]),
+    )]);
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+
+    let value = diff_json(&old_file, &new_file, &[]);
+    let findings = value["findings"].as_array().expect("findings");
+    let bashrc = findings
+        .iter()
+        .find(|f| f["place"].as_str().unwrap_or_default().contains(".bashrc"))
+        .expect("bashrc finding");
+    assert_eq!(bashrc["state"], "unknown", "{value}");
+    assert_eq!(bashrc["reason"], "rule_skipped_or_error", "{value}");
+    let zshrc = findings
+        .iter()
+        .find(|f| f["place"].as_str().unwrap_or_default().contains(".zshrc"))
+        .expect("zshrc finding");
+    assert_eq!(zshrc["state"], "closed", "{value}");
+}

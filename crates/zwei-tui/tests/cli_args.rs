@@ -198,6 +198,14 @@ fn parses_diff_reports_and_options() {
 }
 
 #[test]
+fn windows_help_names_paths_and_diff() {
+    let help = zwei_tui::os::WINDOWS_HELP;
+    assert!(help.contains("`zwei paths`"), "{help}");
+    assert!(help.contains("`zwei diff`"), "{help}");
+    assert!(help.contains("--report"), "{help}");
+}
+
+#[test]
 fn no_host_is_only_for_zwei_without_a_command() {
     assert!(!command(&[]).no_host);
     let c = command(&["--no-host"]);
