@@ -29,6 +29,8 @@ pub enum Mode {
     Report { file: PathBuf },
     /// `zwei host`: run the local Host Scanner.
     Host,
+    /// `zwei paths FILE...`: the JSON Reports to join, in order.
+    Paths { files: Vec<PathBuf> },
 }
 
 /// A parsed command line.
@@ -54,15 +56,13 @@ pub struct Command {
     pub no_host: bool,
     /// `zwei host` only: `--only` groups, checked against [`crate::host::GROUPS`].
     pub only: Vec<String>,
-    /// `zwei paths FILE...`: the JSON Reports to join, in order.
-    pub paths: Vec<PathBuf>,
 }
 
 impl Command {
     /// True when no option asks for machine output (`--format`, `-o`,
     /// `--fail-on`, `--baseline`). The caller also checks for a terminal.
     pub fn wants_tui(&self) -> bool {
-        self.paths.is_empty()
+        !matches!(self.mode, Mode::Paths { .. })
             && self.format.is_none()
             && self.output.is_none()
             && self.fail_on.is_none()
@@ -360,9 +360,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
             if paths.is_empty() {
                 return err("zwei paths needs at least one FILE");
             }
-            Mode::Report {
-                file: paths[0].clone(),
-            }
+            Mode::Paths { files: paths }
         }
     };
 
@@ -381,7 +379,6 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         no_sudo,
         no_host,
         only: only.unwrap_or_default(),
-        paths,
     }))
 }
 

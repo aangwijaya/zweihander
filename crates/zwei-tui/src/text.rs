@@ -1,5 +1,6 @@
 //! The plain `text` format.
 
+use zwei_core::attack::{SHOWN_FINDINGS, SHOWN_PATHS, evidence_place, supporting};
 use zwei_core::coverage::not_checked;
 use zwei_core::score::hardening_score;
 use zwei_core::text::escape_invisible;
@@ -278,17 +279,10 @@ fn confidence_name(confidence: Confidence) -> &'static str {
     }
 }
 
-fn finding_for<'a>(report: &'a Report, fingerprint: &str) -> Option<&'a Finding> {
-    report
-        .findings
-        .iter()
-        .find(|f| f.status == Status::Fail && f.fingerprint == fingerprint)
-}
-
 fn place_of(f: &Finding) -> String {
     match &f.location {
         Some(l) => format!("{}:{}", l.file, l.line),
-        None => "-".to_string(),
+        None => evidence_place(f).unwrap_or("-").to_string(),
     }
 }
 
@@ -304,7 +298,7 @@ fn render_shared(report: &Report, lang: Lang) -> String {
             report.attack_paths.len(),
             words.disclaimer
         ));
-        for (index, path) in report.attack_paths.iter().take(5).enumerate() {
+        for (index, path) in report.attack_paths.iter().take(SHOWN_PATHS).enumerate() {
             lines.push(format!(
                 "{}. {} [{}; {} {}; {} {}{}]",
                 index + 1,
@@ -323,8 +317,8 @@ fn render_shared(report: &Report, lang: Lang) -> String {
                     "     - {} [{}; {} {}]",
                     step.text, step.technique, words.gains, step.gains
                 ));
-                for fingerprint in &step.fingerprints {
-                    match finding_for(report, fingerprint) {
+                for fingerprint in step.fingerprints.iter().take(SHOWN_FINDINGS) {
+                    match supporting(report, path, fingerprint) {
                         Some(finding) => lines.push(format!(
                             "       {}: {} at {}{}",
                             words.finding,
@@ -335,6 +329,10 @@ fn render_shared(report: &Report, lang: Lang) -> String {
                         None => lines.push(format!("       {}: {}", words.finding, words.hidden)),
                     }
                 }
+                let more = step.fingerprints.len().saturating_sub(SHOWN_FINDINGS);
+                if more > 0 {
+                    lines.push(format!("       {} {more} {}", words.and, words.more));
+                }
             }
             lines.push(format!(
                 "   {}: {}",
@@ -343,7 +341,7 @@ fn render_shared(report: &Report, lang: Lang) -> String {
             lines.push(format!("   {}: {}", words.impact, path.impact));
             lines.push(format!("   {}: {}", words.break_here, path.break_here));
         }
-        let more = report.attack_paths.len().saturating_sub(5);
+        let more = report.attack_paths.len().saturating_sub(SHOWN_PATHS);
         if more > 0 {
             lines.push(format!("{} {more} {}", words.and, words.more));
         }
@@ -410,7 +408,7 @@ impl SharedWords {
                 and: "and",
                 more: "more",
                 questions: "Questions for the owner",
-                dependents: "dependents",
+                dependents: "depend on it",
                 setting: "setting",
             },
             Lang::Id => SharedWords {
@@ -429,7 +427,7 @@ impl SharedWords {
                 and: "dan",
                 more: "lainnya",
                 questions: "Pertanyaan untuk pemilik",
-                dependents: "bergantung",
+                dependents: "bergantung padanya",
                 setting: "setelan",
             },
         }

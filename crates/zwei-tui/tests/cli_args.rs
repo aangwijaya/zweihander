@@ -152,7 +152,10 @@ fn parses_paths_files_and_options() {
         "--baseline",
         "base.json",
     ]);
-    assert_eq!(c.paths, [PathBuf::from("a.json"), PathBuf::from("b.json")]);
+    let files = |names: &[&str]| Mode::Paths {
+        files: names.iter().map(PathBuf::from).collect(),
+    };
+    assert_eq!(c.mode, files(&["a.json", "b.json"]));
     assert_eq!(c.format, Some(Format::Md));
     assert_eq!(c.lang, Lang::Id);
     assert_eq!(c.output, Some(PathBuf::from("out.md")));
@@ -160,7 +163,7 @@ fn parses_paths_files_and_options() {
     assert!(!c.wants_tui());
     // Options may come before the files.
     let c = command(&["paths", "--format", "json", "a.json"]);
-    assert_eq!(c.paths, [PathBuf::from("a.json")]);
+    assert_eq!(c.mode, files(&["a.json"]));
     assert_eq!(c.format, Some(Format::Json));
     assert!(!command(&["paths", "a.json"]).wants_tui());
 }

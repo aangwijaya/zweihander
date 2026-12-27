@@ -390,6 +390,158 @@ fn code_and_host_reports_join_with_and_without_runs_this_repo() {
     assert!(!text.contains(RUNS_THIS_REPO_ASSUMPTION), "{text}");
 }
 
+fn docker_api_on(address: &str) -> Finding {
+    Finding::new(
+        "network.exposed_services",
+        Area::Host,
+        Category::Network,
+        Severity::Critical,
+        Exposure::Internet,
+        "Docker API listens without TLS",
+    )
+    .subject(None, address)
+    .evidence(&format!(
+        "tcp {address} (Docker API): exposed; inode=1 pid=2"
+    ))
+    .service("docker_api")
+    .cwe("CWE-1327")
+    .fail()
+}
+
+/// `zwei paths` on `reports`, as `format`.
+fn paths_of(name: &str, reports: &[Report], format: &str) -> String {
+    let work = TempDir::new(name);
+    let files: Vec<String> = (0..reports.len())
+        .map(|i| to_str(&work.path().join(format!("{i}.json"))).to_string())
+        .collect();
+    for (file, report) in files.iter().zip(reports) {
+        write_report(Path::new(file), report);
+    }
+    let mut args = vec!["paths", "--format", format];
+    args.extend(files.iter().map(String::as_str));
+    let out = zwei(&args, work.path(), home().path());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    stdout(&out)
+}
+
+/// Two databases with one password in one file share a Fingerprint. Each path
+/// names the line of its own database.
+#[test]
+fn a_path_names_the_finding_of_its_own_service() {
+    let repo = git_repo("shared_fingerprint");
+    let key = |name: &str| [name, "_PASS", "WORD"].concat();
+    repo.write(
+        "docker-compose.yml",
+        &format!(
+            "services:\n  db:\n    ports:\n      - \"27017:27017\"\n      - \"5432:5432\"\n    environment:\n      {}: example # FAKE\n      {}: example # FAKE\n",
+            key("POSTGRES"),
+            key("MONGO_INITDB_ROOT"),
+        ),
+    );
+    let h = home();
+    for (format, heading, postgres, mongo) in [
+        (
+            "text",
+            "db_password_to_data:",
+            "at docker-compose.yml:7 ",
+            "at docker-compose.yml:8 ",
+        ),
+        (
+            "md",
+            "`db_password_to_data:",
+            "`docker-compose.yml:7:",
+            "`docker-compose.yml:8:",
+        ),
+    ] {
+        let out = zwei(
+            &["code", ".", "--allow-root", "--format", format],
+            repo.path(),
+            h.path(),
+        );
+        let text = stdout(&out);
+        let of = |service: &str| {
+            text.split_once(&format!("{heading}{service}"))
+                .and_then(|(_, rest)| rest.split("T1133").next())
+                .unwrap_or_else(|| panic!("no {service} path: {text}"))
+                .to_string()
+        };
+        let (pg, mg) = (of("postgres"), of("mongodb"));
+        assert!(pg.contains(postgres) && !pg.contains(mongo), "{pg}");
+        assert!(mg.contains(mongo) && !mg.contains(postgres), "{mg}");
+    }
+}
+
+#[test]
+fn a_host_finding_is_shown_with_its_address() {
+    let host = [host_report("web-01", vec![docker_api_on("0.0.0.0:2375")])];
+    let text = paths_of("host_place_text", &host, "text");
+    assert!(
+        text.contains("without TLS at tcp 0.0.0.0:2375 (Docker API): exposed\n"),
+        "{text}"
+    );
+    let md = paths_of("host_place_md", &host, "md");
+    assert!(
+        md.contains("without TLS — `tcp 0.0.0.0:2375 (Docker API): exposed`"),
+        "{md}"
+    );
+}
+
+#[test]
+fn five_paths_and_five_findings_are_shown_and_the_rest_is_counted() {
+    let hosts: Vec<Report> = (1..=7)
+        .map(|n| host_report(&format!("web-{n:02}"), vec![docker_api_on("0.0.0.0:2375")]))
+        .collect();
+    for format in ["text", "md"] {
+        let out = paths_of("many_paths", &hosts, format);
+        assert!(out.contains("docker_api_to_root:web-05"), "{out}");
+        assert!(!out.contains("docker_api_to_root:web-06"), "{out}");
+        assert!(out.contains("\nand 2 more\n"), "{out}");
+    }
+
+    let ports = (1..=8)
+        .map(|n| docker_api_on(&format!("10.0.0.{n}:2375")))
+        .collect();
+    let one = [host_report("web-01", ports)];
+    let text = paths_of("many_findings", &one, "text");
+    assert_eq!(text.matches("supporting Finding: ").count(), 5, "{text}");
+    assert!(text.contains("       and 3 more\n"), "{text}");
+    let md = paths_of("many_findings", &one, "md");
+    assert!(md.contains("    - and 3 more\n"), "{md}");
+}
+
+#[test]
+fn questions_follow_the_paths_only_when_there_are_some() {
+    let mut both = host_report("web-01", vec![docker_api_on("0.0.0.0:2375")]);
+    both.targets.push(host_target("web-02"));
+    for (format, heading) in [
+        ("text", "\nQuestions for the owner:\n"),
+        ("md", "\n## Questions for the owner\n"),
+    ] {
+        let out = paths_of("questions", std::slice::from_ref(&both), format);
+        let (_, questions) = out.split_once(heading).expect("questions section");
+        assert!(questions.contains(FINDING_OF_HOST_ASSUMPTION), "{out}");
+        assert!(questions.contains("2 depend on it"), "{out}");
+        let none = paths_of("no_questions", &[host_report("web-01", vec![])], format);
+        assert!(!none.contains("Questions for the owner"), "{none}");
+        assert!(!none.contains("Attack paths"), "{none}");
+    }
+}
+
+/// Two saved Reports of one Host can both record the same answer.
+#[test]
+fn an_answer_that_two_reports_record_is_listed_once() {
+    let line = zwei_tui::context::applied_runs_this_repo("web-01", true);
+    let mut first = host_report("web-01", vec![docker_api_on("0.0.0.0:2375")]);
+    first.applied_context = vec!["repo_visibility = private (zwei.toml)".into(), line.clone()];
+    let mut second = host_report("web-01", vec![exposed_port("postgres")]);
+    second.applied_context = vec![line.clone()];
+    let joined = parse_report(paths_of("answer_twice", &[first, second], "json").as_bytes());
+    assert_eq!(
+        joined.applied_context,
+        ["repo_visibility = private (zwei.toml)".to_string(), line]
+    );
+}
+
 #[test]
 fn two_host_reports_join_and_merged_report_gets_the_host_assumption() {
     let h = home();

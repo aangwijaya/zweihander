@@ -1,5 +1,6 @@
 //! Running scans and reading saved Reports.
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -54,10 +55,12 @@ pub fn scan_code(
     allow_root: bool,
     rules: Option<&Path>,
 ) -> Result<Report, Failure> {
-    scan_code_with(path, lang, allow_root, rules).map(|(report, _)| report)
+    let (report, context) = scan_code_with(path, lang, allow_root, rules)?;
+    Ok(combine(vec![report], &context, lang))
 }
 
-/// Like [`scan_code`], also returning the `zwei.toml` context it used.
+/// Like [`scan_code`], but without Attack Paths, for [`combine`] with other
+/// Reports. Also returns the `zwei.toml` context it used.
 pub fn scan_code_with(
     path: &Path,
     lang: Lang,
@@ -67,22 +70,22 @@ pub fn scan_code_with(
     let (context, opts) = prepare_code(path, lang, allow_root, rules)?;
     let mut report = scan_codebase(path, &opts, &mut |_| {}).map_err(|e| scan_failure(&e))?;
     context::apply(&mut report, context);
-    Ok((attach_paths(report, &context, lang), context))
+    Ok((report, context))
 }
 
-/// Build the Attack Paths of one Report with `context` and record its decisions.
-fn attach_paths(mut report: Report, context: &Context, lang: Lang) -> Report {
-    let reports = [report];
-    let built = paths::build(&reports, context, lang);
+/// [`merge`] the Reports of single scans, build their Attack Paths and record
+/// what `context` decided. Each line of `applied_context` is kept once.
+pub fn combine(reports: Vec<Report>, context: &Context, lang: Lang) -> Report {
+    let attack_paths = paths::build(&reports, context, lang);
     let applied = paths::applied(&reports, context);
-    report = reports.into_iter().next().expect("one Report");
-    report.attack_paths = built;
-    for line in applied {
-        if !report.applied_context.contains(&line) {
-            report.applied_context.push(line);
-        }
-    }
-    report
+    let mut merged = merge(reports);
+    merged.attack_paths = attack_paths;
+    merged.applied_context.extend(applied);
+    let mut seen = HashSet::new();
+    merged
+        .applied_context
+        .retain(|line| seen.insert(line.clone()));
+    merged
 }
 
 /// Why `zwei.toml` could not be read or applied, with its exit code.
@@ -134,7 +137,7 @@ pub fn scan_coding_agents(
     allow_root: bool,
 ) -> Result<Report, Failure> {
     let report = scan_coding_agents_with(lang, shell_history, allow_root, &mut |_| {})?;
-    Ok(attach_paths(report, &Context::default(), lang))
+    Ok(combine(vec![report], &Context::default(), lang))
 }
 
 /// Not available on Windows; `crate::run` refuses the modes that need it.
@@ -215,7 +218,7 @@ pub fn scan_host(command: &Command, interactive: bool) -> Result<Report, Failure
     let scanner = find_host_scanner(command)?;
     let run = host::plan(scanner, command.no_sudo, command.only.clone(), interactive);
     let report = host::run_scanner(&run, &mut |_| {}).map_err(|m| Failure::new(EXIT_ERROR, m))?;
-    Ok(attach_paths(report, &Context::default(), command.lang))
+    Ok(combine(vec![report], &Context::default(), command.lang))
 }
 
 /// Host in `zwei` without a subcommand.
@@ -354,27 +357,15 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
 /// The same Report given twice counts once. The `zwei.toml` of the current
 /// folder answers `[context]` for the paths when there is one.
 pub fn join_paths(files: &[PathBuf], lang: Lang) -> Result<Report, Failure> {
-    if files.is_empty() {
-        return Err(Failure::new(EXIT_ARG, "zwei paths needs at least one FILE"));
-    }
     let mut reports: Vec<Report> = Vec::new();
     for file in files {
         let report = read_report(file)?;
-        if !reports.iter().any(|r| r == &report) {
+        if !reports.contains(&report) {
             reports.push(report);
         }
     }
     let context = context::load(Path::new(".")).map_err(context_failure)?;
-    let built = paths::build(&reports, &context, lang);
-    let applied = paths::applied(&reports, &context);
-    let mut merged = merge(reports);
-    merged.attack_paths = built;
-    for line in applied {
-        if !merged.applied_context.contains(&line) {
-            merged.applied_context.push(line);
-        }
-    }
-    Ok(merged)
+    Ok(combine(reports, &context, lang))
 }
 
 // ------------------------------------------------------- threaded scans

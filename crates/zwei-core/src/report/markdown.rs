@@ -6,9 +6,9 @@
 //! fenced code block, or escaped as prose. Fingerprints are never written
 //! (ADR 0009).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::attack::{SHOWN_FINDINGS, SHOWN_PATHS, evidence_place, questions, supporting};
 use crate::coverage::not_checked;
 use crate::summary::{
     EXPOSURES, SEVERITIES, area_name, display_order, matrix, scores, top_outside,
@@ -194,39 +194,13 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
     out
 }
 
-fn finding_for<'a>(report: &'a Report, fingerprint: &str) -> Option<&'a Finding> {
-    report
-        .findings
-        .iter()
-        .find(|f| f.status == Status::Fail && f.fingerprint == fingerprint)
-}
-
-fn question_text(assumption: &str, lang: Lang) -> String {
-    match (assumption, lang) {
-        ("repo is public", Lang::En) => "Is the repository public?".into(),
-        ("repo is public", Lang::Id) => "Apakah repo ini publik?".into(),
-        ("this repo runs on this host", Lang::En) => "Does this repo run on this host?".into(),
-        ("this repo runs on this host", Lang::Id) => "Apakah repo ini berjalan di host ini?".into(),
-        (other, Lang::En) => format!("Is this assumption correct: {other}?"),
-        (other, Lang::Id) => format!("Apakah asumsi ini benar: {other}?"),
-    }
-}
-
-fn question_setting(assumption: &str) -> Option<&'static str> {
-    match assumption {
-        "repo is public" => Some("repo_visibility"),
-        "this repo runs on this host" => Some("runs_this_repo"),
-        _ => None,
-    }
-}
-
 fn attack_paths_section(out: &mut String, report: &Report, t: &Words) {
     if report.attack_paths.is_empty() {
         return;
     }
     let _ = writeln!(out, "## {}\n", t.attack_paths);
     let _ = writeln!(out, "{}\n", prose(t.paths_disclaimer));
-    for (index, path) in report.attack_paths.iter().take(5).enumerate() {
+    for (index, path) in report.attack_paths.iter().take(SHOWN_PATHS).enumerate() {
         let _ = writeln!(out, "### {}. {}\n", index + 1, prose(&path.title));
         let _ = writeln!(out, "- {}: {}", t.attack_path, code(&path.id));
         let _ = writeln!(out, "- {}: {}", t.score, path.score);
@@ -248,17 +222,22 @@ fn attack_paths_section(out: &mut String, report: &Report, t: &Words) {
                 t.gains,
                 code(&step.gains)
             );
-            for fingerprint in &step.fingerprints {
-                match finding_for(report, fingerprint) {
+            for fingerprint in step.fingerprints.iter().take(SHOWN_FINDINGS) {
+                match supporting(report, path, fingerprint) {
                     Some(finding) => {
-                        let place =
-                            location_inline(finding).unwrap_or_else(|| t.no_location.to_string());
+                        let place = location_inline(finding)
+                            .or_else(|| evidence_place(finding).map(code))
+                            .unwrap_or_else(|| t.no_location.to_string());
                         let _ = writeln!(out, "    - {} — {}", prose(&finding.title), place);
                     }
                     None => {
                         let _ = writeln!(out, "    - {}", prose(t.hidden_by_baseline));
                     }
                 }
+            }
+            let more = step.fingerprints.len().saturating_sub(SHOWN_FINDINGS);
+            if more > 0 {
+                let _ = writeln!(out, "    - {} {more} {}", t.and, t.more);
             }
         }
         let _ = writeln!(
@@ -277,45 +256,30 @@ fn attack_paths_section(out: &mut String, report: &Report, t: &Words) {
         }
         out.push('\n');
     }
-    let more = report.attack_paths.len().saturating_sub(5);
+    let more = report.attack_paths.len().saturating_sub(SHOWN_PATHS);
     if more > 0 {
         let _ = writeln!(out, "{} {more} {}\n", t.and, t.more);
     }
 }
 
 fn questions_section(out: &mut String, report: &Report, t: &Words) {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for finding in report.findings.iter().filter(|f| f.status == Status::Fail) {
-        let distinct: BTreeSet<&str> = finding.assumptions.iter().map(String::as_str).collect();
-        for assumption in distinct {
-            *counts.entry(assumption.to_string()).or_insert(0) += 1;
-        }
-    }
-    for path in &report.attack_paths {
-        let distinct: BTreeSet<&str> = path.assumptions.iter().map(String::as_str).collect();
-        for assumption in distinct {
-            *counts.entry(assumption.to_string()).or_insert(0) += 1;
-        }
-    }
-    if counts.is_empty() {
+    let questions = questions(report, t.lang);
+    if questions.is_empty() {
         return;
     }
-    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
-    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let _ = writeln!(out, "## {}\n", t.questions);
-    for (assumption, count) in list {
-        let question = question_text(&assumption, t.lang);
-        let setting = match question_setting(&assumption) {
+    for question in questions {
+        let setting = match question.setting {
             Some(name) => format!("; {}: {} (zwei.toml)", t.setting, code(name)),
             None => String::new(),
         };
         let _ = writeln!(
             out,
             "- {} — {}: {} ({} {}{})",
-            prose(&question),
+            prose(&question.text),
             t.assumption_label,
-            code(&assumption),
-            count,
+            code(&question.assumption),
+            question.count,
             t.dependents,
             setting
         );
@@ -624,7 +588,7 @@ impl Words {
                 more: "more",
                 questions: "Questions for the owner",
                 assumption_label: "Assumption",
-                dependents: "dependents",
+                dependents: "depend on it",
                 setting: "setting",
             },
             Lang::Id => Words {
@@ -681,7 +645,7 @@ impl Words {
                 more: "lainnya",
                 questions: "Pertanyaan untuk pemilik",
                 assumption_label: "Assumption",
-                dependents: "bergantung",
+                dependents: "bergantung padanya",
                 setting: "setelan",
             },
         }
