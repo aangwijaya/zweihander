@@ -13,7 +13,8 @@ use zwei_core::safe_read::{ReadOpts, SafeReadError, safe_read};
 
 pub use zwei_code::context::{
     APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, ContextError, CryptoLifetime, MAX_BYTES,
-    REPO_IS_PUBLIC, apply, parse,
+    MAX_HOSTNAME_BYTES, MAX_HOSTS, REPO_IS_PUBLIC, RUNS_THIS_REPO_ASSUMPTION,
+    applied_runs_this_repo, apply, parse,
 };
 
 /// Reads `<root>/zwei.toml` and returns only the `[context]` decisions. A

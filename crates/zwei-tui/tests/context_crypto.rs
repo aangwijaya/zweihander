@@ -268,3 +268,49 @@ fn load_reports_the_invalid_value() {
         Ok(_) => panic!("an unknown crypto_lifetime must be refused"),
     }
 }
+
+#[test]
+fn load_reads_runs_this_repo_and_applies_it_to_matching_host() {
+    let dir = temp_dir("runs-this-repo");
+    std::fs::write(
+        dir.join("zwei.toml"),
+        "[context.host.\"web-01\"]\nruns_this_repo = true\ncloud_firewall = true\n",
+    )
+    .expect("write zwei.toml");
+    let context = context::load(&dir).expect("load context");
+    assert_eq!(context.runs_this_repo("web-01"), Some(true));
+    assert!(context.runs_this_repo("web-02").is_none());
+
+    let mut report = report();
+    report
+        .targets
+        .push(zwei_core::Target::Host(zwei_core::HostInfo {
+            hostname: "web-01".into(),
+            os: "Linux".into(),
+            kernel: "6.1".into(),
+            euid: 0,
+        }));
+    context::apply(&mut report, context);
+    assert_eq!(
+        report.applied_context,
+        [context::applied_runs_this_repo("web-01", true)]
+    );
+}
+
+#[test]
+fn load_reports_invalid_runs_this_repo() {
+    let dir = temp_dir("runs-this-repo-invalid");
+    std::fs::write(
+        dir.join("zwei.toml"),
+        "[context.host.\"web-01\"]\nruns_this_repo = \"sometimes\"\n",
+    )
+    .expect("write zwei.toml");
+    match context::load(&dir) {
+        Err(err) => {
+            let message = err.to_string();
+            assert!(message.contains("runs_this_repo"), "{message}");
+            assert!(message.contains("web-01"), "{message}");
+        }
+        Ok(_) => panic!("a non-boolean runs_this_repo must be refused"),
+    }
+}

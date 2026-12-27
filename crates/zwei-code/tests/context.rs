@@ -7,11 +7,11 @@
 
 use zwei_code::context::{
     self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, ContextError, CryptoLifetime, MAX_BYTES,
-    REPO_IS_PUBLIC,
+    REPO_IS_PUBLIC, RUNS_THIS_REPO_ASSUMPTION, applied_runs_this_repo,
 };
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, Location, REPORT_VERSION, Report, Severity,
-    Target,
+    Area, Category, Confidence, Exposure, Finding, HostInfo, Location, REPORT_VERSION, Report,
+    Severity, Target,
 };
 
 const PRIVATE: &str = "[context]\nrepo_visibility = \"private\"\n";
@@ -296,4 +296,74 @@ fn default_context_changes_nothing() {
     context::apply(&mut report, Context::default());
     assert_eq!(report.findings[0], original);
     assert!(report.applied_context.is_empty());
+}
+
+fn host_report(hostnames: &[&str]) -> Report {
+    let mut r = report(vec![]);
+    r.targets.clear();
+    for hostname in hostnames {
+        r.targets.push(Target::Host(HostInfo {
+            hostname: (*hostname).to_string(),
+            os: "Linux".into(),
+            kernel: "6.1".into(),
+            euid: 0,
+        }));
+    }
+    r
+}
+
+#[test]
+fn parse_reads_runs_this_repo_per_host_and_ignores_other_host_keys() {
+    let text = "[context.host.\"web-01\"]\nruns_this_repo = true\n[context.host.\"web-02\"]\nruns_this_repo = false\n";
+    let parsed = parse(text).unwrap();
+    assert_eq!(parsed.runs_this_repo("web-01"), Some(true));
+    assert_eq!(parsed.runs_this_repo("web-02"), Some(false));
+    assert_eq!(parsed.runs_this_repo("web-03"), None);
+    assert_eq!(Context::default().runs_this_repo("web-01"), None);
+    assert!(!parsed.is_none());
+
+    let other =
+        parse("[context.host.\"web-01\"]\ncloud_firewall = true\nunknown = \"ignored\"\n").unwrap();
+    assert_eq!(other, Context::default());
+    assert!(other.is_none());
+    assert_eq!(RUNS_THIS_REPO_ASSUMPTION, "this repo runs on this host");
+}
+
+#[test]
+fn parse_rejects_non_boolean_runs_this_repo() {
+    for text in [
+        "[context.host.\"web-01\"]\nruns_this_repo = \"yes\"\n",
+        "[context.host.\"web-01\"]\nruns_this_repo = 1\n",
+    ] {
+        let err = parse(text).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("runs_this_repo"), "{message}");
+        assert!(message.contains("web-01"), "{message}");
+    }
+}
+
+#[test]
+fn runs_this_repo_is_recorded_for_matching_host_targets_only() {
+    let ctx = parse(
+        "[context.host.\"web-01\"]\nruns_this_repo = true\n[context.host.\"web-02\"]\nruns_this_repo = false\n",
+    )
+    .unwrap();
+
+    let mut both = host_report(&["web-01", "web-02"]);
+    context::apply(&mut both, ctx);
+    assert_eq!(
+        both.applied_context,
+        [
+            applied_runs_this_repo("web-01", true),
+            applied_runs_this_repo("web-02", false),
+        ]
+    );
+
+    let mut only_other = host_report(&["web-03"]);
+    context::apply(&mut only_other, ctx);
+    assert!(only_other.applied_context.is_empty());
+
+    let mut no_host = report(vec![]);
+    context::apply(&mut no_host, ctx);
+    assert!(no_host.applied_context.is_empty());
 }
