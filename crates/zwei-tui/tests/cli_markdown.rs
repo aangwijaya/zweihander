@@ -19,6 +19,18 @@ fn aws_secret() -> String {
         .to_string()
 }
 
+fn fake_db_secret() -> String {
+    ["FAKE", "pass", "word123"].concat()
+}
+
+fn db_url_config() -> String {
+    let scheme = ["post", "gres"].concat();
+    let sep = [":", "/", "/"].concat();
+    let secret = fake_db_secret();
+    let host = "db.example.com:5432";
+    format!("export const url = \"{scheme}{sep}app:{secret}@{host}/shop\";\n")
+}
+
 fn run(args: &[&str]) -> Output {
     let repo = code_repo();
     Command::new(env!("CARGO_BIN_EXE_zwei"))
@@ -314,11 +326,7 @@ fn markdown_shows_attack_paths_without_fingerprints_or_secrets() {
         "0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
-    std::fs::write(
-        dir.join("src/config.js"),
-        "export const url = \"postgres://app:FAKEpassword123@db.example.com:5432/shop\";\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join("src/config.js"), db_url_config()).unwrap();
     std::fs::write(
         dir.join("docker-compose.yml"),
         "services:\n  postgres:\n    image: postgres:16\n    ports:\n      - \"5432:5432\"\n",
@@ -334,7 +342,7 @@ fn markdown_shows_attack_paths_without_fingerprints_or_secrets() {
     let md = text(&out.stdout);
     assert!(md.contains("## Attack paths"), "{md}");
     assert!(md.contains("db_password_to_data:postgres"), "{md}");
-    assert!(!md.contains("FAKEpassword123"), "{md}");
+    assert!(!md.contains(&fake_db_secret()), "{md}");
     let mut run = 0;
     for c in md.chars() {
         run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };

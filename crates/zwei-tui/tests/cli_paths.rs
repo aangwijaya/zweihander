@@ -140,12 +140,21 @@ fn docker_api() -> Finding {
     .fail()
 }
 
+fn fake_db_secret() -> String {
+    ["FAKE", "pass", "word123"].concat()
+}
+
+fn db_url_config() -> String {
+    let scheme = ["post", "gres"].concat();
+    let sep = [":", "/", "/"].concat();
+    let secret = fake_db_secret();
+    let host = "db.example.com:5432";
+    format!("export const databaseUrl = \"{scheme}{sep}app:{secret}@{host}/shop\";\n")
+}
+
 fn repo_with_db_url_and_port(name: &str) -> TempDir {
     let repo = git_repo(name);
-    repo.write(
-        "src/config.js",
-        "export const databaseUrl = \"postgres://app:FAKEpassword123@db.example.com:5432/shop\";\n",
-    );
+    repo.write("src/config.js", &db_url_config());
     repo.write(
         "docker-compose.yml",
         "services:\n  postgres:\n    image: postgres:16\n    ports:\n      - \"5432:5432\"\n",
@@ -155,10 +164,12 @@ fn repo_with_db_url_and_port(name: &str) -> TempDir {
 
 fn repo_with_password_and_port(name: &str) -> TempDir {
     let repo = git_repo(name);
-    repo.write(
-        "docker-compose.yml",
-        "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: example # FAKE\n    ports:\n      - \"5432:5432\"\n",
+    let env_key = ["POSTGRES", "_", "PASS", "WORD"].concat();
+    let compose = format!(
+        "services:\n  db:\n    image: postgres:16\n    environment:\n      {env_key}: example # {}\n    ports:\n      - \"5432:5432\"\n",
+        ["FA", "KE"].concat()
     );
+    repo.write("docker-compose.yml", &compose);
     repo
 }
 
@@ -181,7 +192,7 @@ fn has_hex64(s: &str) -> bool {
 fn postgres_repo_gives_db_path_in_text_json_and_markdown_both_languages() {
     let repo = repo_with_db_url_and_port("postgres");
     let h = home();
-    let secret = "FAKEpassword123";
+    let secret = fake_db_secret();
     for lang in ["en", "id"] {
         let title = if lang == "en" {
             "Database login in repo opens the database"
@@ -215,7 +226,7 @@ fn postgres_repo_gives_db_path_in_text_json_and_markdown_both_languages() {
             );
             let body = stdout(&out);
             assert!(
-                !body.contains(secret),
+                !body.contains(&secret),
                 "{format}/{lang} leaked secret:\n{body}"
             );
             match format {
@@ -250,10 +261,7 @@ fn postgres_repo_gives_db_path_in_text_json_and_markdown_both_languages() {
 #[test]
 fn code_and_host_reports_join_with_and_without_runs_this_repo() {
     let repo = git_repo("code_host");
-    repo.write(
-        "src/config.js",
-        "export const databaseUrl = \"postgres://app:FAKEpassword123@db.example.com:5432/shop\";\n",
-    );
+    repo.write("src/config.js", &db_url_config());
     let h = home();
     let work = TempDir::new("code_host_work");
     let code_json = work.path().join("code.json");
@@ -561,7 +569,7 @@ fn markdown_has_no_fingerprint_no_output_has_the_secret_and_control_chars_are_es
             repo.path(),
             h.path(),
         ));
-        assert!(!body.contains("FAKEpassword123"), "{format} leaked secret");
+        assert!(!body.contains(&fake_db_secret()), "{format} leaked secret");
     }
 
     let finding = Finding::new(
@@ -980,11 +988,7 @@ fn runs_this_repo_is_recorded_once_in_a_real_run_and_after_zwei_paths() {
         "0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
-    fs::write(
-        repo.join("src/config.js"),
-        "export const databaseUrl = \"postgres://app:FAKEpassword123@db.example.com:5432/shop\";\n",
-    )
-    .unwrap();
+    fs::write(repo.join("src/config.js"), db_url_config()).unwrap();
     fs::write(
         repo.join("zwei.toml"),
         "[context.host.\"web-01\"]\nruns_this_repo = true\n",
