@@ -6,6 +6,7 @@
 //! fenced code block, or escaped as prose. Fingerprints are never written
 //! (ADR 0009).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::coverage::not_checked;
@@ -125,6 +126,9 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
         }
     }
 
+    attack_paths_section(&mut out, report, &t);
+    questions_section(&mut out, report, &t);
+
     // Skipped and info.
     let _ = writeln!(out, "## {}\n", t.skipped_info);
     let mut rest: Vec<&Finding> = report
@@ -188,6 +192,135 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
     let _ = writeln!(out, "## {}\n", t.notes);
     let _ = writeln!(out, "{}", t.closing);
     out
+}
+
+fn finding_for<'a>(report: &'a Report, fingerprint: &str) -> Option<&'a Finding> {
+    report
+        .findings
+        .iter()
+        .find(|f| f.status == Status::Fail && f.fingerprint == fingerprint)
+}
+
+fn question_text(assumption: &str, lang: Lang) -> String {
+    match (assumption, lang) {
+        ("repo is public", Lang::En) => "Is the repository public?".into(),
+        ("repo is public", Lang::Id) => "Apakah repo ini publik?".into(),
+        ("this repo runs on this host", Lang::En) => "Does this repo run on this host?".into(),
+        ("this repo runs on this host", Lang::Id) => "Apakah repo ini berjalan di host ini?".into(),
+        (other, Lang::En) => format!("Is this assumption correct: {other}?"),
+        (other, Lang::Id) => format!("Apakah asumsi ini benar: {other}?"),
+    }
+}
+
+fn question_setting(assumption: &str) -> Option<&'static str> {
+    match assumption {
+        "repo is public" => Some("repo_visibility"),
+        "this repo runs on this host" => Some("runs_this_repo"),
+        _ => None,
+    }
+}
+
+fn attack_paths_section(out: &mut String, report: &Report, t: &Words) {
+    if report.attack_paths.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "## {}\n", t.attack_paths);
+    let _ = writeln!(out, "{}\n", prose(t.paths_disclaimer));
+    for (index, path) in report.attack_paths.iter().take(5).enumerate() {
+        let _ = writeln!(out, "### {}. {}\n", index + 1, prose(&path.title));
+        let _ = writeln!(out, "- {}: {}", t.attack_path, code(&path.id));
+        let _ = writeln!(out, "- {}: {}", t.score, path.score);
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            t.confidence,
+            confidence_name(path.confidence)
+        );
+        let _ = writeln!(out, "- {}: {}", t.attacker, prose(&path.attacker));
+        let _ = writeln!(out, "- {}:", t.steps);
+        for step in &path.steps {
+            let _ = writeln!(out, "  - {}", prose(&step.text));
+            let _ = writeln!(
+                out,
+                "    - {}: {}, {}: {}",
+                t.technique,
+                code(&step.technique),
+                t.gains,
+                code(&step.gains)
+            );
+            for fingerprint in &step.fingerprints {
+                match finding_for(report, fingerprint) {
+                    Some(finding) => {
+                        let place =
+                            location_inline(finding).unwrap_or_else(|| t.no_location.to_string());
+                        let _ = writeln!(out, "    - {} — {}", prose(&finding.title), place);
+                    }
+                    None => {
+                        let _ = writeln!(out, "    - {}", prose(t.hidden_by_baseline));
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            t.missing_control,
+            prose(&path.missing_control)
+        );
+        let _ = writeln!(out, "- {}: {}", t.impact, prose(&path.impact));
+        let _ = writeln!(out, "- {}: {}", t.break_here, prose(&path.break_here));
+        if !path.assumptions.is_empty() {
+            let _ = writeln!(out, "- {}:", t.assumptions);
+            for assumption in &path.assumptions {
+                let _ = writeln!(out, "  - {}", code(assumption));
+            }
+        }
+        out.push('\n');
+    }
+    let more = report.attack_paths.len().saturating_sub(5);
+    if more > 0 {
+        let _ = writeln!(out, "{} {more} {}\n", t.and, t.more);
+    }
+}
+
+fn questions_section(out: &mut String, report: &Report, t: &Words) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for finding in report.findings.iter().filter(|f| f.status == Status::Fail) {
+        let distinct: BTreeSet<&str> = finding.assumptions.iter().map(String::as_str).collect();
+        for assumption in distinct {
+            *counts.entry(assumption.to_string()).or_insert(0) += 1;
+        }
+    }
+    for path in &report.attack_paths {
+        let distinct: BTreeSet<&str> = path.assumptions.iter().map(String::as_str).collect();
+        for assumption in distinct {
+            *counts.entry(assumption.to_string()).or_insert(0) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return;
+    }
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let _ = writeln!(out, "## {}\n", t.questions);
+    for (assumption, count) in list {
+        let question = question_text(&assumption, t.lang);
+        let setting = match question_setting(&assumption) {
+            Some(name) => format!("; {}: {} (zwei.toml)", t.setting, code(name)),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "- {} — {}: {} ({} {}{})",
+            prose(&question),
+            t.assumption_label,
+            code(&assumption),
+            count,
+            t.dependents,
+            setting
+        );
+    }
+    out.push('\n');
 }
 
 fn finding_block(out: &mut String, f: &Finding, t: &Words) {
@@ -414,6 +547,24 @@ struct Words {
     info: &'static str,
     reason: &'static str,
     source: &'static str,
+    attack_paths: &'static str,
+    paths_disclaimer: &'static str,
+    attack_path: &'static str,
+    score: &'static str,
+    attacker: &'static str,
+    steps: &'static str,
+    technique: &'static str,
+    gains: &'static str,
+    missing_control: &'static str,
+    impact: &'static str,
+    break_here: &'static str,
+    hidden_by_baseline: &'static str,
+    and: &'static str,
+    more: &'static str,
+    questions: &'static str,
+    assumption_label: &'static str,
+    dependents: &'static str,
+    setting: &'static str,
 }
 
 impl Words {
@@ -457,6 +608,24 @@ impl Words {
                 info: "Info",
                 reason: "reason",
                 source: "source",
+                attack_paths: "Attack paths",
+                paths_disclaimer: "Attack paths are conclusions from Findings, not proof of an attack.",
+                attack_path: "Attack Path",
+                score: "Score",
+                attacker: "Attacker",
+                steps: "Steps",
+                technique: "Technique",
+                gains: "Gains",
+                missing_control: "Missing control",
+                impact: "Impact",
+                break_here: "Break here",
+                hidden_by_baseline: "hidden by baseline",
+                and: "and",
+                more: "more",
+                questions: "Questions for the owner",
+                assumption_label: "Assumption",
+                dependents: "dependents",
+                setting: "setting",
             },
             Lang::Id => Words {
                 lang,
@@ -496,6 +665,24 @@ impl Words {
                 info: "Info",
                 reason: "alasan",
                 source: "sumber",
+                attack_paths: "Jalur serangan",
+                paths_disclaimer: "Jalur serangan adalah kesimpulan dari Finding, bukan bukti serangan.",
+                attack_path: "Attack Path",
+                score: "Skor",
+                attacker: "Penyerang",
+                steps: "Langkah",
+                technique: "Teknik",
+                gains: "Gains",
+                missing_control: "Kontrol yang hilang",
+                impact: "Dampak",
+                break_here: "Putus di sini",
+                hidden_by_baseline: "disembunyikan baseline",
+                and: "dan",
+                more: "lainnya",
+                questions: "Pertanyaan untuk pemilik",
+                assumption_label: "Assumption",
+                dependents: "bergantung",
+                setting: "setelan",
             },
         }
     }

@@ -297,3 +297,48 @@ fn md_and_json_mask_values_separated_from_their_key() {
         }
     }
 }
+
+#[test]
+fn markdown_shows_attack_paths_without_fingerprints_or_secrets() {
+    static NEXT_PATHS: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "zwei-cli-md-paths-{}-{}",
+        std::process::id(),
+        NEXT_PATHS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/config.js"),
+        "export const url = \"postgres://app:FAKEpassword123@db.example.com:5432/shop\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("docker-compose.yml"),
+        "services:\n  postgres:\n    image: postgres:16\n    ports:\n      - \"5432:5432\"\n",
+    )
+    .unwrap();
+    let path = dir.to_str().expect("utf-8 path");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_zwei"))
+        .args(["code", path, "--format", "md", "--allow-root"])
+        .output()
+        .expect("run zwei");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let md = text(&out.stdout);
+    assert!(md.contains("## Attack paths"), "{md}");
+    assert!(md.contains("db_password_to_data:postgres"), "{md}");
+    assert!(!md.contains("FAKEpassword123"), "{md}");
+    let mut run = 0;
+    for c in md.chars() {
+        run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };
+        assert!(run < 64, "fingerprint-like hex in output:\n{md}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

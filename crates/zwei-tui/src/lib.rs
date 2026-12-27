@@ -79,44 +79,56 @@ pub fn run_on(args: &[String], machine: &host::Machine) -> u8 {
 
 fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
     let mut incomplete = false;
-    let mut report = match &command.mode {
-        Mode::Report { file } => scan::read_report(file)?,
-        Mode::Code { path } => scan::scan_code(
-            path,
-            command.lang,
-            command.allow_root,
-            command.rules.as_deref(),
-        )?,
-        Mode::CodingAgents => {
-            scan::scan_coding_agents(command.lang, command.shell_history, command.allow_root)?
-        }
-        Mode::Host => scan::scan_host(command, io::stdin().is_terminal())?,
-        Mode::Default => {
-            let mut reports = Vec::new();
-            if cfg!(unix) {
-                reports.push(scan::scan_coding_agents(
-                    command.lang,
-                    command.shell_history,
-                    command.allow_root,
-                )?);
+    let mut report = if !command.paths.is_empty() {
+        scan::join_paths(&command.paths, command.lang)?
+    } else {
+        match &command.mode {
+            Mode::Report { file } => scan::read_report(file)?,
+            Mode::Code { path } => scan::scan_code(
+                path,
+                command.lang,
+                command.allow_root,
+                command.rules.as_deref(),
+            )?,
+            Mode::CodingAgents => {
+                scan::scan_coding_agents(command.lang, command.shell_history, command.allow_root)?
             }
-            let here = Path::new(".");
-            if scan::in_git_repo(here) {
-                reports.push(scan::scan_code(
-                    here,
-                    command.lang,
-                    command.allow_root,
-                    None,
-                )?);
-            }
-            match default_host(command, machine) {
-                Ok(report) => reports.extend(report),
-                Err(why) => {
-                    eprintln!("{why}");
-                    incomplete = true;
+            Mode::Host => scan::scan_host(command, io::stdin().is_terminal())?,
+            Mode::Default => {
+                let mut reports = Vec::new();
+                if cfg!(unix) {
+                    reports.push(scan::scan_coding_agents(
+                        command.lang,
+                        command.shell_history,
+                        command.allow_root,
+                    )?);
                 }
+                let here = Path::new(".");
+                let mut context = crate::context::Context::default();
+                if scan::in_git_repo(here) {
+                    let (code, ctx) =
+                        scan::scan_code_with(here, command.lang, command.allow_root, None)?;
+                    context = ctx;
+                    reports.push(code);
+                }
+                match default_host(command, machine) {
+                    Ok(report) => reports.extend(report),
+                    Err(why) => {
+                        eprintln!("{why}");
+                        incomplete = true;
+                    }
+                }
+                let built = paths::build(&reports, &context, command.lang);
+                let applied = paths::applied(&reports, &context);
+                let mut merged = scan::merge(reports);
+                merged.attack_paths = built;
+                for line in applied {
+                    if !merged.applied_context.contains(&line) {
+                        merged.applied_context.push(line);
+                    }
+                }
+                merged
             }
-            scan::merge(reports)
         }
     };
 

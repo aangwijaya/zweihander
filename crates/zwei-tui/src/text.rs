@@ -3,7 +3,9 @@
 use zwei_core::coverage::not_checked;
 use zwei_core::score::hardening_score;
 use zwei_core::text::escape_invisible;
-use zwei_core::{Area, Exposure, Finding, Lang, Report, Severity, Status, Target, counts};
+use zwei_core::{
+    Area, Confidence, Exposure, Finding, Lang, Report, Severity, Status, Target, counts,
+};
 
 /// Render `report` as text. A Report with Targets of several Areas gets one
 /// section per Area (Code, Coding Agents, Host) with only the Findings of that
@@ -21,14 +23,16 @@ pub fn render(report: &Report, lang: Lang) -> String {
     if has(|t| matches!(t, Target::Host(_))) {
         sections.push((Area::Host, render_host));
     }
-    match sections.as_slice() {
+    let body = match sections.as_slice() {
         [] => render_code(report, lang),
         [(_, section)] => section(report, lang),
         many => many
             .iter()
             .map(|(area, section)| section(&only_area(report, *area), lang))
-            .collect(),
-    }
+            .collect::<Vec<String>>()
+            .concat(),
+    };
+    body + &render_shared(report, lang)
 }
 
 fn only_area(report: &Report, area: Area) -> Report {
@@ -215,7 +219,11 @@ fn evidence(f: &Finding) -> String {
 
 /// What the Finding takes for granted, so a guess does not read as a fact.
 fn assumptions(f: &Finding) -> String {
-    match f.assumptions.as_slice() {
+    assumption_suffix(&f.assumptions)
+}
+
+fn assumption_suffix(assumptions: &[String]) -> String {
+    match assumptions {
         [] => String::new(),
         list => format!(" (Assumption: {})", list.join("; ")),
     }
@@ -258,5 +266,172 @@ pub fn exposure_name(exposure: Exposure) -> &'static str {
         Exposure::Content => "content",
         Exposure::Network => "network",
         Exposure::Local => "local",
+    }
+}
+
+fn confidence_name(confidence: Confidence) -> &'static str {
+    match confidence {
+        Confidence::Low => "low",
+        Confidence::Medium => "medium",
+        Confidence::High => "high",
+        Confidence::Confirmed => "confirmed",
+    }
+}
+
+fn finding_for<'a>(report: &'a Report, fingerprint: &str) -> Option<&'a Finding> {
+    report
+        .findings
+        .iter()
+        .find(|f| f.status == Status::Fail && f.fingerprint == fingerprint)
+}
+
+fn place_of(f: &Finding) -> String {
+    match &f.location {
+        Some(l) => format!("{}:{}", l.file, l.line),
+        None => "-".to_string(),
+    }
+}
+
+/// The Attack Paths and owner questions, once for the whole Report, for the
+/// language `lang`.
+fn render_shared(report: &Report, lang: Lang) -> String {
+    let mut lines = Vec::new();
+    let words = SharedWords::new(lang);
+    if !report.attack_paths.is_empty() {
+        lines.push(format!(
+            "{} ({}; {})",
+            words.heading,
+            report.attack_paths.len(),
+            words.disclaimer
+        ));
+        for (index, path) in report.attack_paths.iter().take(5).enumerate() {
+            lines.push(format!(
+                "{}. {} [{}; {} {}; {} {}{}]",
+                index + 1,
+                path.title,
+                path.id,
+                words.score,
+                path.score,
+                words.confidence,
+                confidence_name(path.confidence),
+                assumption_suffix(&path.assumptions),
+            ));
+            lines.push(format!("   {}: {}", words.attacker, path.attacker));
+            lines.push(format!("   {}:", words.steps));
+            for step in &path.steps {
+                lines.push(format!(
+                    "     - {} [{}; {} {}]",
+                    step.text, step.technique, words.gains, step.gains
+                ));
+                for fingerprint in &step.fingerprints {
+                    match finding_for(report, fingerprint) {
+                        Some(finding) => lines.push(format!(
+                            "       {}: {} at {}{}",
+                            words.finding,
+                            finding.title,
+                            place_of(finding),
+                            assumptions(finding)
+                        )),
+                        None => lines.push(format!("       {}: {}", words.finding, words.hidden)),
+                    }
+                }
+            }
+            lines.push(format!(
+                "   {}: {}",
+                words.missing_control, path.missing_control
+            ));
+            lines.push(format!("   {}: {}", words.impact, path.impact));
+            lines.push(format!("   {}: {}", words.break_here, path.break_here));
+        }
+        let more = report.attack_paths.len().saturating_sub(5);
+        if more > 0 {
+            lines.push(format!("{} {more} {}", words.and, words.more));
+        }
+    }
+
+    let questions = crate::paths::questions(report, lang);
+    if !questions.is_empty() {
+        lines.push(format!("{}:", words.questions));
+        for question in questions {
+            let setting = match question.setting {
+                Some(name) => format!("; {}: {name} (zwei.toml)", words.setting),
+                None => String::new(),
+            };
+            lines.push(format!(
+                "- {} [Assumption: {}; {} {}{}]",
+                question.text, question.assumption, question.count, words.dependents, setting
+            ));
+        }
+    }
+
+    if lines.is_empty() {
+        String::new()
+    } else {
+        finish(&lines)
+    }
+}
+
+struct SharedWords {
+    heading: &'static str,
+    disclaimer: &'static str,
+    attacker: &'static str,
+    steps: &'static str,
+    finding: &'static str,
+    hidden: &'static str,
+    missing_control: &'static str,
+    impact: &'static str,
+    break_here: &'static str,
+    score: &'static str,
+    confidence: &'static str,
+    gains: &'static str,
+    and: &'static str,
+    more: &'static str,
+    questions: &'static str,
+    dependents: &'static str,
+    setting: &'static str,
+}
+
+impl SharedWords {
+    fn new(lang: Lang) -> SharedWords {
+        match lang {
+            Lang::En => SharedWords {
+                heading: "Attack paths",
+                disclaimer: "a path is a conclusion from Findings, not proof of an attack",
+                attacker: "attacker",
+                steps: "steps",
+                finding: "supporting Finding",
+                hidden: "hidden by baseline",
+                missing_control: "missing control",
+                impact: "impact",
+                break_here: "break here",
+                score: "score",
+                confidence: "confidence",
+                gains: "gains",
+                and: "and",
+                more: "more",
+                questions: "Questions for the owner",
+                dependents: "dependents",
+                setting: "setting",
+            },
+            Lang::Id => SharedWords {
+                heading: "Jalur serangan",
+                disclaimer: "jalur adalah kesimpulan dari Finding, bukan bukti serangan",
+                attacker: "penyerang",
+                steps: "langkah",
+                finding: "Finding pendukung",
+                hidden: "disembunyikan baseline",
+                missing_control: "kontrol yang hilang",
+                impact: "dampak",
+                break_here: "putus di sini",
+                score: "skor",
+                confidence: "confidence",
+                gains: "gains",
+                and: "dan",
+                more: "lainnya",
+                questions: "Pertanyaan untuk pemilik",
+                dependents: "bergantung",
+                setting: "setelan",
+            },
+        }
     }
 }

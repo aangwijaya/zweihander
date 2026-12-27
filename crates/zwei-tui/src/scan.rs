@@ -16,6 +16,7 @@ use crate::app::App;
 use crate::cli::Command;
 use crate::context::{self, Context};
 use crate::host;
+use crate::paths;
 use crate::{EXIT_ARG, EXIT_ERROR};
 
 /// Largest Report file `--report` and `--baseline` read.
@@ -53,10 +54,48 @@ pub fn scan_code(
     allow_root: bool,
     rules: Option<&Path>,
 ) -> Result<Report, Failure> {
+    scan_code_with(path, lang, allow_root, rules).map(|(report, _)| report)
+}
+
+/// Like [`scan_code`], also returning the `zwei.toml` context it used.
+pub fn scan_code_with(
+    path: &Path,
+    lang: Lang,
+    allow_root: bool,
+    rules: Option<&Path>,
+) -> Result<(Report, Context), Failure> {
     let (context, opts) = prepare_code(path, lang, allow_root, rules)?;
     let mut report = scan_codebase(path, &opts, &mut |_| {}).map_err(|e| scan_failure(&e))?;
     context::apply(&mut report, context);
-    Ok(report)
+    Ok((attach_paths(report, &context, lang), context))
+}
+
+/// Build the Attack Paths of one Report with `context` and record its decisions.
+fn attach_paths(mut report: Report, context: &Context, lang: Lang) -> Report {
+    let reports = [report];
+    let built = paths::build(&reports, context, lang);
+    let applied = paths::applied(&reports, context);
+    report = reports.into_iter().next().expect("one Report");
+    report.attack_paths = built;
+    for line in applied {
+        if !report.applied_context.contains(&line) {
+            report.applied_context.push(line);
+        }
+    }
+    report
+}
+
+/// Why `zwei.toml` could not be read or applied, with its exit code.
+fn context_failure(err: context::ContextError) -> Failure {
+    let exit = match &err {
+        context::ContextError::InvalidVisibility(_)
+        | context::ContextError::InvalidLifetime(_)
+        | context::ContextError::InvalidRunsThisRepo(_)
+        | context::ContextError::HostnameTooLong
+        | context::ContextError::TooManyHosts => EXIT_ARG,
+        _ => EXIT_ERROR,
+    };
+    Failure::new(exit, err.to_string())
 }
 
 /// Read `zwei.toml` and `--rules` for a Code scan of `path`.
@@ -66,17 +105,7 @@ fn prepare_code(
     allow_root: bool,
     rules: Option<&Path>,
 ) -> Result<(Context, ScanOpts), Failure> {
-    let context = context::load(path).map_err(|err| {
-        let exit = match &err {
-            context::ContextError::InvalidVisibility(_)
-            | context::ContextError::InvalidLifetime(_)
-            | context::ContextError::InvalidRunsThisRepo(_)
-            | context::ContextError::HostnameTooLong
-            | context::ContextError::TooManyHosts => EXIT_ARG,
-            _ => EXIT_ERROR,
-        };
-        Failure::new(exit, err.to_string())
-    })?;
+    let context = context::load(path).map_err(context_failure)?;
     let extra_rules = load_extra_rules(rules).map_err(|m| Failure::new(EXIT_ERROR, m))?;
     let opts = ScanOpts {
         allow_root,
@@ -104,7 +133,8 @@ pub fn scan_coding_agents(
     shell_history: bool,
     allow_root: bool,
 ) -> Result<Report, Failure> {
-    scan_coding_agents_with(lang, shell_history, allow_root, &mut |_| {})
+    let report = scan_coding_agents_with(lang, shell_history, allow_root, &mut |_| {})?;
+    Ok(attach_paths(report, &Context::default(), lang))
 }
 
 /// Not available on Windows; `crate::run` refuses the modes that need it.
@@ -184,7 +214,8 @@ pub fn find_host_scanner(command: &Command) -> Result<PathBuf, Failure> {
 pub fn scan_host(command: &Command, interactive: bool) -> Result<Report, Failure> {
     let scanner = find_host_scanner(command)?;
     let run = host::plan(scanner, command.no_sudo, command.only.clone(), interactive);
-    host::run_scanner(&run, &mut |_| {}).map_err(|m| Failure::new(EXIT_ERROR, m))
+    let report = host::run_scanner(&run, &mut |_| {}).map_err(|m| Failure::new(EXIT_ERROR, m))?;
+    Ok(attach_paths(report, &Context::default(), command.lang))
 }
 
 /// Host in `zwei` without a subcommand.
@@ -316,6 +347,34 @@ pub fn read_report(path: &Path) -> Result<Report, Failure> {
     serde_json::from_value(value)
         .map(Report::upgraded)
         .map_err(|_| bad("unexpected structure"))
+}
+
+/// Join JSON Reports from `files` and build the Attack Paths again.
+///
+/// The same Report given twice counts once. The `zwei.toml` of the current
+/// folder answers `[context]` for the paths when there is one.
+pub fn join_paths(files: &[PathBuf], lang: Lang) -> Result<Report, Failure> {
+    if files.is_empty() {
+        return Err(Failure::new(EXIT_ARG, "zwei paths needs at least one FILE"));
+    }
+    let mut reports: Vec<Report> = Vec::new();
+    for file in files {
+        let report = read_report(file)?;
+        if !reports.iter().any(|r| r == &report) {
+            reports.push(report);
+        }
+    }
+    let context = context::load(Path::new(".")).map_err(context_failure)?;
+    let built = paths::build(&reports, &context, lang);
+    let applied = paths::applied(&reports, &context);
+    let mut merged = merge(reports);
+    merged.attack_paths = built;
+    for line in applied {
+        if !merged.applied_context.contains(&line) {
+            merged.applied_context.push(line);
+        }
+    }
+    Ok(merged)
 }
 
 // ------------------------------------------------------- threaded scans

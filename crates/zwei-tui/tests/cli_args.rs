@@ -138,6 +138,34 @@ fn parses_report_help_and_version() {
 }
 
 #[test]
+fn parses_paths_files_and_options() {
+    let c = command(&[
+        "paths",
+        "a.json",
+        "b.json",
+        "--format",
+        "md",
+        "--lang",
+        "id",
+        "-o",
+        "out.md",
+        "--baseline",
+        "base.json",
+    ]);
+    assert_eq!(c.paths, [PathBuf::from("a.json"), PathBuf::from("b.json")]);
+    assert_eq!(c.format, Some(Format::Md));
+    assert_eq!(c.lang, Lang::Id);
+    assert_eq!(c.output, Some(PathBuf::from("out.md")));
+    assert_eq!(c.baseline, Some(PathBuf::from("base.json")));
+    assert!(!c.wants_tui());
+    // Options may come before the files.
+    let c = command(&["paths", "--format", "json", "a.json"]);
+    assert_eq!(c.paths, [PathBuf::from("a.json")]);
+    assert_eq!(c.format, Some(Format::Json));
+    assert!(!command(&["paths", "a.json"]).wants_tui());
+}
+
+#[test]
 fn no_host_is_only_for_zwei_without_a_command() {
     assert!(!command(&[]).no_host);
     let c = command(&["--no-host"]);
@@ -194,10 +222,16 @@ fn rejects_bad_arguments() {
             .to_string()
             .contains("not available")
     );
-    for sub in ["web", "paths", "attack"] {
+    for sub in ["web", "attack"] {
         let err = parse(&[sub]).unwrap_err().to_string();
         assert!(err.contains("not available"), "{sub}: {err}");
     }
+    // `zwei paths` needs at least one FILE and cannot write SARIF.
+    rejected(&["paths"]);
+    rejected(&["paths", "a.json", "--format", "sarif"]);
+    rejected(&["paths", "a.json", "--rules", "r.toml"]);
+    rejected(&["paths", "a.json", "--shell-history"]);
+    rejected(&["paths", "a.json", "--no-host"]);
     // SARIF is allowed for Code and for bare `zwei`.
     assert!(parse(&["code", ".", "--format", "sarif"]).is_ok());
     assert!(parse(&["--format", "sarif"]).is_ok());

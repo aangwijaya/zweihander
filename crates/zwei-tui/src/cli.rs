@@ -54,13 +54,16 @@ pub struct Command {
     pub no_host: bool,
     /// `zwei host` only: `--only` groups, checked against [`crate::host::GROUPS`].
     pub only: Vec<String>,
+    /// `zwei paths FILE...`: the JSON Reports to join, in order.
+    pub paths: Vec<PathBuf>,
 }
 
 impl Command {
     /// True when no option asks for machine output (`--format`, `-o`,
     /// `--fail-on`, `--baseline`). The caller also checks for a terminal.
     pub fn wants_tui(&self) -> bool {
-        self.format.is_none()
+        self.paths.is_empty()
+            && self.format.is_none()
             && self.output.is_none()
             && self.fail_on.is_none()
             && self.baseline.is_none()
@@ -102,6 +105,7 @@ USAGE:
     zwei coding-agents [OPTIONS]       scan Coding Agents of this user
     zwei host [OPTIONS]                scan this host with the Host Scanner
     zwei --report FILE [OPTIONS]       show a saved JSON report
+    zwei paths FILE... [OPTIONS]       join JSON Reports and build Attack Paths
 
 OPTIONS:
     --format text|json|md|sarif        output format (sarif: Code only)
@@ -125,7 +129,7 @@ OPTIONS:
 EXIT CODES: 0 ok, 1 --fail-on met, 2 bad arguments, 3 scan or file error
 ";
 
-const UNAVAILABLE_COMMANDS: [&str; 3] = ["web", "paths", "attack"];
+const UNAVAILABLE_COMMANDS: [&str; 2] = ["web", "attack"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -133,6 +137,7 @@ enum Kind {
     Code,
     CodingAgents,
     Host,
+    Paths,
 }
 
 fn set_once<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), CliError> {
@@ -165,6 +170,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
             "code" => Kind::Code,
             "coding-agents" => Kind::CodingAgents,
             "host" => Kind::Host,
+            "paths" => Kind::Paths,
             c if UNAVAILABLE_COMMANDS.contains(&c) => {
                 return err(format!("`zwei {c}` is not available yet"));
             }
@@ -175,6 +181,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
 
     let mut path: Option<PathBuf> = None;
     let mut report: Option<PathBuf> = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
     let mut format = None;
     let mut output = None;
     let mut fail_on = None;
@@ -266,12 +273,11 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
                 return err(format!("{arg} is not available yet"));
             }
             _ if arg.starts_with('-') => return err(format!("unknown argument `{arg}`")),
-            _ => {
-                if kind != Kind::Code {
-                    return err(format!("unexpected argument `{arg}`"));
-                }
-                set_once(&mut path, "PATH", PathBuf::from(arg))?;
-            }
+            _ => match kind {
+                Kind::Code => set_once(&mut path, "PATH", PathBuf::from(arg))?,
+                Kind::Paths => paths.push(PathBuf::from(arg)),
+                _ => return err(format!("unexpected argument `{arg}`")),
+            },
         }
         i += 1;
     }
@@ -341,6 +347,23 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
             }
             Mode::CodingAgents
         }
+        (Kind::Paths, None) => {
+            if rules.is_some() {
+                return err("--rules applies only to `zwei code`");
+            }
+            if shell_history {
+                return err("--shell-history does not apply to `zwei paths`");
+            }
+            if format == Some(Format::Sarif) {
+                return err("--format sarif applies only to Code");
+            }
+            if paths.is_empty() {
+                return err("zwei paths needs at least one FILE");
+            }
+            Mode::Report {
+                file: paths[0].clone(),
+            }
+        }
     };
 
     Ok(Parsed::Run(Command {
@@ -358,6 +381,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, CliError> {
         no_sudo,
         no_host,
         only: only.unwrap_or_default(),
+        paths,
     }))
 }
 
