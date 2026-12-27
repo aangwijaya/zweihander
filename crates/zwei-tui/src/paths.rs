@@ -1,17 +1,22 @@
 //! Attack Paths and "Questions for the owner", built from a Report.
 //!
 //! The correlation rules live in `rules/attack-paths.toml`; this module is
-//! pure: it reads only the Report, the `[context]` decisions and the embedded
+//! pure: it reads only Reports, the `[context]` decisions and the embedded
 //! rule file, with no filesystem, network, or process access.
+//!
+//! It takes the Reports before they are merged: a merged Report does not say
+//! which Host a Finding belongs to, and which Findings share one repo.
 //!
 //! One path exists per kind and asset (`secret_to_provider:github`,
 //! `db_password_to_data:postgres`, `docker_api_to_root:<hostname>`). A path
 //! lists every supporting Fingerprint in its step once. Only Findings with
-//! status `fail` that are not suppressed are used.
+//! status `fail` are used. A suppressed Finding is no longer in
+//! `Report.findings`; its Fingerprint is not looked at, because an active
+//! Finding can have the same one.
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -21,7 +26,11 @@ use zwei_core::{
     Target,
 };
 
-use crate::context::{Context, RUNS_THIS_REPO_ASSUMPTION};
+use crate::context::{Context, RUNS_THIS_REPO_ASSUMPTION, applied_runs_this_repo};
+
+/// The Assumption of a path to one Host of a Report that holds several: such
+/// a Report does not say which Host its Findings belong to.
+pub const FINDING_OF_HOST_ASSUMPTION: &str = "the Host Finding belongs to this host";
 
 /// The embedded Attack Path rule file.
 pub const RULES_TOML: &str = include_str!("../rules/attack-paths.toml");
@@ -280,27 +289,61 @@ pub fn referenced_rule_ids() -> Vec<String> {
     ids.into_iter().collect()
 }
 
-fn active_findings(report: &Report) -> Vec<&Finding> {
-    let suppressed: HashSet<&str> = report
-        .suppressed
+/// The Host Findings of one Host.
+struct HostFindings<'a> {
+    findings: Vec<&'a Finding>,
+    /// False when they come from a Report with several Hosts.
+    certain: bool,
+}
+
+fn hostnames(report: &Report) -> BTreeSet<&str> {
+    report
+        .targets
         .iter()
-        .map(|s| s.fingerprint.as_str())
-        .collect();
-    let mut out: Vec<&Finding> = report
+        .filter_map(|target| match target {
+            Target::Host(info) => Some(info.hostname.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The failed Findings of `report` that `keep` accepts.
+fn failed<'a>(report: &'a Report, keep: &impl Fn(&Finding) -> bool) -> Vec<&'a Finding> {
+    report
         .findings
         .iter()
-        .filter(|f| f.status == Status::Fail && !suppressed.contains(f.fingerprint.as_str()))
-        .collect();
-    out.sort_by(|a, b| {
-        a.fingerprint
-            .cmp(&b.fingerprint)
-            .then_with(|| a.rule_id.cmp(&b.rule_id))
-            .then_with(|| a.service.cmp(&b.service))
-            .then_with(|| a.area.cmp(&b.area))
-            .then_with(|| a.severity.cmp(&b.severity))
-            .then_with(|| a.confidence.cmp(&b.confidence))
-            .then_with(|| a.exposure.cmp(&b.exposure))
-    });
+        .filter(|f| f.status == Status::Fail && keep(f))
+        .collect()
+}
+
+/// The failed Host Findings that `keep` accepts, by hostname. A Report of one
+/// Host is certain and wins over a Report that holds several.
+fn by_host<'a>(
+    reports: &'a [Report],
+    keep: impl Fn(&Finding) -> bool,
+) -> BTreeMap<&'a str, HostFindings<'a>> {
+    let mut out: BTreeMap<&str, HostFindings> = BTreeMap::new();
+    for report in reports {
+        let findings = failed(report, &|f| f.area == Area::Host && keep(f));
+        if findings.is_empty() {
+            continue;
+        }
+        let hosts = hostnames(report);
+        let certain = hosts.len() == 1;
+        for host in hosts {
+            let entry = out.entry(host).or_insert_with(|| HostFindings {
+                findings: Vec::new(),
+                certain,
+            });
+            if certain && !entry.certain {
+                entry.findings.clear();
+                entry.certain = true;
+            }
+            if certain == entry.certain {
+                entry.findings.extend(&findings);
+            }
+        }
+    }
     out
 }
 
@@ -361,7 +404,7 @@ fn path_confidence(
     primary: &[&Finding],
     exposure: &[&Finding],
     supports: &[&Finding],
-    own_assumption: bool,
+    downgrade: bool,
 ) -> Confidence {
     let mut step_confidences = Vec::new();
     for spec in &rule.steps {
@@ -378,7 +421,7 @@ fn path_confidence(
         .into_iter()
         .min()
         .unwrap_or(Confidence::Low);
-    if own_assumption {
+    if downgrade {
         confidence = confidence.downgrade();
     }
     confidence
@@ -401,14 +444,10 @@ fn assemble(
     primary: &[&Finding],
     exposure: &[&Finding],
     supports: &[&Finding],
-    own_assumption: bool,
+    assumptions: Vec<String>,
 ) -> AttackPath {
     let steps = make_steps(rule, lang, primary, exposure, supports);
-    let assumptions = if own_assumption {
-        vec![RUNS_THIS_REPO_ASSUMPTION.to_string()]
-    } else {
-        Vec::new()
-    };
+    let confidence = path_confidence(rule, primary, exposure, supports, !assumptions.is_empty());
     AttackPath {
         id,
         entry: entry_exposure(primary),
@@ -419,252 +458,80 @@ fn assemble(
         impact: rule.impact_text.get(lang).to_string(),
         steps,
         score: rule.impact.saturating_mul(rule.ease),
-        confidence: path_confidence(rule, primary, exposure, supports, own_assumption),
+        confidence,
         break_here: rule.break_here.get(lang).to_string(),
         assumptions,
         needs_manual_pentest: false,
     }
 }
 
-/// Build the Attack Paths of `report` for `lang`, applying `context`.
+/// The lines for `Report.applied_context`: every `runs_this_repo` answer in
+/// `context` for a Host of `reports` that they do not already record.
 ///
-/// Only failed, unsuppressed Findings are used. The result is sorted by score
-/// (highest first), then confidence (highest first), then id (ascending).
-pub fn build(report: &Report, context: &Context, lang: Lang) -> Vec<AttackPath> {
-    let active = active_findings(report);
-    let host_targets: BTreeSet<String> = report
-        .targets
-        .iter()
-        .filter_map(|target| match target {
-            Target::Host(info) => Some(info.hostname.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut paths = Vec::new();
+/// Not part of [`crate::context::apply`], which sees one Report at a time and
+/// never the repo together with the Host.
+pub fn applied(reports: &[Report], context: &Context) -> Vec<String> {
+    let hosts: BTreeSet<&str> = reports.iter().flat_map(hostnames).collect();
+    context
+        .hosts()
+        .filter(|(host, _)| hosts.contains(host))
+        .map(|(host, value)| applied_runs_this_repo(host, value))
+        .filter(|line| !reports.iter().any(|r| r.applied_context.contains(line)))
+        .collect()
+}
 
+/// Build the Attack Paths of `reports` for `lang`, applying `context`.
+///
+/// `reports` are the Reports of the single scans, before they are merged.
+/// Only failed Findings are used. The result is sorted by score (highest
+/// first), then confidence (highest first), then id (ascending).
+pub fn build(reports: &[Report], context: &Context, lang: Lang) -> Vec<AttackPath> {
+    let mut paths = Vec::new();
     for rule in rules() {
+        let needed = |f: &Finding| {
+            matches_rule(f, &rule.needs)
+                && meets_min(f, rule.min_severity)
+                && service_ok(f, rule.service.as_deref())
+        };
         match rule.kind {
-            Kind::SecretToProvider => {
-                let primary: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| matches_rule(f, &rule.needs) && meets_min(f, rule.min_severity))
-                    .collect();
+            Kind::DbPasswordToData => db_paths(rule, reports, context, lang, &mut paths),
+            Kind::DockerApiToRoot => {
+                for (host, found) in by_host(reports, needed) {
+                    paths.push(assemble(
+                        rule,
+                        format!("{}:{host}", rule.kind.as_str()),
+                        host.to_string(),
+                        lang,
+                        &found.findings,
+                        &[],
+                        &[],
+                        host_assumption(&found),
+                    ));
+                }
+            }
+            Kind::SecretToProvider
+            | Kind::ContentToCredentials
+            | Kind::RepoOpenToMachine
+            | Kind::ContributorToCiSecrets => {
+                let of_all = |keep: &dyn Fn(&Finding) -> bool| -> Vec<&Finding> {
+                    reports.iter().flat_map(|r| failed(r, &keep)).collect()
+                };
+                let primary = of_all(&needed);
                 if primary.is_empty() {
                     continue;
                 }
-                let asset = rule.asset.as_deref().unwrap_or("provider");
-                let id = format!("{}:{asset}", rule.kind.as_str());
+                let supports = of_all(&|f| matches_rule(f, &rule.supports));
+                // `validate` refuses these kinds without a fixed asset.
+                let asset = rule.asset.as_deref().unwrap_or_default();
                 paths.push(assemble(
                     rule,
-                    id,
-                    asset.to_string(),
-                    lang,
-                    &primary,
-                    &[],
-                    &[],
-                    false,
-                ));
-            }
-            Kind::DbPasswordToData => {
-                let credentials: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| {
-                        matches_rule(f, &rule.needs)
-                            && f.service.is_some()
-                            && meets_min(f, rule.min_severity)
-                            && service_ok(f, rule.service.as_deref())
-                    })
-                    .collect();
-                let exposures: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| {
-                        matches_rule(f, &rule.exposures)
-                            && f.service.is_some()
-                            && service_ok(f, rule.service.as_deref())
-                    })
-                    .collect();
-                if credentials.is_empty() || exposures.is_empty() {
-                    continue;
-                }
-                let mut services = BTreeSet::new();
-                services.extend(credentials.iter().filter_map(|f| f.service.clone()));
-                services.extend(exposures.iter().filter_map(|f| f.service.clone()));
-                for service in services {
-                    let creds: Vec<&Finding> = credentials
-                        .iter()
-                        .copied()
-                        .filter(|f| f.service.as_deref() == Some(service.as_str()))
-                        .collect();
-                    if creds.is_empty() {
-                        continue;
-                    }
-                    let matching: Vec<&Finding> = exposures
-                        .iter()
-                        .copied()
-                        .filter(|f| f.service.as_deref() == Some(service.as_str()))
-                        .collect();
-                    if matching.is_empty() {
-                        continue;
-                    }
-                    let code_exposures: Vec<&Finding> = matching
-                        .iter()
-                        .copied()
-                        .filter(|f| f.area != Area::Host)
-                        .collect();
-                    let host_exposures: Vec<&Finding> = matching
-                        .iter()
-                        .copied()
-                        .filter(|f| f.area == Area::Host)
-                        .collect();
-                    if host_targets.is_empty() {
-                        let own_assumption = !host_exposures.is_empty();
-                        let id = format!("{}:{service}", rule.kind.as_str());
-                        paths.push(assemble(
-                            rule,
-                            id,
-                            service.clone(),
-                            lang,
-                            &creds,
-                            &matching,
-                            &[],
-                            own_assumption,
-                        ));
-                        continue;
-                    }
-                    if !code_exposures.is_empty() {
-                        let id = format!("{}:{service}", rule.kind.as_str());
-                        paths.push(assemble(
-                            rule,
-                            id,
-                            service.clone(),
-                            lang,
-                            &creds,
-                            &code_exposures,
-                            &[],
-                            false,
-                        ));
-                    }
-                    if !host_exposures.is_empty() {
-                        for hostname in &host_targets {
-                            let own_assumption = match context.runs_this_repo(hostname) {
-                                Some(false) => continue,
-                                Some(true) => false,
-                                None => true,
-                            };
-                            let id = format!("{}:{service}:{hostname}", rule.kind.as_str());
-                            paths.push(assemble(
-                                rule,
-                                id,
-                                service.clone(),
-                                lang,
-                                &creds,
-                                &host_exposures,
-                                &[],
-                                own_assumption,
-                            ));
-                        }
-                    }
-                }
-            }
-            Kind::ContentToCredentials => {
-                let primary: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| matches_rule(f, &rule.needs) && meets_min(f, rule.min_severity))
-                    .collect();
-                if primary.is_empty() {
-                    continue;
-                }
-                let supports: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| matches_rule(f, &rule.supports))
-                    .collect();
-                let asset = rule.asset.as_deref().unwrap_or("developer");
-                let id = format!("{}:{asset}", rule.kind.as_str());
-                paths.push(assemble(
-                    rule,
-                    id,
+                    format!("{}:{asset}", rule.kind.as_str()),
                     asset.to_string(),
                     lang,
                     &primary,
                     &[],
                     &supports,
-                    false,
-                ));
-            }
-            Kind::RepoOpenToMachine => {
-                let primary: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| matches_rule(f, &rule.needs) && meets_min(f, rule.min_severity))
-                    .collect();
-                if primary.is_empty() {
-                    continue;
-                }
-                let asset = rule.asset.as_deref().unwrap_or("developer");
-                let id = format!("{}:{asset}", rule.kind.as_str());
-                paths.push(assemble(
-                    rule,
-                    id,
-                    asset.to_string(),
-                    lang,
-                    &primary,
-                    &[],
-                    &[],
-                    false,
-                ));
-            }
-            Kind::DockerApiToRoot => {
-                let primary: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| {
-                        matches_rule(f, &rule.needs)
-                            && meets_min(f, rule.min_severity)
-                            && service_ok(f, rule.service.as_deref())
-                    })
-                    .collect();
-                if primary.is_empty() {
-                    continue;
-                }
-                for hostname in &host_targets {
-                    let id = format!("{}:{hostname}", rule.kind.as_str());
-                    paths.push(assemble(
-                        rule,
-                        id,
-                        hostname.clone(),
-                        lang,
-                        &primary,
-                        &[],
-                        &[],
-                        false,
-                    ));
-                }
-            }
-            Kind::ContributorToCiSecrets => {
-                let primary: Vec<&Finding> = active
-                    .iter()
-                    .copied()
-                    .filter(|f| matches_rule(f, &rule.needs) && meets_min(f, rule.min_severity))
-                    .collect();
-                if primary.is_empty() {
-                    continue;
-                }
-                let asset = rule.asset.as_deref().unwrap_or("ci");
-                let id = format!("{}:{asset}", rule.kind.as_str());
-                paths.push(assemble(
-                    rule,
-                    id,
-                    asset.to_string(),
-                    lang,
-                    &primary,
-                    &[],
-                    &[],
-                    false,
+                    Vec::new(),
                 ));
             }
         }
@@ -677,6 +544,78 @@ pub fn build(report: &Report, context: &Context, lang: Lang) -> Vec<AttackPath> 
             .then_with(|| a.id.cmp(&b.id))
     });
     paths
+}
+
+fn host_assumption(found: &HostFindings) -> Vec<String> {
+    if found.certain {
+        Vec::new()
+    } else {
+        vec![FINDING_OF_HOST_ASSUMPTION.to_string()]
+    }
+}
+
+/// `db_password_to_data`: one path per service for a password and an open port
+/// in the same repo, and one per service and Host for an open port on a Host.
+fn db_paths(
+    rule: &PathRule,
+    reports: &[Report],
+    context: &Context,
+    lang: Lang,
+    paths: &mut Vec<AttackPath>,
+) {
+    let services: BTreeSet<&str> = reports
+        .iter()
+        .flat_map(|r| failed(r, &|f| matches_rule(f, &rule.needs)))
+        .filter_map(|f| f.service.as_deref())
+        .collect();
+    for service in services {
+        let is_login = |f: &Finding| matches_rule(f, &rule.needs) && service_ok(f, Some(service));
+        let is_open =
+            |f: &Finding| matches_rule(f, &rule.exposures) && service_ok(f, Some(service));
+
+        let mut repo_logins = Vec::new();
+        let mut repo_ports = Vec::new();
+        for report in reports {
+            let logins = failed(report, &is_login);
+            let ports = failed(report, &|f| f.area != Area::Host && is_open(f));
+            if !logins.is_empty() && !ports.is_empty() {
+                repo_logins.extend(logins);
+                repo_ports.extend(ports);
+            }
+        }
+        if !repo_logins.is_empty() {
+            paths.push(assemble(
+                rule,
+                format!("{}:{service}", rule.kind.as_str()),
+                service.to_string(),
+                lang,
+                &repo_logins,
+                &repo_ports,
+                &[],
+                Vec::new(),
+            ));
+        }
+
+        let logins: Vec<&Finding> = reports.iter().flat_map(|r| failed(r, &is_login)).collect();
+        for (host, found) in by_host(reports, is_open) {
+            let mut assumptions = host_assumption(&found);
+            match context.runs_this_repo(host) {
+                Some(false) => continue,
+                Some(true) => {}
+                None => assumptions.insert(0, RUNS_THIS_REPO_ASSUMPTION.to_string()),
+            }
+            paths.push(assemble(
+                rule,
+                format!("{}:{service}:{host}", rule.kind.as_str()),
+                service.to_string(),
+                lang,
+                &logins,
+                &found.findings,
+                &[],
+                assumptions,
+            ));
+        }
+    }
 }
 
 /// One "Question for the owner": a distinct Assumption from failed Findings
@@ -721,19 +660,14 @@ fn question_text(assumption: &str, lang: Lang) -> String {
 
 /// Every distinct Assumption of failed Findings and Attack Paths, once.
 ///
-/// The count is the number of failed Findings (that are not suppressed) and
-/// Attack Paths carrying the Assumption. `setting` is present only when
+/// The count is the number of failed Findings and Attack Paths carrying the
+/// Assumption. `setting` is present only when
 /// `zwei.toml` can answer it today (`repo_visibility` or `runs_this_repo`).
 /// Questions are sorted by count (highest first), then Assumption text.
 pub fn questions(report: &Report, lang: Lang) -> Vec<Question> {
-    let suppressed: HashSet<&str> = report
-        .suppressed
-        .iter()
-        .map(|s| s.fingerprint.as_str())
-        .collect();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for finding in &report.findings {
-        if finding.status != Status::Fail || suppressed.contains(finding.fingerprint.as_str()) {
+        if finding.status != Status::Fail {
             continue;
         }
         let distinct: BTreeSet<&str> = finding.assumptions.iter().map(String::as_str).collect();

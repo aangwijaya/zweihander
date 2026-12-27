@@ -270,7 +270,7 @@ fn load_reports_the_invalid_value() {
 }
 
 #[test]
-fn load_reads_runs_this_repo_and_applies_it_to_matching_host() {
+fn load_reads_runs_this_repo() {
     let dir = temp_dir("runs-this-repo");
     std::fs::write(
         dir.join("zwei.toml"),
@@ -280,21 +280,6 @@ fn load_reads_runs_this_repo_and_applies_it_to_matching_host() {
     let context = context::load(&dir).expect("load context");
     assert_eq!(context.runs_this_repo("web-01"), Some(true));
     assert!(context.runs_this_repo("web-02").is_none());
-
-    let mut report = report();
-    report
-        .targets
-        .push(zwei_core::Target::Host(zwei_core::HostInfo {
-            hostname: "web-01".into(),
-            os: "Linux".into(),
-            kernel: "6.1".into(),
-            euid: 0,
-        }));
-    context::apply(&mut report, context);
-    assert_eq!(
-        report.applied_context,
-        [context::applied_runs_this_repo("web-01", true)]
-    );
 }
 
 #[test]

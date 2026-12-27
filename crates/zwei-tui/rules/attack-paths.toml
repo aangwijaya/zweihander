@@ -314,11 +314,11 @@ kind = "db_password_to_data"
 asset_from = "service"
 impact = 10
 ease = 6
-title = { en = "Database password in repo opens the database", id = "Password database di repo membuka isi database" }
+title = { en = "Database login in repo opens the database", id = "Akses login database di repo membuka isi database" }
 attacker = { en = "Anyone who can read the repository and reach the exposed database port", id = "Siapa pun yang bisa membaca repo dan menjangkau port database yang terbuka" }
-missing_control = { en = "The database password is in the repo and the same database service is exposed", id = "Password database ada di repo dan layanan database yang sama terbuka" }
+missing_control = { en = "The repo holds the database password or turns authentication off, and the same database service is exposed", id = "Repo memuat password database atau mematikan autentikasinya, dan layanan database yang sama terbuka" }
 impact_text = { en = "The attacker can read and change everything in the database.", id = "Penyerang bisa membaca dan mengubah seluruh isi database." }
-break_here = { en = "Rotate the database password, remove it from git history, and close the database port or require a firewall.", id = "Rotasi password database, hapus dari riwayat git, lalu tutup port database atau wajibkan firewall." }
+break_here = { en = "Close the database port, then turn authentication on and replace the password from the repo with one from a secret store.", id = "Tutup port database, lalu aktifkan autentikasi dan ganti password dari repo dengan password dari secret store." }
 needs = [
   "secrets.database_url_password",
   "config.default_credentials",
@@ -330,7 +330,7 @@ exposures = [
   "firewall.docker_bypass",
 ]
 steps = [
-  { technique = "T1552.001", gains = "cred.db", source = "primary", text = { en = "Find the database password in the repository.", id = "Temukan password database di repo." } },
+  { technique = "T1552.001", gains = "cred.db", source = "primary", text = { en = "Read the database password in the repository, or see that authentication is off.", id = "Baca password database di repo, atau lihat bahwa autentikasinya mati." } },
   { technique = "T1133", gains = "db.access", source = "exposure", text = { en = "Connect to the database service that is reachable from the network.", id = "Terhubung ke layanan database yang bisa dijangkau dari jaringan." } },
   { technique = "T1213.006", gains = "db.data", text = { en = "Read the data stored in the database.", id = "Baca data yang tersimpan di database." } },
 ]

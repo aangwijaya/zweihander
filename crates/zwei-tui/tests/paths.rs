@@ -104,7 +104,14 @@ fn fail(rule: &str, severity: Severity, key: &str, service: Option<&str>) -> Fin
     builder(rule, severity, key, service).fail()
 }
 
+/// Like a scan does it: the Finding leaves `findings`.
 fn suppressed(report: &mut Report, finding: &Finding) {
+    let index = report
+        .findings
+        .iter()
+        .position(|f| f == finding)
+        .expect("the Finding is in the Report");
+    report.findings.remove(index);
     report.suppressed.push(Suppression {
         fingerprint: finding.fingerprint.clone(),
         rule_id: finding.rule_id.clone(),
@@ -118,7 +125,11 @@ fn ids(paths: &[AttackPath]) -> Vec<&str> {
 }
 
 fn build(report: &Report, ctx: &Context, lang: Lang) -> Vec<AttackPath> {
-    paths::build(report, ctx, lang)
+    paths::build(std::slice::from_ref(report), ctx, lang)
+}
+
+fn applied(report: &Report, ctx: &Context) -> Vec<String> {
+    paths::applied(std::slice::from_ref(report), ctx)
 }
 
 #[test]
@@ -465,7 +476,7 @@ fn db_password_repo_and_host_adds_assumption_unless_context_answers() {
     // true: no assumption, confidence stays High, recorded in applied_context.
     let mut report = make_report(report_findings(), targets());
     let ctx = context_from(&fixture("runs_this_repo_true.toml"));
-    context::apply(&mut report, ctx);
+    report.applied_context.extend(applied(&report, &ctx));
     let paths = build(&report, &ctx, Lang::En);
     assert_eq!(ids(&paths), ["db_password_to_data:postgres:web-01"]);
     assert!(paths[0].assumptions.is_empty());
@@ -478,7 +489,7 @@ fn db_password_repo_and_host_adds_assumption_unless_context_answers() {
     // false: the path is removed, still recorded in applied_context.
     let mut report = make_report(report_findings(), targets());
     let ctx = context_from(&fixture("runs_this_repo_false.toml"));
-    context::apply(&mut report, ctx);
+    report.applied_context.extend(applied(&report, &ctx));
     assert!(build(&report, &ctx, Lang::En).is_empty());
     assert_eq!(
         report.applied_context,
@@ -488,7 +499,7 @@ fn db_password_repo_and_host_adds_assumption_unless_context_answers() {
     // Another hostname does not answer this host.
     let mut report = make_report(report_findings(), targets());
     let ctx = context_from(&fixture("runs_this_repo_other_host.toml"));
-    context::apply(&mut report, ctx);
+    report.applied_context.extend(applied(&report, &ctx));
     let paths = build(&report, &ctx, Lang::En);
     assert_eq!(ids(&paths), ["db_password_to_data:postgres:web-01"]);
     assert_eq!(paths[0].assumptions, [RUNS_THIS_REPO_ASSUMPTION]);
@@ -714,56 +725,214 @@ fn docker_api_to_root_needs_critical_docker_service_and_a_host() {
     assert!(build(&report, &Context::default(), Lang::En).is_empty());
 }
 
-#[test]
-fn two_hosts_give_two_paths() {
-    let exposed = fail(
+fn docker_api(key: &str) -> Finding {
+    fail(
         "network.exposed_services",
         Severity::Critical,
-        "tcp 0.0.0.0:2375",
+        key,
         Some("docker_api"),
-    );
-    let report = make_report(
-        vec![exposed],
-        vec![host_target("web-01"), host_target("web-02")],
-    );
-    let paths = build(&report, &Context::default(), Lang::En);
-    assert_eq!(
-        ids(&paths),
-        ["docker_api_to_root:web-01", "docker_api_to_root:web-02"]
-    );
-    assert_eq!(
-        paths[0].steps[0].fingerprints,
-        paths[1].steps[0].fingerprints
-    );
+    )
+}
 
-    let cred = fail(
+fn postgres_login() -> Finding {
+    fail(
         "config.default_credentials",
         Severity::High,
         "example",
         Some("postgres"),
-    );
-    let exposed = fail(
+    )
+}
+
+fn postgres_port() -> Finding {
+    fail(
         "network.exposed_services",
         Severity::High,
         "port",
         Some("postgres"),
-    );
-    let report = make_report(
-        vec![cred, exposed],
-        vec![
-            codebase_target(),
-            host_target("web-01"),
-            host_target("web-02"),
-        ],
-    );
-    let paths = build(&report, &Context::default(), Lang::En);
+    )
+}
+
+#[test]
+fn two_hosts_give_two_paths() {
+    let host = |name: &str, key: &str| {
+        make_report(
+            vec![docker_api(key), postgres_port()],
+            vec![host_target(name)],
+        )
+    };
+    let reports = [
+        code_make_report(vec![postgres_login()]),
+        host("web-01", "tcp 0.0.0.0:2375"),
+        host("web-02", "tcp 10.0.0.2:2375"),
+    ];
+    let paths = paths::build(&reports, &Context::default(), Lang::En);
     assert_eq!(
         ids(&paths),
         [
+            "docker_api_to_root:web-01",
+            "docker_api_to_root:web-02",
             "db_password_to_data:postgres:web-01",
-            "db_password_to_data:postgres:web-02"
+            "db_password_to_data:postgres:web-02",
         ]
     );
+    for (path, report) in paths.iter().zip(&reports[1..]) {
+        assert_eq!(
+            path.steps[0].fingerprints,
+            [report.findings[0].fingerprint.clone()],
+            "only the Finding of that Host"
+        );
+        assert!(path.assumptions.is_empty());
+        assert_eq!(path.confidence, Confidence::High);
+    }
+}
+
+#[test]
+fn a_clean_host_gets_no_path_from_another_host() {
+    let reports = [
+        code_make_report(vec![postgres_login()]),
+        make_report(
+            vec![docker_api("tcp 0.0.0.0:2375"), postgres_port()],
+            vec![host_target("web-01")],
+        ),
+        make_report(vec![], vec![host_target("web-02")]),
+    ];
+    let paths = paths::build(&reports, &Context::default(), Lang::En);
+    assert_eq!(
+        ids(&paths),
+        [
+            "docker_api_to_root:web-01",
+            "db_password_to_data:postgres:web-01"
+        ]
+    );
+}
+
+/// A saved merged Report does not say which Host a Finding belongs to: every
+/// Host is possible, with an Assumption and one confidence level down.
+#[test]
+fn a_report_with_two_hosts_needs_an_assumption() {
+    let merged = make_report(
+        vec![docker_api("tcp 0.0.0.0:2375")],
+        vec![host_target("web-01"), host_target("web-02")],
+    );
+    let paths = build(&merged, &Context::default(), Lang::En);
+    assert_eq!(
+        ids(&paths),
+        ["docker_api_to_root:web-01", "docker_api_to_root:web-02"]
+    );
+    for path in &paths {
+        assert_eq!(path.assumptions, [paths::FINDING_OF_HOST_ASSUMPTION]);
+        assert_eq!(path.confidence, Confidence::Medium);
+    }
+
+    // The Report of one Host is certain, in any order.
+    let single = make_report(
+        vec![docker_api("tcp 10.0.0.1:2375")],
+        vec![host_target("web-01")],
+    );
+    for reports in [
+        [merged.clone(), single.clone()],
+        [single.clone(), merged.clone()],
+    ] {
+        let paths = paths::build(&reports, &Context::default(), Lang::En);
+        assert_eq!(paths[0].id, "docker_api_to_root:web-01");
+        assert!(paths[0].assumptions.is_empty());
+        assert_eq!(
+            paths[0].steps[0].fingerprints,
+            [single.findings[0].fingerprint.clone()]
+        );
+        assert_eq!(paths[1].assumptions, [paths::FINDING_OF_HOST_ASSUMPTION]);
+    }
+}
+
+/// The Compose variant has no Assumption, so both sides must be in one repo.
+#[test]
+fn a_password_and_a_compose_port_of_two_repos_are_not_joined() {
+    let port = fail(
+        "config.compose_db_port_public",
+        Severity::Medium,
+        "5432:5432",
+        Some("postgres"),
+    );
+    let two = [
+        code_make_report(vec![postgres_login()]),
+        code_make_report(vec![port.clone()]),
+    ];
+    assert!(paths::build(&two, &Context::default(), Lang::En).is_empty());
+    let one = [code_make_report(vec![postgres_login(), port])];
+    assert_eq!(
+        ids(&paths::build(&one, &Context::default(), Lang::En)),
+        ["db_password_to_data:postgres"]
+    );
+}
+
+/// The real flow: `context::apply` runs on the Code Report alone, and the Host
+/// Report comes from another scan.
+#[test]
+fn runs_this_repo_is_recorded_when_code_and_host_are_scanned_apart() {
+    for (name, value, want) in [
+        ("runs_this_repo_true.toml", true, 1),
+        ("runs_this_repo_false.toml", false, 0),
+    ] {
+        let ctx = context_from(&fixture(name));
+        let mut code = code_make_report(vec![postgres_login()]);
+        context::apply(&mut code, ctx);
+        assert!(code.applied_context.is_empty(), "no Host is known here");
+        let host = make_report(vec![postgres_port()], vec![host_target("web-01")]);
+        let mut reports = [code, host];
+        assert_eq!(paths::build(&reports, &ctx, Lang::En).len(), want);
+        let line = context::applied_runs_this_repo("web-01", value);
+        assert_eq!(paths::applied(&reports, &ctx), std::slice::from_ref(&line));
+        // A saved Report that records it already does not get it twice.
+        reports[1].applied_context.push(line);
+        assert!(paths::applied(&reports, &ctx).is_empty());
+    }
+    let ctx = context_from(&fixture("runs_this_repo_other_host.toml"));
+    let host = make_report(vec![], vec![host_target("web-01")]);
+    assert!(paths::applied(&[host], &ctx).is_empty());
+}
+
+/// Two passwords with one Fingerprint, one of them suppressed in the file: the
+/// other one is still an active Finding.
+#[test]
+fn a_suppressed_finding_does_not_hide_an_active_one_with_its_fingerprint() {
+    let compose = "\
+services:
+  db:
+    ports:
+      - \"27017:27017\"
+      - \"5432:5432\"
+    environment:
+      # zwei-ignore: config.default_credentials local only
+      - POSTGRES_PASSWORD=example # FAKE
+      - MONGO_INITDB_ROOT_PASSWORD=example # FAKE
+";
+    let report = zwei_code::scan_files(
+        [("docker-compose.yml".to_string(), compose.to_string())],
+        codebase_target(),
+        None,
+        &zwei_code::ScanOpts::default(),
+        &mut |_| {},
+    )
+    .expect("scan");
+    let active: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "config.default_credentials")
+        .collect();
+    assert_eq!(active.len(), 1);
+    assert_eq!(report.suppressed.len(), 1);
+    assert_eq!(report.suppressed[0].fingerprint, active[0].fingerprint);
+
+    assert_eq!(
+        ids(&build(&report, &Context::default(), Lang::En)),
+        ["db_password_to_data:mongodb"]
+    );
+    let port = "the service port is reachable from the network";
+    let question = paths::questions(&report, Lang::En)
+        .into_iter()
+        .find(|q| q.assumption == port)
+        .expect("question");
+    assert_eq!(question.count, 1);
 }
 
 #[test]
@@ -1078,6 +1247,50 @@ fn every_referenced_rule_id_is_a_real_rule() {
     ] {
         assert!(refs.contains(expected), "missing reference to {expected}");
     }
+}
+
+/// Every Secrets Rule of a provider in the table is used, also a new one.
+#[test]
+fn every_secret_rule_of_a_provider_opens_its_account() {
+    let of = |id: &str| {
+        let name = id.strip_prefix("secrets.")?;
+        [
+            "aws",
+            "gcp",
+            "cloudflare",
+            "azure",
+            "digitalocean",
+            "flyio",
+            "github",
+            "gitlab",
+            "stripe",
+            "square",
+            "openai",
+            "anthropic",
+            "cohere",
+            "huggingface",
+            "perplexity",
+            "openrouter",
+            "opencode",
+        ]
+        .into_iter()
+        .find(|provider| name.starts_with(&format!("{provider}_")))
+    };
+    let mut checked = 0;
+    for rule in zwei_code::rules::embedded_rules().expect("embedded rules") {
+        let Some(provider) = of(&rule.id) else {
+            continue;
+        };
+        let report = code_make_report(vec![fail(&rule.id, Severity::Critical, "key", None)]);
+        assert_eq!(
+            ids(&build(&report, &Context::default(), Lang::En)),
+            [format!("secret_to_provider:{provider}")],
+            "{}",
+            rule.id
+        );
+        checked += 1;
+    }
+    assert!(checked >= 28, "only {checked} Rules");
 }
 
 fn rule_for<'a>(rules: &'a [PathRule], kind: Kind, asset: Option<&str>) -> &'a PathRule {

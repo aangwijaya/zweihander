@@ -7,11 +7,11 @@
 
 use zwei_code::context::{
     self, APPLIED_CRYPTO_LONG, APPLIED_PRIVATE, Context, ContextError, CryptoLifetime, MAX_BYTES,
-    REPO_IS_PUBLIC, RUNS_THIS_REPO_ASSUMPTION, applied_runs_this_repo,
+    REPO_IS_PUBLIC, RUNS_THIS_REPO_ASSUMPTION,
 };
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, HostInfo, Location, REPORT_VERSION, Report,
-    Severity, Target,
+    Area, Category, Confidence, Exposure, Finding, Location, REPORT_VERSION, Report, Severity,
+    Target,
 };
 
 const PRIVATE: &str = "[context]\nrepo_visibility = \"private\"\n";
@@ -298,20 +298,6 @@ fn default_context_changes_nothing() {
     assert!(report.applied_context.is_empty());
 }
 
-fn host_report(hostnames: &[&str]) -> Report {
-    let mut r = report(vec![]);
-    r.targets.clear();
-    for hostname in hostnames {
-        r.targets.push(Target::Host(HostInfo {
-            hostname: (*hostname).to_string(),
-            os: "Linux".into(),
-            kernel: "6.1".into(),
-            euid: 0,
-        }));
-    }
-    r
-}
-
 #[test]
 fn parse_reads_runs_this_repo_per_host_and_ignores_other_host_keys() {
     let text = "[context.host.\"web-01\"]\nruns_this_repo = true\n[context.host.\"web-02\"]\nruns_this_repo = false\n";
@@ -343,27 +329,34 @@ fn parse_rejects_non_boolean_runs_this_repo() {
 }
 
 #[test]
-fn runs_this_repo_is_recorded_for_matching_host_targets_only() {
-    let ctx = parse(
-        "[context.host.\"web-01\"]\nruns_this_repo = true\n[context.host.\"web-02\"]\nruns_this_repo = false\n",
-    )
-    .unwrap();
+fn host_names_in_errors_are_escaped_or_left_out() {
+    let message = |text: &str| parse(text).unwrap_err().to_string();
+    let hostile = message("[context.host.\"a\\u001b[2J\"]\nruns_this_repo = 1\n");
+    assert!(hostile.contains("a\\u{1B}[2J"), "{hostile}");
+    for text in [
+        "[context]\nrepo_visibility = \"\\u001b[2J\"\n",
+        "[context]\ncrypto_lifetime = \"\\u001b[2J\"\n",
+    ] {
+        let hostile = message(text);
+        assert!(hostile.contains("\\u{1B}[2J"), "{hostile}");
+        assert!(!hostile.contains('\u{1b}'));
+    }
 
-    let mut both = host_report(&["web-01", "web-02"]);
-    context::apply(&mut both, ctx);
+    let name = "h".repeat(context::MAX_HOSTNAME_BYTES + 1);
+    let long = message(&format!("[context.host.{name}]\nruns_this_repo = true\n"));
+    assert!(long.contains("128") && !long.contains(&name), "{long}");
+    let fits = &name[1..];
+    let parsed = parse(&format!("[context.host.{fits}]\nruns_this_repo = true\n")).unwrap();
+    assert_eq!(parsed.runs_this_repo(fits), Some(true));
+
+    let hosts = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("[context.host.h{i}]\nruns_this_repo = true\n"))
+            .collect()
+    };
     assert_eq!(
-        both.applied_context,
-        [
-            applied_runs_this_repo("web-01", true),
-            applied_runs_this_repo("web-02", false),
-        ]
+        parse(&hosts(context::MAX_HOSTS)).unwrap().hosts().count(),
+        16
     );
-
-    let mut only_other = host_report(&["web-03"]);
-    context::apply(&mut only_other, ctx);
-    assert!(only_other.applied_context.is_empty());
-
-    let mut no_host = report(vec![]);
-    context::apply(&mut no_host, ctx);
-    assert!(no_host.applied_context.is_empty());
+    assert!(message(&hosts(context::MAX_HOSTS + 1)).contains("more than 16"));
 }
