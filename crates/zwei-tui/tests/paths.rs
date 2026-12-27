@@ -1189,6 +1189,8 @@ fn every_referenced_rule_id_is_a_real_rule() {
             .iter()
             .map(|id| (*id).to_string()),
     );
+    // The Coding Agents crate is not built on Windows.
+    #[cfg(unix)]
     known.extend(
         zwei_coding_agent::all_rules()
             .into_iter()
@@ -1208,7 +1210,7 @@ fn every_referenced_rule_id_is_a_real_rule() {
                 source.contains(&format!("id: \"{id}\"")),
                 "{id} is not a Host Rule"
             );
-        } else {
+        } else if cfg!(unix) || !id.starts_with("coding_agents.") {
             assert!(known.contains(&id), "{id} is not a real Rule");
         }
     }
