@@ -404,7 +404,9 @@ impl<'a> Live<'a> {
             HostScan::Refused(why) => {
                 errors.push(why.lines().next().unwrap_or_default().to_string());
             }
-            HostScan::Ready(run) => jobs.push(Job::host(run.clone(), &self.sudo)),
+            HostScan::Ready(run) => {
+                jobs.push(Job::host(run.clone(), &self.sudo).with_lang(command.lang));
+            }
         }
         match &command.mode {
             Mode::Report { .. } | Mode::Paths { .. } => return,
@@ -496,6 +498,7 @@ fn event_loop(
     saved: Option<Report>,
 ) -> io::Result<(u8, Option<String>)> {
     let mut app = App::new();
+    app.set_lang(session.command.lang);
     if let Some(root) = &session.root {
         let home = os::home();
         app.set_code_root(ui::home_relative(root, home.as_deref()));
@@ -697,6 +700,8 @@ fn on_mouse(app: &mut App, areas: &Areas, mouse: MouseEvent) -> bool {
             let panel = match hit {
                 None => None,
                 Some(Hit::View(_)) => Some(Panel::View),
+                Some(Hit::Path(_)) => Some(Panel::Findings),
+                Some(Hit::Step(_)) => Some(Panel::Detail),
                 Some(Hit::Finding(_)) => Some(Panel::Findings),
                 Some(Hit::Detail) => Some(Panel::Detail),
                 Some(Hit::Outside) => return false,
@@ -709,6 +714,8 @@ fn on_mouse(app: &mut App, areas: &Areas, mouse: MouseEvent) -> bool {
                 None => return false,
                 Some(Hit::Outside) => return app.close_popup(),
                 Some(Hit::View(row)) => app.click_view(row),
+                Some(Hit::Path(row)) => app.click_path(row),
+                Some(Hit::Step(row)) => app.click_step(row),
                 Some(Hit::Finding(row)) => app.click_finding(row),
                 Some(Hit::Detail) => app.click_detail(),
             }

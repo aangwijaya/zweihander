@@ -16,6 +16,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zwei_core::{Area, Report, Target};
 use zwei_tui::app::{Action, App};
@@ -23,6 +25,7 @@ use zwei_tui::cli::{self, Parsed};
 use zwei_tui::host::{Machine, Trust};
 use zwei_tui::scan::Scans;
 use zwei_tui::tui::Live;
+use zwei_tui::ui;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -293,6 +296,135 @@ fn child_live() {
             ["code", "coding_agents", "host"]
         );
     });
+}
+
+#[test]
+fn child_root_path() {
+    let Some((root, platform, args)) = asked() else {
+        return;
+    };
+    let Ok(Parsed::Run(command)) = cli::parse(&args) else {
+        panic!("bad arguments: {args:?}");
+    };
+    on_machine(&root, &platform, |machine| {
+        let mut live = Live::new(&command, machine).unwrap();
+        let mut app = App::new();
+        let mut scans = Scans::new();
+        live.start(&mut app, &mut scans);
+        app.set_sudo_rescan(live.can_sudo());
+        wait(&mut app, &mut scans);
+        let ids = |app: &App| -> Vec<String> {
+            app.report()
+                .unwrap()
+                .attack_paths
+                .iter()
+                .map(|p| p.id.clone())
+                .collect()
+        };
+        let before = ids(&app);
+        assert!(
+            !before.iter().any(|id| id.starts_with("docker_api_to_root")),
+            "{before:?}"
+        );
+
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(app.on_key(key('4')), Action::None);
+        let screen = |terminal: &Terminal<TestBackend>| {
+            let buf = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push(buf[(x, y)].symbol().chars().next().unwrap_or(' '));
+                }
+                out.push('\n');
+            }
+            out
+        };
+        let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        terminal
+            .draw(|f| {
+                let _ = ui::draw(f, &app);
+            })
+            .unwrap();
+        let before_screen = screen(&terminal);
+        assert!(
+            !before_screen.contains("Open Docker API gives root on the host"),
+            "{before_screen}"
+        );
+
+        let r = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+        assert_eq!(app.on_key(r), Action::SudoRescan);
+        live.sudo_rescan(&mut app, &mut scans, |validate| Ok(validate()))
+            .unwrap();
+        wait(&mut app, &mut scans);
+        let after = ids(&app);
+        assert!(
+            after.iter().any(|id| id == "docker_api_to_root:web-01"),
+            "{after:?}"
+        );
+        terminal
+            .draw(|f| {
+                let _ = ui::draw(f, &app);
+            })
+            .unwrap();
+        let after_screen = screen(&terminal);
+        assert!(
+            after_screen.contains("Open Docker API gives root on the host"),
+            "{after_screen}"
+        );
+        assert!(
+            after_screen.contains("Secret in repo opens the"),
+            "{after_screen}"
+        );
+        assert!(
+            !after_screen.contains("Anyone who can read the repository"),
+            "old Detail rows left on screen:\n{after_screen}"
+        );
+        assert_eq!(
+            app.report().unwrap().attack_paths.len(),
+            after.len(),
+            "old paths left in the Report"
+        );
+    });
+}
+
+#[test]
+fn root_rescan_shows_the_root_only_attack_path() {
+    let f = Fake::new();
+    let events = fs::read_to_string(fixture("host/scan.jsonl")).unwrap();
+    let docker = r#"{"type":"finding","finding":{"rule_id":"network.exposed_services","fingerprint":"zwei-fp-v1:EXAMPLE0003","area":"host","category":"network","severity":"critical","status":"fail","confidence":"high","exposure":"internet","assumptions":["no cloud firewall"],"title":"Docker API listens without TLS","description":"Docker API on TCP 2375 without TLS.","evidence":["tcp 0.0.0.0:2375 (Docker API): exposed"],"remediation":"Disable the TCP Docker API.","location":null,"http":null,"cwe":["CWE-1327"],"owasp":[],"cvss":null,"needs_root":true,"service":"docker_api"}}"#;
+    let root = events.replacen(
+        "{\"type\":\"finished\"",
+        &format!("{docker}\n{{\"type\":\"finished\""),
+        1,
+    );
+    assert!(root.contains("docker_api"));
+    fs::write(f.path("root.jsonl"), root).unwrap();
+    f.scanner(&format!(
+        "if [ \"$ZWEI_TEST_SUDO\" = 1 ]; then exec /bin/cat '{}'; fi\nexec /bin/cat '{}'",
+        f.path("root.jsonl").display(),
+        fixture("host/scan.jsonl").display()
+    ));
+    f.script(
+        "sudo",
+        &format!(
+            "printf '%s\\n' \"$*\" >> '{}'\n[ \"$1\" = -v ] && exit 0\nshift\nexport ZWEI_TEST_SUDO=1\nexec \"$@\"",
+            f.path("sudo.log").display()
+        ),
+    );
+    let out = f
+        .command("child_root_path", "repo", "linux", &["--allow-root"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let scanner = f.path("sbin/zwei-host");
+    assert_eq!(
+        f.log("sudo.log"),
+        [
+            "-v".to_string(),
+            format!("-n {} scan --format jsonl", scanner.display())
+        ]
+    );
 }
 
 // ---- one Report -------------------------------------------------------------

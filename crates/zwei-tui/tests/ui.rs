@@ -12,10 +12,10 @@ use ratatui::style::Color;
 use zwei_core::score::hardening_score;
 use zwei_core::summary::area_name;
 use zwei_core::{
-    Area, Category, Confidence, Coverage, Exposure, Finding, HostInfo, Location, MissedFile,
-    Report, ScanEvent, Severity, SkippedFiles, Status, Suppression, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Coverage, Exposure, Finding, HostInfo,
+    Location, MissedFile, Report, ScanEvent, Severity, SkippedFiles, Status, Suppression, Target,
 };
-use zwei_tui::app::{App, Mode};
+use zwei_tui::app::{App, Mode, Panel, ViewKind};
 use zwei_tui::theme;
 use zwei_tui::ui::{self, Areas, Hit};
 
@@ -1248,4 +1248,237 @@ fn regression_header_severity_uses_the_same_ink_as_totals() {
             assert_eq!(buf[(x, y)].fg, theme::TEXT, "{text} at {w}");
         }
     }
+}
+
+// ------------------------------------------------------- M7P.4 paths
+
+fn display_path(i: usize) -> AttackPath {
+    AttackPath {
+        id: format!("path-{i}"),
+        entry: Exposure::Internet,
+        target_asset: "asset".into(),
+        title: format!("Attack path title {i}"),
+        attacker: format!("Attacker {i}"),
+        missing_control: format!("Missing control {i}"),
+        impact: format!("Impact {i}"),
+        steps: vec![
+            AttackStep {
+                fingerprints: vec![],
+                gains: "cred.secret".into(),
+                technique: "T1552.001".into(),
+                text: format!("First step {i}"),
+            },
+            AttackStep {
+                fingerprints: vec![],
+                gains: "db.data".into(),
+                technique: "T1213.006".into(),
+                text: format!("Second step {i}"),
+            },
+        ],
+        score: 80u8.saturating_sub(i as u8),
+        confidence: if i.is_multiple_of(2) {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        },
+        break_here: format!("Break here {i}"),
+        assumptions: vec![],
+        needs_manual_pentest: false,
+    }
+}
+
+fn report_with_paths(count: usize, findings: Vec<Finding>) -> Report {
+    let mut r = report(findings);
+    r.attack_paths = (0..count).map(display_path).collect();
+    r
+}
+
+fn loaded_paths(count: usize) -> App {
+    let mut app = App::new();
+    app.finish(report_with_paths(count, data(4)));
+    app
+}
+
+#[test]
+fn attack_paths_draw_at_breakpoints_with_0_1_12_paths() {
+    for count in [0usize, 1, 12] {
+        for (w, h) in [(80u16, 24u16), (122, 31), (160, 40)] {
+            for open in [false, true] {
+                if open && count == 0 {
+                    continue;
+                }
+                let mut app = loaded_paths(count);
+                ch(&mut app, '4');
+                if open {
+                    press(&mut app, KeyCode::Enter);
+                }
+                let (term, areas) = render(w, h, &app);
+                let buf = term.backend().buffer();
+                assert_panel_borders(buf, areas.view_panel());
+                assert_panel_borders(buf, areas.findings_panel());
+                assert_panel_borders(buf, areas.detail_panel());
+                let text = screen(&term);
+                assert!(text.contains("Attack paths"), "{count} at {w}x{h}: {text}");
+                if count == 0 {
+                    assert!(text.contains("No Attack paths"), "{w}x{h}: {text}");
+                } else {
+                    assert!(
+                        text.contains("Attack path title 0"),
+                        "{count} at {w}x{h}: {text}"
+                    );
+                    if open {
+                        assert!(text.contains("Attacker"), "{w}x{h}: {text}");
+                        assert!(text.contains("First step 0"), "{w}x{h}: {text}");
+                    }
+                }
+            }
+        }
+        let mut app = loaded_paths(count);
+        ch(&mut app, '4');
+        let _ = render(20, 5, &app);
+    }
+}
+
+#[test]
+fn attack_paths_mouse_click_and_wheel_on_row_path_and_step() {
+    let mut app = loaded_paths(2);
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "Attack paths").expect("View row");
+    assert_eq!(areas.hit(x, y), Some(Hit::View(3)));
+    app.click_view(3);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+    assert_eq!(app.panel(), Panel::View);
+    app.wheel(Some(Panel::View), -1);
+    assert_eq!(app.view(), ViewKind::Inside);
+    app.wheel(Some(Panel::View), 1);
+    assert_eq!(app.view(), ViewKind::AttackPaths);
+
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "Attack path title 1").expect("path row");
+    assert_eq!(areas.hit(x, y), Some(Hit::Path(1)));
+    app.click_path(1);
+    assert_eq!(app.path_selected(), Some(1));
+    app.wheel(Some(Panel::Findings), -1);
+    assert_eq!(app.path_selected(), Some(0));
+    app.wheel(Some(Panel::Findings), 1);
+    assert_eq!(app.path_selected(), Some(1));
+    app.click_path(1);
+    assert!(app.path_open());
+    assert_eq!(app.panel(), Panel::Detail);
+
+    let (term, areas) = render(122, 31, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "Second step 1").expect("step row");
+    assert_eq!(areas.hit(x, y), Some(Hit::Step(1)));
+    app.click_step(1);
+    assert_eq!(app.step_selected(), Some(1));
+    app.wheel(Some(Panel::Detail), -1);
+    assert_eq!(app.step_selected(), Some(0));
+    app.wheel(Some(Panel::Detail), 1);
+    assert_eq!(app.step_selected(), Some(1));
+}
+
+#[test]
+fn path_row_shows_score_confidence_and_title() {
+    let mut app = loaded_paths(2);
+    ch(&mut app, '4');
+    let (term, _areas) = render(160, 40, &app);
+    let text = screen(&term);
+    let row = text
+        .lines()
+        .find(|l| l.contains("Attack path title 0"))
+        .expect("path row");
+    assert!(row.contains("80"), "score in {row:?}");
+    assert!(row.contains("high"), "confidence in {row:?}");
+    assert!(row.contains("Attack path title 0"), "{row:?}");
+}
+
+#[test]
+fn help_lists_questions_for_the_owner_after_applied_context() {
+    let mut f = code("rule.q", Severity::High, Status::Fail, Exposure::Internet);
+    f.assumptions = vec!["repo is public".into()];
+    let applied = vec![
+        "host.\"web-01\".runs_this_repo = true (zwei.toml)".to_string(),
+        "repo_visibility = private (zwei.toml)".to_string(),
+    ];
+    let mut app = App::new();
+    app.finish(report_with(vec![f], applied, vec![]));
+    ch(&mut app, '?');
+    let (term, _areas) = render(100, 30, &app);
+    let text = screen(&term);
+    let context_at = text
+        .find("Applied context")
+        .expect("applied context heading");
+    let questions_at = text
+        .find("Questions for the owner")
+        .expect("questions heading");
+    assert!(
+        questions_at > context_at,
+        "questions must follow applied context:\n{text}"
+    );
+    assert!(text.contains("Is the repository public?"), "{text}");
+    assert!(text.contains("repo_visibility"), "{text}");
+}
+
+#[test]
+fn hostile_path_and_question_text_is_escaped_in_the_ui() {
+    let bad = "a\u{1B}[31m\u{202E}b";
+    let mut path = display_path(0);
+    path.title = format!("T{bad}");
+    path.attacker = format!("A{bad}");
+    path.missing_control = format!("M{bad}");
+    path.impact = format!("I{bad}");
+    path.break_here = format!("B{bad}");
+    path.steps[0].text = format!("S{bad}");
+    path.assumptions = vec![format!("As{bad}")];
+    let mut r = report_with_paths(0, data(2));
+    r.attack_paths = vec![path];
+    r.applied_context = vec![format!("ctx {bad}")];
+    let original = r.clone();
+    let mut app = App::new();
+    app.finish(r);
+    ch(&mut app, '4');
+    press(&mut app, KeyCode::Enter);
+    let (term, _areas) = render(122, 31, &app);
+    let text = screen(&term);
+    assert!(!text.contains('\u{1B}'), "raw ESC in screen:\n{text}");
+    assert!(!text.contains('\u{202E}'), "raw bidi in screen:\n{text}");
+    assert!(text.contains("\\u{1B}"), "escaped bad text shown:\n{text}");
+    ch(&mut app, '?');
+    let (term, _areas) = render(122, 31, &app);
+    let text = screen(&term);
+    assert!(!text.contains('\u{1B}'), "raw ESC in help:\n{text}");
+    assert!(!text.contains('\u{202E}'), "raw bidi in help:\n{text}");
+    assert!(text.contains("Questions for the owner"), "{text}");
+    assert_eq!(app.report(), Some(&original), "Report stays untouched");
+}
+
+#[test]
+fn redraw_after_finish_clears_old_path_rows() {
+    let mut app = loaded_paths(1);
+    ch(&mut app, '4');
+    press(&mut app, KeyCode::Enter);
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| {
+            let _ = ui::draw(f, &app);
+        })
+        .unwrap();
+    let before = screen(&terminal);
+    assert!(before.contains("Attack path title 0"), "{before}");
+    assert!(before.contains("First step 0"), "{before}");
+
+    app.finish(report_with_paths(0, data(2)));
+    terminal
+        .draw(|f| {
+            let _ = ui::draw(f, &app);
+        })
+        .unwrap();
+    let after = screen(&terminal);
+    assert!(!after.contains("Attack path title 0"), "{after}");
+    assert!(!after.contains("First step 0"), "{after}");
+    assert!(after.contains("No Attack paths"), "{after}");
 }

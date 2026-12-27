@@ -377,6 +377,7 @@ type JobFn = Box<dyn FnOnce(&mut dyn FnMut(ScanEvent)) -> Result<Report, String>
 pub struct Job {
     area: Area,
     context: Context,
+    lang: Lang,
     run: JobFn,
 }
 
@@ -390,8 +391,15 @@ impl Job {
         Job {
             area,
             context,
+            lang: Lang::En,
             run: Box::new(run),
         }
+    }
+
+    /// Set the language used when the Reports are combined.
+    pub fn with_lang(mut self, lang: Lang) -> Job {
+        self.lang = lang;
+        self
     }
 
     /// Code scan of `path`. `zwei.toml` and `--rules` are read now, so their
@@ -406,7 +414,8 @@ impl Job {
         let path = path.to_path_buf();
         Ok(Job::new(Area::Code, context, move |emit| {
             scan_codebase(&path, &opts, emit).map_err(|e| e.to_string())
-        }))
+        })
+        .with_lang(lang))
     }
 
     /// Coding Agents scan of `$HOME`.
@@ -414,6 +423,7 @@ impl Job {
         Job::new(Area::CodingAgents, Context::default(), move |emit| {
             scan_coding_agents_with(lang, shell_history, allow_root, emit).map_err(|f| f.message)
         })
+        .with_lang(lang)
     }
 
     /// Host scan: run the checked Host Scanner as `run` says, through `sudo`
@@ -449,6 +459,9 @@ pub struct Scans {
     pending: usize,
     reports: Vec<Report>,
     failures: Vec<(Area, String)>,
+    /// The Code Job's `[context]`, or default when it has none.
+    context: Context,
+    lang: Lang,
 }
 
 impl Default for Scans {
@@ -467,6 +480,8 @@ impl Scans {
             pending: 0,
             reports: Vec::new(),
             failures: Vec::new(),
+            context: Context::default(),
+            lang: Lang::En,
         }
     }
 
@@ -477,8 +492,21 @@ impl Scans {
         self.pending = jobs.len();
         self.reports.clear();
         self.failures.clear();
+        self.context = Context::default();
+        self.lang = Lang::En;
+        for job in &jobs {
+            if job.area == Area::Code {
+                self.context = job.context;
+                self.lang = job.lang;
+            } else if self.lang == Lang::En {
+                self.lang = job.lang;
+            }
+        }
         let generation = self.generation;
-        for Job { area, context, run } in jobs {
+        for Job {
+            area, context, run, ..
+        } in jobs
+        {
             let tx = self.tx.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("{THREAD_PREFIX}-{}", area_name(area)))
@@ -571,7 +599,8 @@ impl Scans {
             }
         }
         if self.pending == 0 && !self.reports.is_empty() {
-            app.finish(merge(std::mem::take(&mut self.reports)));
+            let reports = std::mem::take(&mut self.reports);
+            app.finish(combine(reports, &self.context, self.lang));
         }
     }
 }
