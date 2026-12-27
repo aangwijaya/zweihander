@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      MYSQL_ROOT_PASSWORD: "${DB_PASS-root}" # FAKE

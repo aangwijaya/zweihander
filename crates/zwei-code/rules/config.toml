@@ -211,7 +211,7 @@ confidence = "high"
 exposure = "internet"
 files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*"]
 not_files = ["*.example", "*.sample", "*.template", "*.dist"]
-pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|MONGO_INITDB_ROOT_PASSWORD|RABBITMQ_DEFAULT_PASS|MINIO_ROOT_PASSWORD|GF_SECURITY_ADMIN_PASSWORD)["']?[ \t]*[=:][ \t]*["']?((?i:example|password|passw0rd|postgres|mysql|mariadb|mongo|root|admin|secret|changeme|guest|minioadmin|123456|12345678|test|pass))["']?[ \t]*(?:#.*)?$'''
+pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MARIADB_ROOT_PASSWORD|MARIADB_PASSWORD|MONGO_INITDB_ROOT_PASSWORD|RABBITMQ_DEFAULT_PASS|MINIO_ROOT_PASSWORD|GF_SECURITY_ADMIN_PASSWORD)["']?[ \t]*[=:][ \t]*["']?(?:\$\{\w+:?-)*((?i:example|password|passw0rd|postgres|mysql|mariadb|mongo|root|admin|secret|changeme|guest|minioadmin|123456|12345678|test|pass))\}*["']?[ \t]*(?:#.*)?$'''
 secret_group = 1
 assumption = "the service port is reachable from the network"
 cwe = ["CWE-1393"]
@@ -228,7 +228,7 @@ confidence = "high"
 exposure = "internet"
 files = ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml", ".env", ".env.*", "elasticsearch.yml"]
 not_files = ["*.example", "*.sample", "*.template", "*.dist"]
-pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_HOST_AUTH_METHOD["']?[ \t]*[=:][ \t]*["']?trust|(?:MYSQL_ALLOW_EMPTY_PASSWORD|MARIADB_ALLOW_EMPTY_ROOT_PASSWORD)["']?[ \t]*[=:][ \t]*["']?(?:[^\s"'#$][^\s"'#]*|\$\{\w+:?-[^\s"'#}]+\})|xpack\.security\.enabled["']?[ \t]*[=:][ \t]*["']?false)["']?[ \t]*(?:#.*)?$'''
+pattern = '''(?m)^[ \t]*(?:-[ \t]*)?["']?(?:POSTGRES_HOST_AUTH_METHOD["']?[ \t]*[=:][ \t]*["']?(?:\$\{\w+:?-)*trust\}*|(?:MYSQL_ALLOW_EMPTY_PASSWORD|MARIADB_ALLOW_EMPTY_ROOT_PASSWORD)["']?[ \t]*[=:][ \t]*["']?(?:[^\s"'#$][^\s"'#]*|(?:\$\{\w+:?-)+[^\s"'#$}]+\}+)|xpack\.security\.enabled["']?[ \t]*[=:][ \t]*["']?(?:\$\{\w+:?-)*false\}*)["']?[ \t]*(?:#.*)?$'''
 assumption = "the service port is reachable from the network"
 cwe = ["CWE-306"]
 source = "https://github.com/docker-library/docs (postgres, mysql: content.md); https://github.com/MariaDB/mariadb-docker/blob/master/docker-entrypoint.sh; https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/security-settings"

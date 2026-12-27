@@ -1,0 +1,4 @@
+services:
+  db:
+    environment:
+      - POSTGRES_HOST_AUTH_METHOD=${M-trust} # FAKE

@@ -1,0 +1,13 @@
+services:
+  other_var:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${E:-$F} # FAKE
+  nested_var:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${E:-${F}} # FAKE
+  empty_fallback:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${E:-${F:-}} # FAKE
+  alternate:
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${E:+yes} # FAKE
