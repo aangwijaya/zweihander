@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      - POSTGRES_USER=postgres # FAKE
+      - POSTGRES_DB=example # FAKE

@@ -1,0 +1,4 @@
+services:
+  app:
+    environment:
+      MINIO_ROOT_PASSWORD: minioadmin # FAKE
