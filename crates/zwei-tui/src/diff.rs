@@ -45,6 +45,7 @@ pub enum Reason {
     RuleSkippedOrError,
     SuppressedInNew,
     NewUsedBaseline,
+    BaselineNotRecorded,
     VersionsDiffer,
     CoverageUnknown,
     NotRebuilt,
@@ -285,10 +286,10 @@ pub fn reason_text(reason: Reason, lang: Lang) -> &'static str {
         (Reason::FileMissed, Lang::En) => "file in the missed list",
         (Reason::FileMissed, Lang::Id) => "file ada di daftar yang terlewat",
         (Reason::MissedListIncomplete, Lang::En) => {
-            "missed list not complete (over 20, or an entry or depth limit)"
+            "missed list not complete (over 20, an entry or depth limit, or more minified files or symlinks than OLD)"
         }
         (Reason::MissedListIncomplete, Lang::Id) => {
-            "daftar yang terlewat tidak lengkap (lebih dari 20, atau batas entri atau kedalaman)"
+            "daftar yang terlewat tidak lengkap (lebih dari 20, batas entri atau kedalaman, atau file minified atau symlink lebih banyak dari OLD)"
         }
         (Reason::RuleSkippedOrError, Lang::En) => "Rule `skipped` or `error`",
         (Reason::RuleSkippedOrError, Lang::Id) => "Rule `skipped` atau `error`",
@@ -296,6 +297,8 @@ pub fn reason_text(reason: Reason, lang: Lang) -> &'static str {
         (Reason::SuppressedInNew, Lang::Id) => "disupresi di NEW",
         (Reason::NewUsedBaseline, Lang::En) => "NEW made with `--baseline`",
         (Reason::NewUsedBaseline, Lang::Id) => "NEW dibuat dengan `--baseline`",
+        (Reason::BaselineNotRecorded, Lang::En) => "NEW did not record `--baseline`",
+        (Reason::BaselineNotRecorded, Lang::Id) => "NEW tidak mencatat pemakaian `--baseline`",
         (Reason::VersionsDiffer, Lang::En) => "the two `zwei` versions differ",
         (Reason::VersionsDiffer, Lang::Id) => "versi `zwei` kedua Report berbeda",
         (Reason::CoverageUnknown, Lang::En) => "Coverage unknown",
@@ -383,6 +386,37 @@ fn coverage_incomplete(coverage: &Coverage) -> bool {
         || coverage.missed.len() > MAX_MISSED
         || missed_total > MAX_MISSED as u64
         || missed_total > coverage.missed.len() as u64
+}
+
+/// Minified files and symlinks are only counted, never listed in `missed`.
+/// More of them than in OLD: a file with a Finding may have become one.
+fn more_unlisted(old: &Report, new: &Report) -> bool {
+    let count = |report: &Report| {
+        codebases(report).iter().fold((0u64, 0u64), |sum, cov| {
+            (
+                sum.0.saturating_add(cov.skipped.minified),
+                sum.1.saturating_add(cov.skipped.symlink),
+            )
+        })
+    };
+    let (old, new) = (count(old), count(new));
+    new.0 > old.0 || new.1 > old.1
+}
+
+/// One Report scanned a folder inside the folder of the other, so they did not
+/// see the same files.
+fn scans_nested_folders(old: &Report, new: &Report) -> bool {
+    let nested = |outer: &str, inner: &str| {
+        let outer = outer.replace('\\', "/");
+        let inner = inner.replace('\\', "/");
+        let (outer, inner) = (normalize_report_path(&outer), normalize_report_path(&inner));
+        // `.` says nothing about an absolute path or a folder next to it.
+        let elsewhere = inner.starts_with('/') || inner.starts_with("..") || inner.contains(':');
+        outer != inner && path_within(inner, outer) && !(outer == "." && elsewhere)
+    };
+    repo_paths(old)
+        .iter()
+        .any(|o| repo_paths(new).iter().any(|n| nested(o, n) || nested(n, o)))
 }
 
 const CODING_AGENTS_CONFIG_UNREADABLE: &str = "coding_agents.config_unreadable";
@@ -525,6 +559,7 @@ fn unknown_reason(
 ) -> Option<Reason> {
     if !has_area(new, finding.area)
         || (finding.area == Area::Host && !host_group_scanned(new, finding))
+        || (finding.area == Area::Code && scans_nested_folders(old, new))
     {
         return Some(Reason::AreaNotScanned);
     }
@@ -539,7 +574,7 @@ fn unknown_reason(
         {
             return Some(Reason::FileMissed);
         }
-        if code_coverage.iter().any(|cov| coverage_incomplete(cov)) {
+        if code_coverage.iter().any(|cov| coverage_incomplete(cov)) || more_unlisted(old, new) {
             return Some(Reason::MissedListIncomplete);
         }
     }
@@ -553,8 +588,11 @@ fn unknown_reason(
     {
         return Some(Reason::SuppressedInNew);
     }
-    if new.baseline_hidden.is_some() || new_version < 3 {
+    if new.baseline_hidden.is_some() {
         return Some(Reason::NewUsedBaseline);
+    }
+    if new_version < 3 {
+        return Some(Reason::BaselineNotRecorded);
     }
     if old.zwei_version != new.zwei_version {
         return Some(Reason::VersionsDiffer);
@@ -574,6 +612,34 @@ fn finding_key(finding: &Finding) -> (Option<&str>, &str, u32, u32) {
         (location.file.as_str(), location.line, location.column)
     });
     (finding.service.as_deref(), file, line, column)
+}
+
+/// Take one Finding of each side that passes `wanted`: two at the same place
+/// when there are any, else the first of both.
+fn take_pair(
+    old: &Report,
+    new: &Report,
+    old_left: &mut Vec<usize>,
+    new_left: &mut Vec<usize>,
+    wanted: impl Fn(&Finding) -> bool,
+) -> Option<(usize, usize)> {
+    let at = |f: &Finding| (place(f), f.location.as_ref().map(|l| l.column));
+    let of = |report: &Report, left: &[usize]| -> Vec<usize> {
+        left.iter()
+            .copied()
+            .filter(|&i| wanted(&report.findings[i]))
+            .collect()
+    };
+    let (olds, news) = (of(old, old_left), of(new, new_left));
+    let same_place = olds.iter().find_map(|&o| {
+        news.iter()
+            .find(|&&n| at(&old.findings[o]) == at(&new.findings[n]))
+            .map(|&n| (o, n))
+    });
+    let pair = same_place.or_else(|| Some((*olds.first()?, *news.first()?)))?;
+    old_left.retain(|&i| i != pair.0);
+    new_left.retain(|&i| i != pair.1);
+    Some(pair)
 }
 
 fn supporting_outcome(
@@ -728,50 +794,18 @@ pub fn compare(
             .map(|&i| new.findings[i].service.as_deref())
             .collect();
         let common: Vec<Option<&str>> = old_services.intersection(&new_services).copied().collect();
+        let mut pairs = Vec::new();
         for service in common {
-            loop {
-                let old_same: Vec<usize> = old_left
-                    .iter()
-                    .copied()
-                    .filter(|&i| old.findings[i].service.as_deref() == service)
-                    .collect();
-                let new_same: Vec<usize> = new_left
-                    .iter()
-                    .copied()
-                    .filter(|&i| new.findings[i].service.as_deref() == service)
-                    .collect();
-                if old_same.is_empty() || new_same.is_empty() {
-                    break;
-                }
-                let mut pair = None;
-                'same_location: for &old_index in &old_same {
-                    for &new_index in &new_same {
-                        if finding_key(&old.findings[old_index])
-                            == finding_key(&new.findings[new_index])
-                        {
-                            pair = Some((old_index, new_index));
-                            break 'same_location;
-                        }
-                    }
-                }
-                let (old_index, new_index) = pair.unwrap_or((old_same[0], new_same[0]));
-                old_left.retain(|&i| i != old_index);
-                new_left.retain(|&i| i != new_index);
-                old_outcomes[old_index] = Some(Outcome {
-                    state: State::Open,
-                    reason: None,
-                });
-                findings.push(finding_entry(
-                    &new.findings[new_index],
-                    State::Open,
-                    None,
-                    lang,
-                ));
+            while let Some(pair) = take_pair(old, new, &mut old_left, &mut new_left, |f| {
+                f.service.as_deref() == service
+            }) {
+                pairs.push(pair);
             }
         }
-        while !old_left.is_empty() && !new_left.is_empty() {
-            let old_index = old_left.remove(0);
-            let new_index = new_left.remove(0);
+        while let Some(pair) = take_pair(old, new, &mut old_left, &mut new_left, |_| true) {
+            pairs.push(pair);
+        }
+        for (old_index, new_index) in pairs {
             old_outcomes[old_index] = Some(Outcome {
                 state: State::Open,
                 reason: None,
@@ -973,10 +1007,8 @@ fn longest_backtick_run(s: &str) -> usize {
 }
 
 fn md_code(s: &str) -> String {
-    let s = escape_invisible(s)
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    // No HTML entities: a code span shows them as they are.
+    let s = escape_invisible(s);
     let fence = "`".repeat(longest_backtick_run(&s) + 1);
     if s.starts_with('`') || s.ends_with('`') {
         format!("{fence} {s} {fence}")

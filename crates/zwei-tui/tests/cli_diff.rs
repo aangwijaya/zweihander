@@ -257,11 +257,9 @@ fn every_unknown_reason_has_a_fixture_pair() {
             "{reason}: {text}"
         );
         if reason == "area_not_scanned" {
-            assert!(
-                findings[0]["place"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("tcp 0.0.0.0:5432 (PostgreSQL)"),
+            // The place only, not the rest of the evidence line.
+            assert_eq!(
+                findings[0]["place"], "tcp 0.0.0.0:5432 (PostgreSQL): exposed",
                 "{reason}: {value}"
             );
         }
@@ -1266,7 +1264,12 @@ fn no_secret_and_no_fingerprint_and_hostile_text_is_escaped() {
         );
     }
     let md = diff_ok(&hostile_old, &hostile_new, "md", &[]);
-    assert!(!md.contains("<img"), "raw HTML in Markdown:\n{md}");
+    for line in md.lines().filter(|l| l.contains("<img")) {
+        assert!(
+            line.split('`').step_by(2).all(|prose| !prose.contains('<')),
+            "raw HTML outside a code span:\n{md}"
+        );
+    }
     let json_body = diff_ok(&hostile_old, &hostile_new, "json", &[]);
     assert!(!json_body.contains('\u{1b}'), "raw ESC in JSON");
     let parsed: Value = serde_json::from_str(&json_body).expect("JSON with hostile text");
@@ -1383,7 +1386,7 @@ fn version_1_or_2_new_report_missing_findings_are_unknown_not_closed() {
             "OLD v{old_version}, NEW v{new_version}: {value}"
         );
         assert_eq!(
-            value["findings"][0]["reason"], "new_used_baseline",
+            value["findings"][0]["reason"], "baseline_not_recorded",
             "{value}"
         );
         let notes = value["notes"].as_array().expect("notes");
@@ -1627,4 +1630,128 @@ fn shell_file_unreadable_skip_covers_findings_from_that_file_only() {
         .find(|f| f["place"].as_str().unwrap_or_default().contains(".zshrc"))
         .expect("zshrc finding");
     assert_eq!(zshrc["state"], "closed", "{value}");
+}
+
+#[test]
+fn a_file_the_new_scan_only_counted_is_unknown() {
+    let old_repo = demo_repo("long_line");
+    let work = TempDir::new("long_line_work");
+    let home = TempDir::new("long_line_home");
+    scan(old_repo.path(), work.path(), home.path(), "old.json");
+
+    // One long line: the scan skips the file as minified, the password stays.
+    let file = old_repo.path().join("src/config.js");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str(&format!("const pad = \"{}\";\n", "a ".repeat(700)));
+    fs::write(&file, text).unwrap();
+    let new = scan(old_repo.path(), work.path(), home.path(), "new.json");
+    assert_eq!(new["targets"][0]["coverage"]["skipped"]["minified"], 1);
+
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    let value = diff_json(&old_file, &new_file, &[]);
+    assert_eq!(value["summary"]["closed"], 0, "{value}");
+    let secret = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["category"] == "secrets")
+        .expect("the secret");
+    assert_eq!(secret["state"], "unknown", "{value}");
+    assert_eq!(secret["reason"], "missed_list_incomplete", "{value}");
+    assert_eq!(value["paths"][0]["state"], "unknown", "{value}");
+
+    // As many as before: nothing was hidden since OLD.
+    for (kind, old_count, new_count, state) in [
+        ("minified", 2, 2, "closed"),
+        ("minified", 2, 1, "closed"),
+        ("symlink", 0, 1, "unknown"),
+        ("binary", 0, 3, "closed"),
+    ] {
+        let mut old = fixture_value("closed_old.json");
+        let mut new = fixture_value("closed_new.json");
+        old["targets"][0]["coverage"]["skipped"][kind] = json!(old_count);
+        new["targets"][0]["coverage"]["skipped"][kind] = json!(new_count);
+        write_json(&old_file, &old);
+        write_json(&new_file, &new);
+        let value = diff_json(&old_file, &new_file, &[]);
+        assert_eq!(
+            value["findings"][0]["state"], state,
+            "{kind} {old_count} -> {new_count}: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_scan_of_a_folder_inside_the_other_closes_nothing() {
+    let work = TempDir::new("nested_folder");
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    for (old_path, new_path, state) in [
+        ("repo", "repo/src", "unknown"),
+        ("repo/src", "repo", "unknown"),
+        (".", "src", "unknown"),
+        ("C:\\work\\repo", "C:\\work\\repo\\src", "unknown"),
+        (".", "./", "closed"),
+        (".", "/build/repo", "closed"),
+        (".", "../repo", "closed"),
+        (".", "C:\\work\\repo", "closed"),
+        ("/build/repo", "/build/repo-2", "closed"),
+    ] {
+        let mut old = fixture_value("closed_old.json");
+        let mut new = fixture_value("closed_new.json");
+        old["targets"][0]["path"] = json!(old_path);
+        new["targets"][0]["path"] = json!(new_path);
+        write_json(&old_file, &old);
+        write_json(&new_file, &new);
+        let value = diff_json(&old_file, &new_file, &[]);
+        let finding = &value["findings"][0];
+        assert_eq!(finding["state"], state, "{old_path} -> {new_path}: {value}");
+        if state == "unknown" {
+            assert_eq!(finding["reason"], "area_not_scanned", "{value}");
+        }
+    }
+}
+
+#[test]
+fn findings_of_different_services_pair_by_place_first() {
+    let work = TempDir::new("other_service_place");
+    let base = fixture_value("closed_old.json");
+    let at = |line: u32, service: Value| {
+        let mut f = base["findings"][0].clone();
+        f["location"]["line"] = json!(line);
+        f["service"] = service;
+        f
+    };
+    // OLD of version 2 has no services, NEW does; line 4 was fixed.
+    let mut old = base.clone();
+    old["findings"] = json!([at(4, Value::Null), at(9, Value::Null)]);
+    let mut new = base.clone();
+    new["findings"] = json!([at(9, json!("postgres"))]);
+    let old_file = work.path().join("old.json");
+    let new_file = work.path().join("new.json");
+    write_json(&old_file, &old);
+    write_json(&new_file, &new);
+    let value = diff_json(&old_file, &new_file, &[]);
+    let place = |state: &str| {
+        value["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["state"] == state)
+            .map(|f| f["place"].clone())
+    };
+    assert_eq!(place("open"), Some(json!("src/fixed.js:9")), "{value}");
+    assert_eq!(place("closed"), Some(json!("src/fixed.js:4")), "{value}");
+}
+
+#[test]
+fn markdown_shows_a_file_name_as_it_is() {
+    let work = TempDir::new("md_name");
+    let mut old = fixture_value("closed_old.json");
+    old["findings"][0]["location"]["file"] = json!("src/a&b.js");
+    let old_file = work.path().join("old.json");
+    write_json(&old_file, &old);
+    let md = diff_ok(&old_file, &fixture("closed_new.json"), "md", &[]);
+    assert!(md.contains("`src/a&b.js:4`"), "{md}");
 }
