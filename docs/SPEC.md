@@ -111,7 +111,7 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`. Laporan versi lama tetap bisa dibaca (`--report`, `--baseline`); laporan dari versi yang lebih baru ditolak dengan exit code 3.
 
 ```rust
-pub const REPORT_VERSION: u32 = 2;   // 2: Coverage di Target::Codebase; M7P menaikkannya ke 3 (field bertanda v3)
+pub const REPORT_VERSION: u32 = 3;   // 2: Coverage di Target::Codebase; 3: field bertanda v3 (M7P)
 
 #[serde(rename_all = "lowercase")]
 pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
@@ -169,7 +169,7 @@ pub struct Finding {
     pub owasp: Vec<String>,          // mis. ["A07:2021", "LLM01:2025"], opsional
     pub cvss: Option<String>,        // vektor CVSS v3.1 base, ditampilkan sebagai estimasi
     pub needs_root: bool,
-    #[serde(default)] pub service: Option<String>, // v3: layanan yang dimaksud, kata tetap: postgres, mysql, redis, mongodb, elasticsearch, memcached, docker_api
+    #[serde(default)] pub service: Option<String>, // v3: layanan yang dimaksud, kata tetap: postgres, mysql, redis, mongodb, elasticsearch, memcached, docker_api, ollama
 }
 
 pub struct HttpEvidence {
