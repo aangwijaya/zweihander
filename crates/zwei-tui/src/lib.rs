@@ -9,6 +9,7 @@ pub mod app;
 pub mod ci;
 pub mod cli;
 pub mod context;
+pub mod diff;
 #[cfg_attr(windows, path = "host_windows.rs")]
 pub mod host;
 pub mod os;
@@ -82,6 +83,7 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
     let mut report = match &command.mode {
         Mode::Report { file } => scan::read_report(file)?,
         Mode::Paths { files } => scan::join_paths(files, command.lang)?,
+        Mode::Diff { old, new } => return diff::run(old, new, command),
         Mode::Code { path } => scan::scan_code(
             path,
             command.lang,
@@ -186,7 +188,7 @@ fn code_only(report: &Report) -> Report {
 }
 
 /// Write to stdout; a closed pipe (`| head -1`) is not an error.
-fn write_stdout(text: &str) -> io::Result<()> {
+pub(crate) fn write_stdout(text: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),

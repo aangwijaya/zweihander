@@ -248,7 +248,7 @@ pub fn run(command: &Command, machine: &host::Machine) -> Option<u8> {
         Mode::Code { path } => (None, std::fs::canonicalize(path).ok().map(os::plain)),
         Mode::CodingAgents | Mode::Host => (None, None),
         // Text only; `wants_tui` says so before this runs.
-        Mode::Paths { .. } => return None,
+        Mode::Paths { .. } | Mode::Diff { .. } => return None,
         Mode::Default => {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
@@ -409,7 +409,7 @@ impl<'a> Live<'a> {
             }
         }
         match &command.mode {
-            Mode::Report { .. } | Mode::Paths { .. } => return,
+            Mode::Report { .. } | Mode::Paths { .. } | Mode::Diff { .. } => return,
             Mode::Host => {}
             Mode::Code { path } => match code(path, command.rules.as_deref()) {
                 Ok(job) => jobs.push(job),

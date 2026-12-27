@@ -169,6 +169,35 @@ fn parses_paths_files_and_options() {
 }
 
 #[test]
+fn parses_diff_reports_and_options() {
+    let c = command(&[
+        "diff", "old.json", "new.json", "--format", "md", "--lang", "id", "-o", "out.md",
+    ]);
+    assert_eq!(c.format, Some(Format::Md));
+    assert_eq!(c.lang, Lang::Id);
+    assert_eq!(c.output, Some(PathBuf::from("out.md")));
+    assert!(!c.wants_tui());
+    let mode = format!("{:?}", c.mode);
+    assert!(
+        mode.contains("Diff") && mode.contains("old.json") && mode.contains("new.json"),
+        "{mode}"
+    );
+    let c = command(&["diff", "--format", "json", "old.json", "new.json"]);
+    assert_eq!(c.format, Some(Format::Json));
+
+    rejected(&["diff"]);
+    rejected(&["diff", "old.json"]);
+    rejected(&["diff", "old.json", "new.json", "extra.json"]);
+    rejected(&["diff", "old.json", "new.json", "--format", "sarif"]);
+    rejected(&["diff", "old.json", "new.json", "--rules", "r.toml"]);
+    rejected(&["diff", "old.json", "new.json", "--shell-history"]);
+    rejected(&["diff", "old.json", "new.json", "--no-host"]);
+    rejected(&["diff", "old.json", "new.json", "--baseline", "b.json"]);
+    rejected(&["diff", "old.json", "new.json", "--fail-on", "high"]);
+    assert!(cli::HELP.contains("diff OLD NEW"));
+}
+
+#[test]
 fn no_host_is_only_for_zwei_without_a_command() {
     assert!(!command(&[]).no_host);
     let c = command(&["--no-host"]);

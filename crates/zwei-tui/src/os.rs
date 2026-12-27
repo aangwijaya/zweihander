@@ -73,7 +73,7 @@ pub fn program_name(program: &str) -> String {
 
 /// Added to `--help` on Windows.
 pub const WINDOWS_HELP: &str = "
-ON WINDOWS: only Code scans and --report. `zwei` without a command scans the git
+ON WINDOWS: Code scans, `zwei diff` and --report. `zwei` without a command scans the git
 repo of this folder. Use WSL for `zwei coding-agents` and `zwei host`.
 ";
 
@@ -100,6 +100,10 @@ pub fn unavailable_on_windows(command: &Command, in_git_repo: bool) -> Option<&'
         Mode::Default if !in_git_repo => {
             Some("This folder is not in a git repo. Scan a folder with `zwei code <PATH>`.")
         }
-        Mode::Default | Mode::Code { .. } | Mode::Report { .. } | Mode::Paths { .. } => None,
+        Mode::Default
+        | Mode::Code { .. }
+        | Mode::Report { .. }
+        | Mode::Paths { .. }
+        | Mode::Diff { .. } => None,
     }
 }
