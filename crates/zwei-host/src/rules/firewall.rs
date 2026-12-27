@@ -12,7 +12,7 @@ use zwei_core::{Category, Exposure, Finding, Lang, Severity};
 use crate::ctx::Ctx;
 use crate::engine::{Rule, RuleDef};
 use crate::parse::nft::{NftMatch, NftRuleset, parse_nft_json};
-use crate::rules::network::{PANEL_PORTS, default_port_service_name};
+use crate::rules::network::{PANEL_PORTS, default_port_service, default_port_service_name};
 use crate::rules::ssh::NO_CLOUD_FIREWALL_ASSUMPTION;
 use crate::runner::{CmdError, CmdOutput};
 
@@ -936,6 +936,12 @@ fn docker_bypass(ctx: &Ctx<'_>) -> Vec<Finding> {
                         default_port_hint(ctx.lang, container_port, &exposure.protocol)
                 {
                     b = b.evidence(&hint);
+                }
+                if let Some(service) = exposure
+                    .target_port
+                    .and_then(|port| default_port_service(port, &exposure.protocol))
+                {
+                    b = b.service(service);
                 }
                 out.push(b.fail());
             }

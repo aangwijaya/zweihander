@@ -40,6 +40,7 @@ fn code_finding() -> Finding {
         owasp: vec!["A07:2021".to_string()],
         cvss: Some("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N".to_string()),
         needs_root: false,
+        service: Some("postgres".to_string()),
     }
 }
 
@@ -64,6 +65,7 @@ fn host_finding() -> Finding {
         owasp: vec![],
         cvss: None,
         needs_root: true,
+        service: None,
     }
 }
 
@@ -97,16 +99,23 @@ fn full_report() -> Report {
             id: "ap-1".to_string(),
             entry: Exposure::Internet,
             target_asset: "cred.db".to_string(),
+            title: "Database password in the repo".to_string(),
+            attacker: "Anyone who can read the repo".to_string(),
+            missing_control: "Secrets kept out of source".to_string(),
+            impact: "Reads every row".to_string(),
             steps: vec![AttackStep {
                 fingerprints: vec!["ab12cd34".to_string()],
                 gains: "cred.db".to_string(),
                 technique: "T1552.001".to_string(),
+                text: "Read the database URL in src/config.ts".to_string(),
             }],
             score: 80,
             confidence: Confidence::Medium,
             break_here: "Rotate the token".to_string(),
+            assumptions: vec!["this repo runs on this host".to_string()],
             needs_manual_pentest: true,
         }],
+        baseline_hidden: Some(3),
         applied_context: vec!["repo_visibility = \"private\"".to_string()],
         suppressed: vec![Suppression {
             fingerprint: "99aa".to_string(),
@@ -227,6 +236,128 @@ fn json_shape_of_enums_and_target() {
         .unwrap()["kind"],
         "coding_agents"
     );
+}
+
+#[test]
+fn version_3_fields_are_in_the_json_and_round_trip() {
+    let report = full_report();
+    assert_eq!(report.version, 3);
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["findings"][0]["service"], "postgres");
+    assert_eq!(value["findings"][1]["service"], Value::Null);
+    assert_eq!(value["baseline_hidden"], 3);
+    let path = &value["attack_paths"][0];
+    assert_eq!(path["title"], "Database password in the repo");
+    assert_eq!(path["attacker"], "Anyone who can read the repo");
+    assert_eq!(path["missing_control"], "Secrets kept out of source");
+    assert_eq!(path["impact"], "Reads every row");
+    assert_eq!(path["assumptions"], json!(["this repo runs on this host"]));
+    assert_eq!(
+        path["steps"][0]["text"],
+        "Read the database URL in src/config.ts"
+    );
+    assert_eq!(serde_json::from_value::<Report>(value).unwrap(), report);
+
+    // "no baseline" and "a baseline that hid nothing" are different facts.
+    for hidden in [None, Some(0)] {
+        let mut report = full_report();
+        report.baseline_hidden = hidden;
+        let text = serde_json::to_string(&report).unwrap();
+        let back: Report = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.baseline_hidden, hidden);
+    }
+}
+
+/// `full_report()` as version `version` wrote it: no version 3 field.
+fn old_report(version: u32) -> Value {
+    fn drop_fields(value: &mut Value, fields: &[&str]) {
+        let map = value.as_object_mut().unwrap();
+        for field in fields {
+            assert!(map.remove(*field).is_some(), "{field} is written");
+        }
+    }
+    let mut value = serde_json::to_value(full_report()).unwrap();
+    value["version"] = json!(version);
+    drop_fields(&mut value, &["baseline_hidden"]);
+    for finding in value["findings"].as_array_mut().unwrap() {
+        drop_fields(finding, &["service"]);
+    }
+    let path = &mut value["attack_paths"][0];
+    drop_fields(
+        path,
+        &[
+            "title",
+            "attacker",
+            "missing_control",
+            "impact",
+            "assumptions",
+        ],
+    );
+    drop_fields(&mut path["steps"][0], &["text"]);
+    value
+}
+
+#[test]
+fn reports_of_version_1_and_2_still_open() {
+    for version in [1, 2] {
+        let old = old_report(version);
+        let read: Report = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.attack_paths[0].title, "");
+        assert_eq!(read.attack_paths[0].steps[0].text, "");
+
+        let mut want = full_report();
+        want.findings[0].service = None;
+        want.attack_paths.clear();
+        want.baseline_hidden = None;
+        assert_eq!(read.upgraded(), want, "version {version}");
+
+        // What an old Report claims about a version 3 field is dropped.
+        let mut claims = old;
+        claims["baseline_hidden"] = json!(5);
+        let read: Report = serde_json::from_value(claims).unwrap();
+        assert_eq!(read.upgraded().baseline_hidden, None, "version {version}");
+    }
+}
+
+#[test]
+fn current_and_newer_reports_are_not_changed_by_upgraded() {
+    for version in [3, 4] {
+        let mut report = full_report();
+        report.version = version;
+        assert_eq!(report.clone().upgraded(), report);
+    }
+}
+
+/// An older Host Scanner sends Findings without `service`.
+#[test]
+fn a_finding_event_without_service_still_reads() {
+    let event = ScanEvent::Finding {
+        finding: host_finding(),
+    };
+    let mut value = serde_json::to_value(&event).unwrap();
+    let finding = value["finding"].as_object_mut().unwrap();
+    assert!(finding.remove("service").is_some());
+    assert_eq!(serde_json::from_value::<ScanEvent>(value).unwrap(), event);
+}
+
+#[test]
+fn builder_sets_the_service_and_keeps_the_fingerprint() {
+    let builder = || {
+        Finding::new(
+            "network.exposed_services",
+            Area::Host,
+            Category::Network,
+            Severity::High,
+            Exposure::Internet,
+            "T",
+        )
+        .subject(None, "tcp 0.0.0.0:5432")
+    };
+    let without = builder().fail();
+    let with = builder().service("postgres").fail();
+    assert_eq!(without.service, None);
+    assert_eq!(with.service.as_deref(), Some("postgres"));
+    assert_eq!(with.fingerprint, without.fingerprint);
 }
 
 #[test]

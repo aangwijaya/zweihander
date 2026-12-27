@@ -1605,6 +1605,86 @@ fn scan_web_files(files: &[(&str, &[u8])]) -> Report {
     parse_report(&scanner.finish().expect("finish"))
 }
 
+/// The `service` fixtures of Area Code give the same words as the CLI core,
+/// in a version 3 Report, and survive a change of language.
+#[test]
+fn web_report_is_version_3_with_the_same_services_as_the_cli() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../zwei-code/tests/fixtures/service");
+    let files: Vec<(String, String)> = [
+        ("docker-compose.yml", "docker-compose.yml"),
+        ("src/config.ts", "database_urls.txt"),
+    ]
+    .iter()
+    .map(|(path, name)| {
+        let text = std::fs::read_to_string(dir.join(name)).expect("read fixture");
+        (path.to_string(), text)
+    })
+    .collect();
+    let bytes: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_bytes()))
+        .collect();
+    let web = scan_web_files(&bytes);
+    assert_eq!(web.version, 3);
+    assert_eq!(web.baseline_hidden, None);
+
+    let target = Target::Codebase {
+        path: ".".to_string(),
+        git_commit: None,
+        files_scanned: 0,
+        coverage: zwei_core::Coverage::default(),
+    };
+    let cli = scan_files(files, target, None, &opts(Lang::En), &mut |_| {}).expect("scan");
+    let services = |report: &Report| -> Vec<(String, u32, Option<String>)> {
+        report
+            .findings
+            .iter()
+            .filter_map(|f| {
+                let line = f.location.as_ref()?.line;
+                // Repo-root facts differ between the two inputs.
+                (f.category != Category::AiLeak)
+                    .then(|| (f.rule_id.clone(), line, f.service.clone()))
+            })
+            .collect()
+    };
+    assert_eq!(services(&web), services(&cli));
+    let words: std::collections::BTreeSet<&str> = web
+        .findings
+        .iter()
+        .filter_map(|f| f.service.as_deref())
+        .collect();
+    assert_eq!(
+        words.into_iter().collect::<Vec<_>>(),
+        [
+            "elasticsearch",
+            "memcached",
+            "mongodb",
+            "mysql",
+            "ollama",
+            "postgres",
+            "redis"
+        ]
+    );
+
+    let json = serde_json::to_string(&web).expect("serialize");
+    let id = parse_report(&relabel(&json, "id").expect("relabel"));
+    assert_eq!(services(&id), services(&web));
+
+    let pasted = paste("secrets", &read_service_urls(&dir), "en").expect("paste");
+    let pasted = parse_report(&pasted);
+    assert_eq!(pasted.version, 3);
+    assert!(
+        pasted
+            .findings
+            .iter()
+            .any(|f| f.service.as_deref() == Some("postgres"))
+    );
+}
+
+fn read_service_urls(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("database_urls.txt")).expect("read fixture")
+}
+
 fn gitignore_rule_findings(report: &Report) -> Vec<&Finding> {
     report
         .findings

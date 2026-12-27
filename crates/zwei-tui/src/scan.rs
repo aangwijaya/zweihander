@@ -232,7 +232,8 @@ pub fn failed(area: Area, message: &str) -> String {
 }
 
 /// Combine Reports: Targets and Findings are joined, the earliest start and
-/// latest finish are kept, `applied_context` and `suppressed` are joined.
+/// latest finish are kept, `applied_context` and `suppressed` are joined, and
+/// `baseline_hidden` is summed (`None` when no Report used a baseline).
 pub fn merge(reports: Vec<Report>) -> Report {
     let mut merged = Report {
         version: REPORT_VERSION,
@@ -242,6 +243,7 @@ pub fn merge(reports: Vec<Report>) -> Report {
         finished_at: 0,
         findings: Vec::new(),
         attack_paths: Vec::new(),
+        baseline_hidden: None,
         applied_context: Vec::new(),
         suppressed: Vec::new(),
     };
@@ -259,6 +261,9 @@ pub fn merge(reports: Vec<Report>) -> Report {
         merged.targets.extend(r.targets);
         merged.findings.extend(r.findings);
         merged.attack_paths.extend(r.attack_paths);
+        if let Some(hidden) = r.baseline_hidden {
+            *merged.baseline_hidden.get_or_insert(0) += hidden;
+        }
         merged.applied_context.extend(r.applied_context);
         merged.suppressed.extend(r.suppressed);
     }

@@ -22,6 +22,7 @@ fn finding(area: Area, severity: Severity, status: Status) -> Finding {
         owasp: vec![],
         cvss: None,
         needs_root: false,
+        service: None,
     }
 }
 

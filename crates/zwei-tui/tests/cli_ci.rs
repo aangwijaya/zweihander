@@ -27,6 +27,7 @@ fn report(findings: Vec<Finding>) -> Report {
         finished_at: 1,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }
@@ -235,6 +236,8 @@ fn fail_on_with_baseline_exits_by_new_findings() {
     );
     let shown: Report = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!fails(&shown, Severity::Info));
+    assert_eq!(shown.baseline_hidden, Some(failed));
+    assert_eq!(scan().baseline_hidden, None, "no --baseline");
 
     // Empty baseline: everything is new → exit 1, output file still written.
     let empty = dir.0.join("empty.json");
@@ -259,6 +262,81 @@ fn fail_on_with_baseline_exits_by_new_findings() {
         serde_json::from_slice(&std::fs::read(&outfile).expect("output file written"))
             .expect("report");
     assert!(fails(&written, top));
+    assert_eq!(written.baseline_hidden, Some(0), "0 is recorded too");
+}
+
+#[test]
+fn baseline_records_how_many_findings_it_hid() {
+    let old = plain(Severity::High, "a.js", "old").fail();
+    let older = plain(Severity::Low, "b.js", "older").fail();
+    let new = plain(Severity::High, "c.js", "new").fail();
+    let mut r = report(vec![old.clone(), older.clone(), new.clone()]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![old])), 1);
+    assert_eq!(r.baseline_hidden, Some(1));
+    // A saved Report that a baseline already shortened (`--report` with
+    // `--baseline`) keeps what was hidden before.
+    assert_eq!(apply_baseline(&mut r, &report(vec![older])), 1);
+    assert_eq!(r.baseline_hidden, Some(2));
+    assert_eq!(apply_baseline(&mut r, &report(vec![])), 0);
+    assert_eq!(r.baseline_hidden, Some(2));
+    assert_eq!(r.findings, vec![new.clone()]);
+
+    let mut r = report(vec![new]);
+    assert_eq!(apply_baseline(&mut r, &report(vec![])), 0);
+    assert_eq!(r.baseline_hidden, Some(0));
+}
+
+#[test]
+fn merge_adds_up_what_baselines_hid() {
+    let hidden = |n: Option<usize>| {
+        let mut r = report(vec![]);
+        r.baseline_hidden = n;
+        r
+    };
+    let merged = |list: &[Option<usize>]| {
+        zwei_tui::scan::merge(list.iter().map(|n| hidden(*n)).collect()).baseline_hidden
+    };
+    assert_eq!(merged(&[None, None]), None);
+    assert_eq!(merged(&[None, Some(0)]), Some(0));
+    assert_eq!(merged(&[Some(2), None, Some(3)]), Some(5));
+}
+
+#[test]
+fn versions_1_to_3_open_and_version_4_exits_3() {
+    let dir = temp_dir();
+    let current = dir.0.join("current.json");
+    let mut report = scan();
+    assert_eq!(report.version, 3);
+    std::fs::write(&current, serde_json::to_string(&report).unwrap()).unwrap();
+    for version in 1..=4 {
+        report.version = version;
+        let file = dir.0.join(format!("v{version}.json"));
+        std::fs::write(&file, serde_json::to_string(&report).unwrap()).unwrap();
+        let as_report = run(&["--report", s(&file), "--format", "json"]);
+        let as_baseline = run(&[
+            "--report",
+            s(&current),
+            "--baseline",
+            s(&file),
+            "--format",
+            "json",
+        ]);
+        for out in [as_report, as_baseline] {
+            if version == 4 {
+                assert_eq!(out.status.code(), Some(3), "{out:?}");
+                assert!(out.stdout.is_empty(), "{out:?}");
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    err.contains("report version 4 is newer than supported version 3"),
+                    "{err}"
+                );
+            } else {
+                assert_eq!(out.status.code(), Some(0), "version {version}: {out:?}");
+                let shown: Report = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(shown.version, 3, "version {version}");
+            }
+        }
+    }
 }
 
 #[test]

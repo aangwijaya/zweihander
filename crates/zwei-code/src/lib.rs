@@ -36,6 +36,7 @@ pub mod rules;
 pub mod sanitize;
 pub mod secrets;
 pub mod select;
+mod service;
 pub mod suppress;
 #[cfg(feature = "fs")]
 pub mod walk;
@@ -573,6 +574,7 @@ pub(crate) fn scan_files_with_repo_root(
         finished_at,
         findings,
         attack_paths: Vec::new(),
+        baseline_hidden: None,
         applied_context: Vec::new(),
         suppressed,
     })

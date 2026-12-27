@@ -53,8 +53,8 @@ fn toml_section(toml: &str, section: &str) -> Option<Vec<String>> {
 }
 
 #[test]
-fn report_version_is_two() {
-    assert_eq!(zwei_core::REPORT_VERSION, 2);
+fn report_version_is_three() {
+    assert_eq!(zwei_core::REPORT_VERSION, 3);
 }
 
 #[test]

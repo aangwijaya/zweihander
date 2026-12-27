@@ -1,0 +1,11 @@
+postgres://app:FAKEpassword123@db.example.com:5432/shop
+postgresql://app:FAKEpassword123@db.example.com:6379/mysql
+POSTGRESQL://app:FAKEpassword123@db.example.com/shop
+mysql://app:FAKEpassword123@db.example.com/postgres
+mariadb://app:FAKEpassword123@db.example.com/shop
+mongodb://app:FAKEpassword123@db.example.com/shop
+mongodb+srv://app:FAKEpassword123@db.example.com/shop
+redis://app:FAKEpassword123@db.example.com/0
+rediss://app:FAKEpassword123@db.example.com/0
+amqp://app:FAKEpassword123@db.example.com/shop
+amqps://app:FAKEpassword123@db.example.com/shop

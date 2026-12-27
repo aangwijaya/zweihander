@@ -81,6 +81,7 @@ fn finding(i: usize, area: Area) -> Finding {
         owasp: vec![],
         cvss: None,
         needs_root: false,
+        service: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn report(findings: Vec<Finding>, target: Target) -> Report {
         finished_at: 2,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }

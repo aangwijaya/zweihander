@@ -401,6 +401,7 @@ fn saved_report(dir: &Dir, change: impl FnOnce(&mut Report)) -> PathBuf {
         finished_at: 2,
         findings: vec![finding],
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec!["con\u{1b}text".into()],
         suppressed: vec![],
     };

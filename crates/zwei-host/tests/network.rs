@@ -1523,6 +1523,132 @@ fn exposed_services_judges_sockets_by_owner_program() {
 }
 
 #[test]
+fn exposed_services_sets_the_service_for_a_known_owner_and_for_a_port_only() {
+    let cases: &[(u16, &str, Option<&str>)] = &[
+        (2375, "dockerd", Some("docker_api")),
+        (3306, "mariadbd", Some("mysql")),
+        (5432, "pgbouncer", Some("postgres")),
+        (6379, "valkey-server", Some("redis")),
+        (27017, "mongod", Some("mongodb")),
+        (9200, "opensearch", Some("elasticsearch")),
+        (11211, "memcached", Some("memcached")),
+        (11434, "ollama", Some("ollama")),
+        (2379, "etcd", None),
+        (23, "telnetd", None),
+        (5900, "Xvnc", None),
+        (8000, "", None),
+        (9000, "portainer", None),
+        (9443, "portainer", None),
+        (5050, "pgadmin4", None),
+    ];
+    for (i, (port, program, service)) in cases.iter().enumerate() {
+        let root = fixture_root(&format!("service-port-only-{i}"));
+        tcp_listener(&root, *port, 11_100);
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        let fails = fail_findings(&findings);
+        assert_eq!(fails.len(), 1, "{findings:#?}");
+        assert_eq!(fails[0].severity, Severity::Medium, "{port}");
+        assert_eq!(fails[0].service.as_deref(), *service, "port only {port}");
+
+        if program.is_empty() {
+            continue;
+        }
+        let root = fixture_root(&format!("service-owner-{i}"));
+        tcp_listener(&root, *port, 11_101);
+        add_owner(&root, 12_100, program, 1000, 11_101);
+        let findings = run("network.exposed_services", &root, nonroot_uid());
+        let fails = fail_findings(&findings);
+        assert_eq!(fails.len(), 1, "{findings:#?}");
+        assert_eq!(fails[0].severity, Severity::High, "{port}");
+        assert_eq!(fails[0].service.as_deref(), *service, "{program} {port}");
+    }
+
+    let root = fixture_root("service-memcached-udp");
+    udp_listener(&root, 11211, 11_102);
+    let findings = run("network.exposed_services", &root, nonroot_uid());
+    assert_eq!(
+        fail_findings(&findings)[0].service.as_deref(),
+        Some("memcached")
+    );
+
+    // Only a failed service Finding is about one service.
+    let safe = run_fixture("network.exposed_services", "exposed_safe");
+    assert!(safe.iter().all(|f| f.service.is_none()), "{safe:#?}");
+    let listeners = run_fixture("network.listeners", "exposed_vulnerable");
+    assert!(listeners.iter().all(|f| f.service.is_none()));
+}
+
+/// Fingerprints written by the code before the `service` field existed.
+#[test]
+fn exposed_services_fixtures_keep_their_fingerprints() {
+    let known: &[(&str, &str, Option<&str>, &str)] = &[
+        (
+            "exposed_vulnerable",
+            "udp 0.0.0.0:11211",
+            Some("memcached"),
+            "06e4fa6d7efff15466a3eaf2de97e7290379798fdb23991ecc1713583d57dced",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:2375",
+            Some("docker_api"),
+            "3979db1e4a318f656b7cc02b417cc1781babdb75e6a59cd692427cd957a3aa51",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:27017",
+            Some("mongodb"),
+            "6f12a2391ef6b6be3454cd821572bdc428b10fb8e02e539b3a69d59b96b6128a",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:9200",
+            Some("elasticsearch"),
+            "bdc03e7051ee9027f3a30e6ccb1197f2a7e0b1e10de936af1c7fdaf9152423e1",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:3306",
+            Some("mysql"),
+            "ecf55252bea5e654ca2211efbe37df1a2f24846394477c90774735ea6b11f67a",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:5432",
+            Some("postgres"),
+            "f8c4754bf58ebddea1dff73b4d9576004a42ef6e2c235c786b8660644e1dc263",
+        ),
+        (
+            "exposed_vulnerable",
+            "tcp 0.0.0.0:2379",
+            None,
+            "395c22011b1f4cce62043fb40c6c5038e03be5cb458646315fa79016d58e2dde",
+        ),
+        (
+            "ollama_vulnerable",
+            "tcp 0.0.0.0:11434",
+            Some("ollama"),
+            "9b46625330581061eb833c1668ce697c9b634ce6ab5406a414ab3db58f34c94f",
+        ),
+        (
+            "ollama_vulnerable_ipv6",
+            "tcp6 [::]:11434",
+            Some("ollama"),
+            "c3bc8cf2a79e82b7f2eb3ed9b052bb8d004c7a0221b66ade0df9305c11cb4c80",
+        ),
+    ];
+    for (name, endpoint, service, fingerprint) in known {
+        let findings = run_fixture("network.exposed_services", name);
+        let finding = findings
+            .iter()
+            .find(|f| f.evidence.iter().any(|e| e.starts_with(endpoint)))
+            .unwrap_or_else(|| panic!("{name} {endpoint}: {findings:#?}"));
+        assert_eq!(finding.fingerprint, *fingerprint, "{name} {endpoint}");
+        assert_eq!(finding.service.as_deref(), *service, "{name} {endpoint}");
+    }
+}
+
+#[test]
 fn exposed_services_recognizes_every_program_by_exe_and_by_name() {
     let cases: &[(u16, &str)] = &[
         (2375, "dockerd"),

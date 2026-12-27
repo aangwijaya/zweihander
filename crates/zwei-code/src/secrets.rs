@@ -21,7 +21,7 @@ use zwei_core::{Area, Category, Finding, Location};
 
 pub use crate::rules::Lang;
 use crate::rules::Rule;
-use crate::sanitize;
+use crate::{sanitize, service};
 
 /// Lines before and after a match searched for `not_pattern`.
 const NOT_PATTERN_WINDOW: usize = 20;
@@ -190,6 +190,9 @@ fn build(
     };
     if let Some(a) = &rule.assumption {
         b = b.assume(a);
+    }
+    if let Some(service) = service::of_match(&rule.id, whole.as_str()) {
+        b = b.service(service);
     }
     b.fail()
 }

@@ -281,6 +281,20 @@ fn jsonl_is_read_into_events_and_a_report() {
 }
 
 #[test]
+fn events_of_an_older_host_scanner_have_no_service() {
+    let old = fixture();
+    assert!(!old.contains("service\""), "the fixture is the old format");
+    let report = host::read_jsonl(old.as_bytes(), &mut |_| {}).unwrap();
+    assert_eq!(report.version, 3);
+    assert!(report.findings.iter().all(|f| f.service.is_none()));
+
+    let new = old.replacen("\"finding\":{", "\"finding\":{\"service\":\"postgres\",", 1);
+    let report = host::read_jsonl(new.as_bytes(), &mut |_| {}).unwrap();
+    assert_eq!(report.findings[0].service.as_deref(), Some("postgres"));
+    assert_eq!(report.findings[1].service, None);
+}
+
+#[test]
 fn jsonl_with_crlf_is_read() {
     let crlf = fixture().replace('\n', "\r\n");
     assert!(crlf.contains("}\r\n"));

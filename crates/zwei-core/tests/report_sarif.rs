@@ -22,6 +22,7 @@ fn report(findings: Vec<Finding>) -> Report {
         finished_at: 1,
         findings,
         attack_paths: vec![],
+        baseline_hidden: None,
         applied_context: vec![],
         suppressed: vec![],
     }

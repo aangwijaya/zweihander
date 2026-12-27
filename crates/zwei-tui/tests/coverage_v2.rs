@@ -173,7 +173,7 @@ fn code_repo() -> Tmp {
 fn a_clean_repo_is_complete() {
     let tmp = Tmp::repo();
     let report = tmp.json(&["code", "."]);
-    assert_eq!(report["version"], 2);
+    assert_eq!(report["version"], 3);
     assert_eq!(coverage(&report), complete(&[]));
     assert!(
         tmp.stdout(&["code", "."])
@@ -347,9 +347,13 @@ fn a_version_1_report_is_unknown() {
         let file = tmp.save(name, &value.to_string());
         let file = file.to_str().unwrap();
         let report = tmp.json(&["--report", file]);
-        assert_eq!(report["version"], 2, "{name}");
+        assert_eq!(report["version"], 3, "{name}");
         assert_eq!(codebase(&report)["files_scanned"], 2, "{name}");
-        assert_eq!(report["findings"], version_1()["findings"], "{name}");
+        let mut findings = version_1()["findings"].clone();
+        for finding in findings.as_array_mut().unwrap() {
+            finding["service"] = Value::Null;
+        }
+        assert_eq!(report["findings"], findings, "{name}");
         assert_eq!(
             coverage(&report),
             expected("unknown", &[], (false, false), json!([])),
@@ -403,11 +407,11 @@ fn failed(report: &Value) -> Vec<String> {
 }
 
 #[test]
-fn version_3_and_broken_json_are_exit_3() {
+fn version_4_and_broken_json_are_exit_3() {
     let tmp = Tmp::repo();
     let mut newer = version_1();
-    newer["version"] = json!(3);
-    let newer = tmp.save("v3.json", &newer.to_string());
+    newer["version"] = json!(4);
+    let newer = tmp.save("v4.json", &newer.to_string());
     let broken = tmp.save("broken.json", "{\"version\": 2,");
     for file in [&newer, &broken] {
         let file = file.to_str().unwrap();
@@ -419,19 +423,19 @@ fn version_3_and_broken_json_are_exit_3() {
     let out = tmp.zwei(&["--report", newer.to_str().unwrap()]);
     let message = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        message.contains("newer than supported version 2"),
+        message.contains("newer than supported version 3"),
         "{message}"
     );
 }
 
 #[test]
-fn a_version_2_report_survives_unchanged() {
+fn a_current_report_survives_unchanged() {
     let tmp = code_repo();
     tmp.write("latin.py", LATIN1);
     tmp.write("a.bin", b"\0");
     let written = tmp.json(&["code", "."]);
     assert_eq!(coverage(&written)["state"], "partial");
-    let file = tmp.save("v2.json", &written.to_string());
+    let file = tmp.save("saved.json", &written.to_string());
     assert_eq!(tmp.json(&["--report", file.to_str().unwrap()]), written);
 }
 
