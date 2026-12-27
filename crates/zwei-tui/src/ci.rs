@@ -23,6 +23,18 @@ pub fn apply_baseline(report: &mut Report, baseline: &Report) -> usize {
         .findings
         .retain(|f| !(f.status == Status::Fail && known.contains(f.fingerprint.as_str())));
     let hidden = before - report.findings.len();
+    let remaining: HashSet<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.status == Status::Fail)
+        .map(|f| f.fingerprint.clone())
+        .collect();
+    report.attack_paths.retain(|path| {
+        path.steps
+            .iter()
+            .flat_map(|step| step.fingerprints.iter())
+            .any(|fingerprint| remaining.contains(fingerprint))
+    });
     *report.baseline_hidden.get_or_insert(0) += hidden;
     hidden
 }

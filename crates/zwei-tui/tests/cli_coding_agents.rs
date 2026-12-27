@@ -129,6 +129,8 @@ fn five_coding_agents_each_with_a_trifecta() {
         .filter(|f| f.rule_id == "coding_agents.lethal_trifecta")
         .count();
     assert_eq!(trifectas, 5);
+    let paths: Vec<&str> = report.attack_paths.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(paths, ["content_to_credentials:developer"]);
     let value: serde_json::Value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["targets"][0]["kind"], "coding_agents");
 }

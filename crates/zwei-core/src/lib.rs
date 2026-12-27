@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 /// Assumptions of an [`AttackPath`].
 pub const REPORT_VERSION: u32 = 3;
 
+pub mod attack;
 pub mod command;
 pub mod coverage;
 pub mod exposure;

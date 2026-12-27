@@ -247,6 +247,8 @@ pub fn run(command: &Command, machine: &host::Machine) -> Option<u8> {
         Mode::Report { file } => (Some(scan::read_report(file).ok()?), None),
         Mode::Code { path } => (None, std::fs::canonicalize(path).ok().map(os::plain)),
         Mode::CodingAgents | Mode::Host => (None, None),
+        // Text only; `wants_tui` says so before this runs.
+        Mode::Paths { .. } => return None,
         Mode::Default => {
             let here = Path::new(".");
             let root = scan::in_git_repo(here)
@@ -405,7 +407,7 @@ impl<'a> Live<'a> {
             HostScan::Ready(run) => jobs.push(Job::host(run.clone(), &self.sudo)),
         }
         match &command.mode {
-            Mode::Report { .. } => return,
+            Mode::Report { .. } | Mode::Paths { .. } => return,
             Mode::Host => {}
             Mode::Code { path } => match code(path, command.rules.as_deref()) {
                 Ok(job) => jobs.push(job),

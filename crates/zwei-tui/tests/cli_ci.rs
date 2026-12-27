@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zwei_core::fingerprint::Matched;
 use zwei_core::{
-    Area, Category, Exposure, Finding, Location, REPORT_VERSION, Report, Severity, Target,
+    Area, AttackPath, AttackStep, Category, Confidence, Exposure, Finding, Location,
+    REPORT_VERSION, Report, Severity, Target,
 };
 use zwei_tui::ci::{apply_baseline, fails};
 
@@ -72,6 +73,48 @@ fn baseline_pass_then_fail_is_still_reported() {
     let mut r = report(vec![now_fail.clone()]);
     assert_eq!(apply_baseline(&mut r, &report(vec![was_pass])), 0);
     assert_eq!(r.findings, vec![now_fail]);
+}
+
+#[test]
+fn baseline_keeps_only_paths_with_a_new_finding() {
+    let old = plain(Severity::High, "a.js", "old").fail();
+    let new = plain(Severity::High, "b.js", "new").fail();
+    let path = |id: &str, fingerprints: Vec<String>| AttackPath {
+        id: id.into(),
+        entry: Exposure::Internet,
+        target_asset: "db".into(),
+        title: "path".into(),
+        attacker: "attacker".into(),
+        missing_control: "control".into(),
+        impact: "impact".into(),
+        steps: vec![AttackStep {
+            fingerprints,
+            gains: "g".into(),
+            technique: "T1".into(),
+            text: "step".into(),
+        }],
+        score: 1,
+        confidence: Confidence::High,
+        break_here: "break".into(),
+        assumptions: vec![],
+        needs_manual_pentest: false,
+    };
+    let mut r = report(vec![old.clone(), new.clone()]);
+    r.attack_paths = vec![
+        path("all-old", vec![old.fingerprint.clone()]),
+        path(
+            "has-new",
+            vec![old.fingerprint.clone(), new.fingerprint.clone()],
+        ),
+    ];
+    assert_eq!(apply_baseline(&mut r, &report(vec![old])), 1);
+    assert_eq!(
+        r.attack_paths
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["has-new"]
+    );
 }
 
 #[test]

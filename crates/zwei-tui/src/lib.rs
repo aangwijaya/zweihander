@@ -81,6 +81,7 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
     let mut incomplete = false;
     let mut report = match &command.mode {
         Mode::Report { file } => scan::read_report(file)?,
+        Mode::Paths { files } => scan::join_paths(files, command.lang)?,
         Mode::Code { path } => scan::scan_code(
             path,
             command.lang,
@@ -101,13 +102,12 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
                 )?);
             }
             let here = Path::new(".");
+            let mut context = context::Context::default();
             if scan::in_git_repo(here) {
-                reports.push(scan::scan_code(
-                    here,
-                    command.lang,
-                    command.allow_root,
-                    None,
-                )?);
+                let (code, of_repo) =
+                    scan::scan_code_with(here, command.lang, command.allow_root, None)?;
+                context = of_repo;
+                reports.push(code);
             }
             match default_host(command, machine) {
                 Ok(report) => reports.extend(report),
@@ -116,7 +116,7 @@ fn run_text(command: &Command, machine: &host::Machine) -> Result<u8, Failure> {
                     incomplete = true;
                 }
             }
-            scan::merge(reports)
+            scan::combine(reports, &context, command.lang)
         }
     };
 

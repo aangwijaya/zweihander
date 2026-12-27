@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use crate::attack::{SHOWN_FINDINGS, SHOWN_PATHS, evidence_place, questions, supporting};
 use crate::coverage::not_checked;
 use crate::summary::{
     EXPOSURES, SEVERITIES, area_name, display_order, matrix, scores, top_outside,
@@ -125,6 +126,9 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
         }
     }
 
+    attack_paths_section(&mut out, report, &t);
+    questions_section(&mut out, report, &t);
+
     // Skipped and info.
     let _ = writeln!(out, "## {}\n", t.skipped_info);
     let mut rest: Vec<&Finding> = report
@@ -188,6 +192,99 @@ pub fn to_markdown(report: &Report, lang: Lang) -> String {
     let _ = writeln!(out, "## {}\n", t.notes);
     let _ = writeln!(out, "{}", t.closing);
     out
+}
+
+fn attack_paths_section(out: &mut String, report: &Report, t: &Words) {
+    if report.attack_paths.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "## {}\n", t.attack_paths);
+    let _ = writeln!(out, "{}\n", prose(t.paths_disclaimer));
+    for (index, path) in report.attack_paths.iter().take(SHOWN_PATHS).enumerate() {
+        let _ = writeln!(out, "### {}. {}\n", index + 1, prose(&path.title));
+        let _ = writeln!(out, "- {}: {}", t.attack_path, code(&path.id));
+        let _ = writeln!(out, "- {}: {}", t.score, path.score);
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            t.confidence,
+            confidence_name(path.confidence)
+        );
+        let _ = writeln!(out, "- {}: {}", t.attacker, prose(&path.attacker));
+        let _ = writeln!(out, "- {}:", t.steps);
+        for step in &path.steps {
+            let _ = writeln!(out, "  - {}", prose(&step.text));
+            let _ = writeln!(
+                out,
+                "    - {}: {}, {}: {}",
+                t.technique,
+                code(&step.technique),
+                t.gains,
+                code(&step.gains)
+            );
+            for fingerprint in step.fingerprints.iter().take(SHOWN_FINDINGS) {
+                match supporting(report, path, fingerprint) {
+                    Some(finding) => {
+                        let place = location_inline(finding)
+                            .or_else(|| evidence_place(finding).map(code))
+                            .unwrap_or_else(|| t.no_location.to_string());
+                        let _ = writeln!(out, "    - {} — {}", prose(&finding.title), place);
+                    }
+                    None => {
+                        let _ = writeln!(out, "    - {}", prose(t.hidden_by_baseline));
+                    }
+                }
+            }
+            let more = step.fingerprints.len().saturating_sub(SHOWN_FINDINGS);
+            if more > 0 {
+                let _ = writeln!(out, "    - {} {more} {}", t.and, t.more);
+            }
+        }
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            t.missing_control,
+            prose(&path.missing_control)
+        );
+        let _ = writeln!(out, "- {}: {}", t.impact, prose(&path.impact));
+        let _ = writeln!(out, "- {}: {}", t.break_here, prose(&path.break_here));
+        if !path.assumptions.is_empty() {
+            let _ = writeln!(out, "- {}:", t.assumptions);
+            for assumption in &path.assumptions {
+                let _ = writeln!(out, "  - {}", code(assumption));
+            }
+        }
+        out.push('\n');
+    }
+    let more = report.attack_paths.len().saturating_sub(SHOWN_PATHS);
+    if more > 0 {
+        let _ = writeln!(out, "{} {more} {}\n", t.and, t.more);
+    }
+}
+
+fn questions_section(out: &mut String, report: &Report, t: &Words) {
+    let questions = questions(report, t.lang);
+    if questions.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "## {}\n", t.questions);
+    for question in questions {
+        let setting = match question.setting {
+            Some(name) => format!("; {}: {} (zwei.toml)", t.setting, code(name)),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "- {} — {}: {} ({} {}{})",
+            prose(&question.text),
+            t.assumption_label,
+            code(&question.assumption),
+            question.count,
+            t.dependents,
+            setting
+        );
+    }
+    out.push('\n');
 }
 
 fn finding_block(out: &mut String, f: &Finding, t: &Words) {
@@ -414,6 +511,24 @@ struct Words {
     info: &'static str,
     reason: &'static str,
     source: &'static str,
+    attack_paths: &'static str,
+    paths_disclaimer: &'static str,
+    attack_path: &'static str,
+    score: &'static str,
+    attacker: &'static str,
+    steps: &'static str,
+    technique: &'static str,
+    gains: &'static str,
+    missing_control: &'static str,
+    impact: &'static str,
+    break_here: &'static str,
+    hidden_by_baseline: &'static str,
+    and: &'static str,
+    more: &'static str,
+    questions: &'static str,
+    assumption_label: &'static str,
+    dependents: &'static str,
+    setting: &'static str,
 }
 
 impl Words {
@@ -457,6 +572,24 @@ impl Words {
                 info: "Info",
                 reason: "reason",
                 source: "source",
+                attack_paths: "Attack paths",
+                paths_disclaimer: "Attack paths are conclusions from Findings, not proof of an attack.",
+                attack_path: "Attack Path",
+                score: "Score",
+                attacker: "Attacker",
+                steps: "Steps",
+                technique: "Technique",
+                gains: "Gains",
+                missing_control: "Missing control",
+                impact: "Impact",
+                break_here: "Break here",
+                hidden_by_baseline: "hidden by baseline",
+                and: "and",
+                more: "more",
+                questions: "Questions for the owner",
+                assumption_label: "Assumption",
+                dependents: "depend on it",
+                setting: "setting",
             },
             Lang::Id => Words {
                 lang,
@@ -496,6 +629,24 @@ impl Words {
                 info: "Info",
                 reason: "alasan",
                 source: "sumber",
+                attack_paths: "Jalur serangan",
+                paths_disclaimer: "Jalur serangan adalah kesimpulan dari Finding, bukan bukti serangan.",
+                attack_path: "Attack Path",
+                score: "Skor",
+                attacker: "Penyerang",
+                steps: "Langkah",
+                technique: "Teknik",
+                gains: "Gains",
+                missing_control: "Kontrol yang hilang",
+                impact: "Dampak",
+                break_here: "Putus di sini",
+                hidden_by_baseline: "disembunyikan baseline",
+                and: "dan",
+                more: "lainnya",
+                questions: "Pertanyaan untuk pemilik",
+                assumption_label: "Assumption",
+                dependents: "bergantung padanya",
+                setting: "setelan",
             },
         }
     }

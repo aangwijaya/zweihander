@@ -33,9 +33,9 @@ use zwei_core::{Confidence, Exposure, Report, Severity};
 pub const MAX_BYTES: u64 = 64 * 1024;
 
 /// The Assumption every `secrets` Rule adds by default.
-pub const REPO_IS_PUBLIC: &str = "repo is public";
+pub use zwei_core::attack::REPO_IS_PUBLIC;
 /// The Assumption a repo-host Attack Path adds when `runs_this_repo` is unset.
-pub const RUNS_THIS_REPO_ASSUMPTION: &str = "this repo runs on this host";
+pub use zwei_core::attack::RUNS_THIS_REPO as RUNS_THIS_REPO_ASSUMPTION;
 /// Recorded in `Report.applied_context` when `repo_visibility = "private"`.
 pub const APPLIED_PRIVATE: &str = "repo_visibility = private (zwei.toml)";
 /// Recorded in `Report.applied_context` when `crypto_lifetime = "long"`.
