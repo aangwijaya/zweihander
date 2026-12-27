@@ -1541,6 +1541,180 @@ fn default_credential_fixtures_give_the_same_result_with_crlf() {
     }
 }
 
+#[test]
+fn default_credentials_flags_defaults_behind_compose_variables() {
+    let vulnerable = [
+        (
+            "docker-compose.vulnerable-postgres-compose-fallback.yml",
+            "postgres",
+            "…(8)",
+        ),
+        (
+            "docker-compose.vulnerable-mysql-root-compose-fallback.yml",
+            "root",
+            "…(4)",
+        ),
+        (
+            "docker-compose.vulnerable-grafana-compose-fallback.yml",
+            "admin",
+            "…(5)",
+        ),
+        (
+            "docker-compose.vulnerable-minio-compose-fallback.yml",
+            "minioadmin",
+            "…(10)",
+        ),
+        (
+            "docker-compose.vulnerable-mongo-compose-nested-fallback.yml",
+            "example",
+            "…(7)",
+        ),
+    ];
+    for (name, password, masked) in vulnerable {
+        let found = scan_fixture("default_credentials", name, "docker-compose.yml");
+        let hits = of_rule(&found, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-1393".to_string()], "{name}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name}"
+        );
+        assert_eq!(f.evidence, vec![masked.to_string()], "{name}");
+        let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+        assert!(
+            snippet.contains(masked),
+            "{name}: snippet does not mask: {snippet:?}"
+        );
+        assert!(
+            !snippet.contains(password),
+            "{name}: snippet leaks {password:?}: {snippet:?}"
+        );
+        assert!(
+            !f.evidence.iter().any(|line| line.contains(password)),
+            "{name}: evidence leaks {password:?}: {:?}",
+            f.evidence
+        );
+    }
+}
+
+#[test]
+fn default_credentials_ignores_safe_compose_variables() {
+    let found = scan_fixture(
+        "default_credentials",
+        "docker-compose.safe-compose-variables.yml",
+        "docker-compose.yml",
+    );
+    assert!(
+        of_rule(&found, DEFAULT_CREDENTIALS).is_empty(),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn default_credentials_compose_fallback_fingerprint_matches_plain_form() {
+    let path = "docker-compose.yml";
+    let cases = [
+        (
+            "POSTGRES_PASSWORD: ${DB_PASS:-postgres} # FAKE",
+            "POSTGRES_PASSWORD: postgres # FAKE",
+            "postgres",
+            "…(8)",
+        ),
+        (
+            "MYSQL_ROOT_PASSWORD: \"${DB_PASS-root}\" # FAKE",
+            "MYSQL_ROOT_PASSWORD: \"root\" # FAKE",
+            "root",
+            "…(4)",
+        ),
+        (
+            "- GF_SECURITY_ADMIN_PASSWORD=${GF_PASS:-admin} # FAKE",
+            "- GF_SECURITY_ADMIN_PASSWORD=admin # FAKE",
+            "admin",
+            "…(5)",
+        ),
+        (
+            "- \"MINIO_ROOT_PASSWORD=${MINIO_PASS:-minioadmin}\" # FAKE",
+            "- MINIO_ROOT_PASSWORD=minioadmin # FAKE",
+            "minioadmin",
+            "…(10)",
+        ),
+        (
+            "MONGO_INITDB_ROOT_PASSWORD: ${A:-${B:-example}} # FAKE",
+            "MONGO_INITDB_ROOT_PASSWORD: example # FAKE",
+            "example",
+            "…(7)",
+        ),
+    ];
+    for (variable, plain, password, masked) in cases {
+        let text = format!(
+            "services:\n  var:\n    environment:\n      {variable}\n  plain:\n    environment:\n      {plain}\n"
+        );
+        let report = scan_report(&[(path.to_string(), text)]);
+        let hits = of_rule(&report.findings, DEFAULT_CREDENTIALS);
+        assert_eq!(hits.len(), 2, "{variable}: {:#?}", report.findings);
+        let expected = fingerprint::code(DEFAULT_CREDENTIALS, path, Matched::Secret(password));
+        for f in &hits {
+            assert_eq!(f.fingerprint, expected, "{variable}: {f:#?}");
+            assert_eq!(f.evidence, vec![masked.to_string()], "{variable}: {f:#?}");
+            let snippet = f.location.as_ref().expect("location").snippet.join("\n");
+            assert!(
+                snippet.contains(masked),
+                "{variable}: snippet does not mask: {snippet:?}"
+            );
+            assert!(
+                !snippet.contains(password),
+                "{variable}: snippet leaks {password:?}: {snippet:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compose_auth_disabled_flags_trust_off_behind_compose_variables() {
+    let vulnerable = [
+        "docker-compose.vulnerable-postgres-trust-compose-fallback.yml",
+        "docker-compose.vulnerable-postgres-trust-list-fallback.yml",
+        "docker-compose.vulnerable-elasticsearch-compose-fallback.yml",
+        "docker-compose.vulnerable-mysql-empty-compose-nested-fallback.yml",
+    ];
+    for name in vulnerable {
+        let found = scan_fixture("compose_auth_disabled", name, "docker-compose.yml");
+        let hits = of_rule(&found, COMPOSE_AUTH_DISABLED);
+        assert_eq!(hits.len(), 1, "{name}: {found:#?}");
+        let f = hits[0];
+        assert_eq!(f.severity, Severity::High, "{name}");
+        assert_eq!(f.confidence, Confidence::Medium, "{name}");
+        assert_eq!(f.exposure, Exposure::Internet, "{name}");
+        assert_eq!(f.cwe, vec!["CWE-306".to_string()], "{name}");
+        assert_eq!(
+            f.assumptions,
+            vec!["the service port is reachable from the network".to_string()],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn compose_auth_disabled_ignores_safe_compose_variables() {
+    let safe = [
+        "docker-compose.safe-postgres-auth-compose-variables.yml",
+        "docker-compose.safe-elasticsearch-compose-variables.yml",
+        "docker-compose.safe-mysql-empty-compose-variables.yml",
+    ];
+    for name in safe {
+        let found = scan_fixture("compose_auth_disabled", name, "docker-compose.yml");
+        assert!(
+            of_rule(&found, COMPOSE_AUTH_DISABLED).is_empty(),
+            "{name}: {found:#?}"
+        );
+    }
+}
+
 fn scan_report(files: &[(String, String)]) -> Report {
     let target = Target::Codebase {
         path: ".".into(),
