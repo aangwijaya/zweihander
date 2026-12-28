@@ -3,11 +3,11 @@
 Aturan kerja untuk setiap Coding Agent di repo ini. OpenCode membaca file ini langsung, dan Claude Code membacanya lewat `CLAUDE.md` yang mengimpornya. Jadi hanya ada satu sumber aturan.
 
 Spesifikasi lengkap: docs/SPEC.md. Itu sumber kebenaran; tanyakan dulu sebelum menyimpang.
-Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasannya). Pakai istilah dari GLOSSARY.md persis di kode, komentar, dan dokumen. Jangan pakai kata "agent" tanpa keterangan: yang ada hanya Coding Agent, Agentic App, dan Host Scanner.
+Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasannya). Pakai istilah dari GLOSSARY.md persis di kode, komentar, dan dokumen. Jangan pakai kata "agent" tanpa keterangan: yang ada hanya Coding Agent, Agentic App, Host Scanner, dan Web Scanner.
 
 ## Aturan
 - Kerjakan per milestone sesuai bagian "Rilis dan milestone" di SPEC. Selesaikan acceptance criteria-nya sebelum lanjut. Jangan mulai v0.2 sebelum v0.1 dipakai di lingkungan nyata.
-- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012, ADR 0013, ADR 0014): kerjakan hanya M1–M6, M6W (versi web), M7, M7W (Windows native, hanya Area Code), M7A (satu perintah `zwei` untuk semua Area), M7B (Rule offline), lalu M7P (jalur serangan tanpa jaringan), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda atau M8–M17 tanpa persetujuan user.
+- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012, ADR 0013, ADR 0014, ADR 0015): kerjakan hanya M1–M6, M6W (versi web), M7, M7W (Windows native, hanya Area Code), M7A (satu perintah `zwei` untuk semua Area), M7B (Rule offline), M7P (jalur serangan tanpa jaringan), lalu M9 (web pasif), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda, M8, atau M10–M17 tanpa persetujuan user.
 - Setiap milestone: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test.
 - #![forbid(unsafe_code)] di semua crate (dicek oleh `workspace_policy.rs`).
 - Tidak ada jaringan kecuali diminta user: tanpa telemetri, tanpa cek update (ADR 0007).
@@ -43,11 +43,12 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 - File kredensial hanya dicek ada/tidaknya dan permission-nya; isinya tidak pernah dibaca.
 - Setting yang tersimpan di SQLite = skipped, jangan ditebak.
 
-## Web (zwei-web)
-- Tidak ada request ke Target sebelum Scope dimuat dan domain publik menjadi Verified Target.
+## Web Scanner (zwei-web)
+- Program terpisah: crate jaringan hanya boleh ada di zwei-web, tidak pernah di zwei (ADR 0015, dicek oleh `workspace_policy.rs`). `zwei web` hanya menjalankan zwei-web di folder yang sama dan dengan versi yang sama.
+- Tidak ada request ke Target sebelum Scope dimuat dan domain publik menjadi Verified Target, kecuali ke file token `/.well-known/zwei-verify.txt`.
 - Rate limit, circuit breaker, dan audit log tidak boleh bisa dimatikan.
 - Tidak ada request ke project BaaS tanpa token verifikasi di dalam project itu (ADR 0005).
-- Test hanya terhadap testbed/ (docker-compose lokal), tidak pernah ke situs publik.
+- Test hanya terhadap server uji Rust di 127.0.0.1 (crates/zwei-web/tests/lab/), tidak pernah ke situs publik.
 - Tanpa eksploitasi, brute-force login, atau DoS. Metode tulis hanya ke target staging dengan --allow-write.
 - Token API dari environment variable, tidak pernah dari argumen CLI atau ditulis ke laporan.
 - Jalur serangan hanya dari aturan di rules/attack-paths.toml. Probe aktif hanya ke target staging dengan --active-probes; tanpa reverse shell, eksekusi kode, cracking, atau pengambilan data.

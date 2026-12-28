@@ -42,7 +42,7 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 | Code | repo aplikasi | user biasa, menolak root | Secrets, Client exposure, Config, AI leak, LLM App · Cost (v0.2) · Auth, Crypto, Injection, Dependencies, Supply chain (v0.3) | v0.1 |
 | Coding Agents | config Coding Agent di home | user biasa (home sendiri); root lewat Host Scanner untuk semua user (v0.3) | Inventory, Sandbox, Permissions, MCP, Hooks, Credentials, Lethal Trifecta | v0.1 |
 | Host | satu server Linux | root (Rule yang butuh root di-skip kalau tidak) | Accounts, SSH, Filesystem, Network, Kernel, Firewall, Deploy | v0.2 |
-| Web | aplikasi yang berjalan di **Verified Target** | user biasa, menolak root | Headers, TLS, Exposed files, Recon, BaaS (v0.2) · API, Injection lewat Probe aktif (v0.4) | v0.2 |
+| Web | aplikasi yang berjalan di **Verified Target** | user biasa, menolak root | Headers, TLS, Exposed files, Secrets di bundle, BaaS (M9) · Recon (setelah M9) · API, Injection lewat Probe aktif (M15–M17) | M9 |
 | Cloud Account | setting budget dan batas pemakaian di akun provider | user biasa, token read-only | Cost | v0.3 |
 
 **Hardening Score** hanya dihitung untuk Area yang punya Rule lulus/gagal, yaitu Host dan Coding Agents. Area Code dan Web hanya menghasilkan temuan gagal, jadi tidak punya skor.
@@ -53,8 +53,8 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 ┌──────────────────────────── zwei (TUI + CLI, user biasa) ────────────────────────────┐
 │  zwei-code (repo) ──────────┐                                                        │
 │  zwei-coding-agent (home) ──┤                                                        │
-│  zwei-web (Scope, v0.2) ────┼─► ScanEvent ─► Report ─► [context] zwei.toml ─► TUI / ekspor
-│  zwei-cloud (token, v0.3) ──┘                                ▲                       │
+│  zwei-web (spawn, M9) ──────┼─► ScanEvent ─► Report ─► [context] zwei.toml ─► TUI / ekspor
+│  zwei-cloud (spawn, v0.3) ──┘                                ▲                       │
 └──────────────────────────────────────────────────────────────┼───────────────────────┘
         spawn, stdout JSONL                                     │
         ├─ lokal: sudo -n /usr/local/bin/zwei-host scan --format jsonl
@@ -62,6 +62,8 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
                                 ▼
                  zwei-host (root, read-only, tanpa jaringan)
 ```
+
+`zwei-web` juga program terpisah (M9, [ADR 0015](adr/0015-web-scanner-program-terpisah.md)). `zwei web` menjalankannya sebagai user yang sama dan membaca JSON Lines dari stdout-nya. Hanya `zwei-web` di folder yang sama dengan `zwei` dan dengan versi yang sama yang dipakai, tidak pernah lewat `$PATH`; selain itu `zwei web` berhenti dengan exit code 3 dan cara memasangnya. `zwei` sendiri tidak memuat crate jaringan (dicek oleh `workspace_policy.rs`).
 
 Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root kecuali dengan `--allow-root`, karena repo dan konten yang dipindai harus dianggap tidak tepercaya. `zwei` dan Host Scanner bicara lewat stdout berformat JSON Lines, bukan lewat socket atau port.
 
@@ -71,8 +73,8 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 | `zwei-code` | — (library) | user biasa | Area Code |
 | `zwei-coding-agent` | — (library) | user biasa, atau root di dalam Host Scanner | Area Coding Agents |
 | `zwei-host` | `zwei-host` | root (atau user, dengan Rule yang di-skip) | Area Host; v0.3 juga Coding Agents untuk semua user. Tanpa jaringan |
-| `zwei-web` | — (library) | user biasa | Area Web; hanya ke Target di Scope |
-| `zwei-cloud` | — (library, v0.3) | user biasa | Area Cloud Account; hanya dengan token read-only |
+| `zwei-web` | `zwei-web` | user biasa | **Web Scanner**: Area Web, hanya ke Target di Scope. Satu-satunya program yang memuat crate jaringan sejak M9 |
+| `zwei-cloud` | program terpisah (v0.3, seperti `zwei-web`) | user biasa | Area Cloud Account; hanya dengan token read-only |
 | `zwei-tui` | `zwei` | user biasa | TUI, CLI, ekspor, penerapan `zwei.toml` |
 
 **Alur `zwei` (default, v0.1)**
@@ -288,12 +290,12 @@ crypto_lifetime = "long"        # short | long; tanpa nilai = short (lihat Kesia
 cloud_firewall = true           # port non-loopback diblokir firewall cloud
 runs_this_repo = true           # M7P: repo ini berjalan di host ini; false = jangan rangkai keduanya
 
-[scope]                         # pengganti zwei-scope.toml (v0.2)
+[scope]                         # M9
 contact = "security@contoh.id"
 permission_ref = "izin tertulis 2026-12-01"
 rate_limit = 5                  # request per detik
 concurrency = 4
-window = "Mon-Fri 01:00-05:00 Asia/Jakarta"
+window = "Mon-Fri 01:00-05:00 Asia/Jakarta"   # setelah M9; sampai itu ditolak, bukan diabaikan
 
 [[scope.target]]
 url = "https://staging.contoh.id"
@@ -480,7 +482,7 @@ Zweihander mencari pola yang bisa membuat tagihan cloud atau API AI membengkak t
 
 | Area | Rule | Rilis |
 | --- | --- | --- |
-| Web | TLS 1.3 tanpa `X25519MLKEM768`; tipe kunci sertifikat | v0.2 |
+| Web | TLS 1.3 tanpa `X25519MLKEM768`; tipe kunci sertifikat | M9 |
 | Host | `ssh.config` → `KexAlgorithms`; `ssh.host_keys` | v0.2 |
 | Coding Agents | Kunci SSH developer bertipe RSA (Info) | v0.2 |
 | Code | Config TLS dengan daftar grup eksplisit tanpa `X25519MLKEM768` (Node `ecdhCurve`, Go `CurvePreferences`, Python `set_ecdh_curve`, nginx `ssl_ecdh_curve`) = Low; library secp256k1 (`k256`, `secp256k1`, `@noble/curves/secp256k1`, `@noble/secp256k1`, `elliptic`, `coincurve`, `ecdsa` dengan `SECP256k1`, `btcec`) = Info dengan teks wallet; pembuatan kunci RSA atau EC (`generateKeyPair`, `ecdsa.GenerateKey`, `rsa.GenerateKey`, `ec.generate_private_key`, `rsa.generate_private_key`) = Info (kategori Crypto) | v0.1 (M6) |
@@ -564,14 +566,17 @@ Zweihander Web menguji aplikasi yang sedang berjalan dari luar, lewat jaringan (
 
 **Otorisasi dan Scope (wajib sebelum request pertama)**
 
-- Scope ditulis di bagian `[scope]` di `zwei.toml`: host/URL/CIDR, label `production` atau `staging`, jendela waktu, batas kecepatan, kontak penanggung jawab, dan referensi izin tertulis.
-- Domain publik harus menjadi **Verified Target**: DNS TXT `_zwei-verify.<domain>` atau file `/.well-known/zwei-verify.txt` berisi token dari `zwei web init`. Tanpa verifikasi, scan ditolak. Pengecualian hanya untuk `localhost`, IP privat, dan `*.test`/`*.localhost`.
-- Batas default: 5 request/detik, konkurensi 4, `User-Agent: zweihander/<versi> (+kontak)`. Scan berhenti otomatis kalau menerima banyak `429` atau error 5xx melebihi 20%.
-- Setiap request dicatat ke audit log JSONL sebagai bukti apa saja yang dilakukan.
-- Dua mode: `passive` (v0.2, default; hanya request baca ke URL di Scope plus daftar path pendek) dan `active` (v0.4, opt-in; adapter tool eksternal dan API auditor).
+- Scope ditulis di bagian `[scope]` di `zwei.toml`: URL, label `production` atau `staging`, batas kecepatan, kontak penanggung jawab, dan referensi izin tertulis. CIDR dan jendela waktu menyusul setelah M9.
+- Domain publik harus menjadi **Verified Target**: file `/.well-known/zwei-verify.txt` berisi token dari `zwei web init`; DNS TXT `_zwei-verify.<domain>` menyusul setelah M9. Token diperiksa di awal setiap scan, dan permintaan ke file itu satu-satunya yang boleh terkirim sebelum terbukti. Tanpa verifikasi, scan ditolak dengan exit code 2. Pengecualian hanya untuk `localhost`, IP privat, dan `*.test`/`*.localhost` yang mengarah ke IP loopback atau privat.
+- Alamat IP setiap host diambil satu kali dan dipakai sampai scan selesai. Nama publik yang mengarah ke IP loopback, link-local, atau privat ditolak. Pengalihan ke host di luar Scope dicatat dan tidak diikuti.
+- Batas default sekaligus batas tertinggi di mode passive: 5 request/detik, konkurensi 4 (`zwei.toml` hanya bisa menurunkannya), `User-Agent: zweihander/<versi> (+kontak)`. Scan berhenti otomatis kalau menerima banyak `429` atau error 5xx melebihi 20%.
+- Setiap request dicatat ke audit log JSONL di folder state user, tidak pernah di repo, sebagai bukti apa saja yang dilakukan: waktu, metode, URL tanpa query, dan status, tanpa isi jawaban. Kalau log tidak bisa ditulis, scan tidak dimulai.
+- Jawaban dibaca paling banyak 1 MiB (bundle JS 5 MiB) dan 10 detik, dihitung setelah dekompresi.
+- Isi file yang terekspos tidak pernah disimpan. Untuk `/.env` hanya nama key yang ditulis.
+- Dua mode: `passive` (M9, default; hanya `GET` dan `HEAD` ke URL di Scope plus daftar path pendek) dan `active` (M15–M17, opt-in; adapter tool eksternal dan API auditor).
 - Tidak ada eksploitasi, brute-force login, payload yang mengubah data, atau uji beban/DoS. Scan tanpa izin ke sistem orang lain bisa melanggar ketentuan akses ilegal di UU ITE, dan README harus menyatakan ini.
 
-**Pemeriksaan pasif (v0.2, ditulis di Rust)**
+**Pemeriksaan pasif (M9, ditulis di Rust)**
 
 | Kategori | Pemeriksaan | Severity |
 | --- | --- | --- |
@@ -579,10 +584,10 @@ Zweihander Web menguji aplikasi yang sedang berjalan dari luar, lewat jaringan (
 | Headers (cookie) | `Set-Cookie` mirip cookie session tanpa `Secure`, `HttpOnly`, atau `SameSite`; tidak memakai prefix `__Host-` | Medium |
 | Headers (CORS) | Kirim `Origin: https://zwei-probe.invalid` dan `Origin: null`; Finding kalau origin dipantulkan bersama `Access-Control-Allow-Credentials: true` | High |
 | TLS | Sertifikat kedaluwarsa atau < 21 hari lagi, hostname tidak cocok, chain tidak lengkap, HTTP tidak redirect ke HTTPS. Dukungan TLS 1.0/1.1 dicek lewat adapter testssl.sh (mode active), karena `rustls` tidak mendukung protokol lama | High / Medium |
-| TLS (post-quantum) | Server tidak menerima key exchange hybrid `X25519MLKEM768` di TLS 1.3 (Low, Exposure `network`); tipe kunci sertifikat RSA/ECDSA dicatat sebagai Info (lihat Kesiapan post-quantum). Memakai rustls dengan provider `aws-lc-rs` | Low / Info |
+| TLS (post-quantum) | Server tidak menerima key exchange hybrid `X25519MLKEM768` di TLS 1.3 (Low, Exposure `network`); tipe kunci sertifikat RSA/ECDSA dicatat sebagai Info (lihat Kesiapan post-quantum). Memakai rustls dengan provider `aws-lc-rs`. Masa berlaku dan hostname dinilai dari hasil verifikasi rustls pada waktu sekarang dan 21 hari ke depan | Low / Info |
 | Exposed files | Daftar pendek ±30 path: `/.git/HEAD`, `/.env`, `/.env.production`, `/.svn/entries`, `/.DS_Store`, `/backup.zip`, `/db.sql`, `/phpinfo.php`, `/server-status`, `/actuator/env`, `/actuator/heapdump`, file `*.js.map` dari JS yang dimuat. Isi divalidasi (mis. `/.git/HEAD` diawali `ref:`), dan path acak diminta lebih dulu untuk mengenali soft-404 | Critical / High |
-| Exposed files (bundle) | Bundle JS yang dimuat halaman di Scope dipindai dengan Rule Secrets dan Client exposure (termask). Hanya JS dari host di Scope; JS dari host lain dicatat `skipped` | Critical / High |
-| Recon | Resolve A/AAAA/CNAME untuk host di Scope; CNAME menggantung ke layanan cloud (risiko subdomain takeover); `/.well-known/security.txt`; fingerprint teknologi dari header, meta generator, dan nama cookie | High / Info |
+| Exposed files (bundle) | Bundle JS yang dimuat halaman di Scope dipindai dengan Rule Secrets dan Client exposure (termask). Hanya JS dari host di Scope; JS dari host lain dicatat `skipped`. Bundle yang diminify tetap dipindai, tidak seperti di Area Code | Critical / High |
+| Recon (setelah M9) | Resolve A/AAAA/CNAME untuk host di Scope; CNAME menggantung ke layanan cloud (risiko subdomain takeover); `/.well-known/security.txt`; fingerprint teknologi dari header, meta generator, dan nama cookie | High / Info |
 | BaaS | Anon key dan URL project Supabase/Firebase yang ditemukan di bundle dicatat sebagai Info. **Tidak ada request ke project BaaS** tanpa bukti kepemilikan ([ADR 0005](adr/0005-tidak-ada-probe-ke-baas-tanpa-bukti-kepemilikan.md)) | Info |
 
 Enumerasi subdomain hanya dari daftar yang diberikan user, atau dari log Certificate Transparency kalau memakai `--online`. Zweihander tidak melakukan brute-force DNS.
@@ -678,8 +683,8 @@ zwei code <PATH> [--history] [--rules FILE] [--online] [--allow-root]
 zwei code update-db                     # unduh/refresh dump OSV (v0.3)
 zwei coding-agents [--shell-history]    # Coding Agents user ini saja
 zwei host [--ssh user@server] [--remote-path PATH] [--host-scanner PATH] [--only LIST] [--no-sudo]   # v0.2
-zwei web init | verify                  # buat token verifikasi / cek Verified Target (v0.2)
-zwei web scan [--mode passive|active]   # v0.2 / active v0.4
+zwei web init <URL> | verify            # tulis [scope] dan token / cek Verified Target (M9)
+zwei web scan [--mode passive|active]   # M9 / active M15–M17
 zwei web api --spec openapi.yaml [--allow-write]   # v0.4, token dari env
 zwei paths FILE...                      # gabungkan Report JSON dan rangkai Attack Path (M7P)
 zwei diff OLD NEW                       # Finding dan Attack Path: closed, open, new, unknown (M7P)
@@ -689,7 +694,7 @@ zwei --report FILE                      # buka laporan tanpa scan
 
 **Opsi umum:** `--format text|json|md|sarif|html` dan `-o FILE` (tanpa `--format`, `zwei` membuka TUI; kalau stdout bukan terminal, atau ada `-o`, `--fail-on`, atau `--baseline`, hasilnya teks), `--fail-on <severity>`, `--baseline FILE`, `--lang en|id` (default `en`), `--no-mouse`, `-h`, `-V`.
 
-**Windows native:** `zwei coding-agents` dan `zwei host` berhenti dengan exit code 2 dan pesan yang menyarankan WSL. Folder home berasal dari `%USERPROFILE%`.
+**Windows native:** `zwei coding-agents`, `zwei host`, dan `zwei web` berhenti dengan exit code 2 dan pesan yang menyarankan WSL. Folder home berasal dari `%USERPROFILE%`.
 
 **Mode CI (setara TUI sejak v0.1)**
 
@@ -716,10 +721,11 @@ Ini sisi "menyerang" Zweihander. Finding dari semua Area dirangkai menjadi jalur
 
 **1. Jalur serangan (tanpa jaringan; sebagian di M7P, sisanya v0.3)**
 
-Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)) hanya punya enam jenis **Attack Path**:
+Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)) punya enam jenis **Attack Path**; M9 menambah satu:
 
 | Attack Path | Finding pendukung | Muncul di |
 | --- | --- | --- |
+| `/.env` terbuka di web → isi database (M9) | file terekspos yang memuat key kredensial database + port database yang sama di Host atau Code | `zwei web`, `zwei paths` |
 | Secret di repo → akun provider | Secrets untuk cloud, Git host, pembayaran, dan provider LLM | `zwei`, `zwei code` |
 | Password database di repo → isi database | URL database di Secrets, `config.default_credentials`, atau `config.compose_auth_disabled` + `config.compose_db_port_public`, atau + database di `network.exposed_services` / `firewall.docker_bypass` | `zwei`, `zwei code`; `zwei paths` kalau repo dan server di mesin berbeda |
 | Konten jahat → kredensial di mesin developer | `coding_agents.lethal_trifecta` dengan severity High ke atas, diperkuat `ai_leak.instruction_*` | `zwei`, `zwei coding-agents` |
@@ -794,7 +800,6 @@ zweihander/
 │  ├─ SPEC.md                  # dokumen ini
 │  └─ adr/                     # keputusan arsitektur
 ├─ .github/workflows/ci.yml    # fmt, clippy -D warnings, test, cargo audit, cargo deny, zwei code . --fail-on high
-├─ testbed/                    # docker-compose: web, API, dan host yang sengaja salah konfigurasi
 ├─ web/                        # M6W: TypeScript polos + tsc, CSP ketat, GitHub Pages
 └─ crates/
    ├─ zwei-core/src/
@@ -825,13 +830,15 @@ zweihander/
    │  ├─ lib.rs                # run_scan(only, emit) -> Report
    │  ├─ util.rs               # find_bin, run, walk
    │  └─ rules/{mod,accounts,ssh,filesystem,network,kernel,firewall,deploy}.rs
-   ├─ zwei-web/src/
-   │  ├─ lib.rs                # scan_web(scope, mode, emit) -> Report
-   │  ├─ scope.rs              # [scope] di zwei.toml, Verified Target, label staging/production
-   │  ├─ client.rs             # reqwest + rate limiter + audit log + circuit breaker
-   │  ├─ checks/{headers,tls,exposed_files,bundle,recon,baas}.rs
-   │  ├─ adapters/{nmap,nuclei,testssl,ffuf}.rs      # v0.4
-   │  └─ api/{import,auth,bola,bfla,jwt,ratelimit}.rs # v0.4
+   ├─ zwei-web/
+   │  ├─ tests/lab/            # server uji di 127.0.0.1, rentan dan aman (ADR 0015)
+   │  ├─ src/main.rs           # CLI: init, verify, scan; JSON Lines ke stdout
+   │  ├─ src/lib.rs            # scan_web(scope, mode, emit) -> Report
+   │  ├─ src/scope.rs          # [scope] di zwei.toml, Verified Target, label staging/production
+   │  ├─ src/client.rs         # ureq + rate limiter + audit log + circuit breaker
+   │  ├─ src/checks/{headers,tls,exposed_files,bundle,recon,baas}.rs
+   │  ├─ src/adapters/{nmap,nuclei,testssl,ffuf}.rs      # v0.4
+   │  └─ src/api/{import,auth,bola,bfla,jwt,ratelimit}.rs # v0.4
    ├─ zwei-cloud/src/          # v0.3: provider read-only
    └─ zwei-tui/src/
       ├─ main.rs               # args, subcommand, terminal setup, event loop, suspend
@@ -850,9 +857,9 @@ zweihander/
 | `zwei-wasm` (M6W) | `zwei-core`, `zwei-code` (tanpa fitur `fs`), `serde`, `serde_json`, `wasm-bindgen`, `miniz_oxide` (inflate untuk `.zip`) |
 | `zwei-coding-agent` | `zwei-core`, `serde_json`, `toml` |
 | `zwei-host` | `zwei-core`, `zwei-coding-agent`, `serde_json`, `toml` |
-| `zwei-web` | `zwei-core`, `serde_json`, `toml`, `tokio`, `rustls` dengan provider `aws-lc-rs` (satu-satunya yang bisa menguji `X25519MLKEM768`; build default di Linux/musl hanya butuh compiler C), `reqwest` di atas rustls yang sama, `hickory-resolver` (DNS), `x509-parser`, `quick-xml` (output nmap), `serde_yaml` atau `openapiv3` (skema API) |
+| `zwei-web` | `zwei-core`, `zwei-code` (tanpa fitur `fs`, untuk Rule Secrets), `serde`, `serde_json`, `toml`, `ureq` 3 dan `rustls` dengan provider `aws-lc-rs` (menyediakan `X25519MLKEM768`; di Linux butuh compiler C), ditambah sumber sertifikat root yang dipilih di M9.1. Mode active nanti menambah `quick-xml` (output nmap) dan `serde_yaml` atau `openapiv3` (skema API) |
 | `zwei-cloud` | `zwei-core`, `serde_json`, `ureq` |
-| `zwei-tui` | `zwei-core`, `zwei-code`, `zwei-coding-agent`, `zwei-web` (fitur, v0.2), `zwei-cloud` (fitur, v0.3), `serde_json`, `toml`, `ratatui = "0.30"` (crossterm lewat `ratatui::crossterm`) |
+| `zwei-tui` | `zwei-core`, `zwei-code`, `zwei-coding-agent`, `serde_json`, `toml`, `ratatui = "0.30"` (crossterm lewat `ratatui::crossterm`) |
 
 **Profile release:** `lto = true`, `codegen-units = 1`, `strip = true`. Jangan set `panic = "abort"`.
 
@@ -890,7 +897,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu Rule offline M7B ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md)), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8–M17 tidak dikerjakan, kecuali bagian M11 yang ditarik ke M7B dan bagian M14 yang ditarik ke M7P.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu Rule offline M7B ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md)), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)), lalu web pasif M9 ([ADR 0015](adr/0015-web-scanner-program-terpisah.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8 dan M10–M17 tidak dikerjakan, kecuali bagian M11 yang ditarik ke M7B dan bagian M14 yang ditarik ke M7P.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -904,6 +911,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M7A | Semua item | — |
 | M7B | Semua item | Sisa M11: AST, OSV, dan Rule bertanda v0.3 di tabel Kategori |
 | M7P | Semua item: enam jenis Attack Path, `zwei paths`, `zwei diff` | Sisa M14 (Web, laporan HTML, CVSS), Attack Path di versi web |
+| M9 | Pemeriksaan pasif, bukti kepemilikan lewat file, satu Attack Path dari web, di Linux dan macOS | DNS (TXT, Recon), CIDR dan jendela waktu di Scope, Windows, mode active |
 
 ### v0.1
 
@@ -1046,13 +1054,21 @@ Dirilis sebagai v0.3.0. Tanpa jaringan. Dua Rule Config susulan M7B, `config.def
 - [ ] Host Scanner belum terpasang → pesan jelas dengan cara memasangnya.
 - [ ] `[context.host."<nama>"] cloud_firewall` mengubah Exposure dan tercatat di laporan.
 
-**M9 — Web pasif**
+**M9 — Web pasif ([ADR 0015](adr/0015-web-scanner-program-terpisah.md))**
 
-- [ ] `zwei web init` dan `verify`; scan ditolak untuk domain publik yang belum menjadi Verified Target (test).
-- [ ] Rate limit, berhenti otomatis saat 429/5xx, dan audit log JSONL berfungsi.
-- [ ] Semua pemeriksaan pasif di tabel Area Web, diuji terhadap `testbed/`, termasuk deteksi soft-404 dan pemindaian bundle JS.
+Dirilis sebagai v0.4.0 untuk Linux dan macOS.
+
+- [ ] `zwei-web` ter-build statis untuk Linux x86\_64 dan aarch64, lisensi crate-nya lolos `cargo deny`, dan `zwei` terbukti tanpa crate jaringan (test).
+- [ ] `zwei web init` dan `verify`; domain publik tanpa token yang benar hanya menerima permintaan ke file token (test dari catatan server uji).
+- [ ] Rate limit, berhenti otomatis saat 429/5xx, audit log JSONL, IP tetap, dan batas ukuran berfungsi, dan tidak ada opsi untuk mematikannya.
+- [ ] Semua pemeriksaan pasif bertanda M9 di tabel Area Web, masing-masing dengan server uji rentan dan aman di `127.0.0.1`, termasuk soft-404 dan bundle JS yang diminify.
 - [ ] Tidak ada request ke project BaaS (test).
-- [ ] Pemeriksaan `X25519MLKEM768` diuji terhadap server testbed yang mendukung dan yang tidak.
+- [ ] Pemeriksaan `X25519MLKEM768` diuji terhadap server yang mendukung dan yang tidak.
+- [ ] Isi secret tidak muncul di Report, audit log, atau pesan error (test).
+- [ ] `zwei web` menampilkan hasilnya di TUI, teks, Markdown, dan JSON; `zwei paths` dan `zwei diff` menerimanya, dan `zwei diff` tidak menyebut Closed untuk path yang tidak sempat diperiksa.
+- [ ] `install.sh` memasang `zwei` dan `zwei-web` bersama. `zwei` tanpa subcommand memberi hasil yang sama dengan v0.3.0.
+- [ ] README menyatakan bahwa memindai sistem orang lain tanpa izin bisa melanggar hukum.
+- [ ] Uji lapangan ke satu aplikasi milik sendiri sebelum rilis.
 
 **M10 — Cost di kode dan Coding Agents sisi Windows**
 
@@ -1103,12 +1119,12 @@ Sebagian sudah dikerjakan di M7P. Yang tersisa di sini: korelasi dengan Web, kor
 
 - [ ] Verifikasi aman untuk `.git`, `.env`, Redis/Memcached/Elasticsearch, dan storage publik; test membuktikan tidak ada data yang dibaca atau disimpan.
 - [ ] Probe BaaS hanya setelah token verifikasi ditemukan di dalam project, dan hanya menghitung baris (test).
-- [ ] Prompt injection tidak berbahaya ke LLM App di `testbed/`, hanya ke target `staging`.
+- [ ] Prompt injection tidak berbahaya ke LLM App di server uji lokal, hanya ke target `staging`.
 
 **M17 — `zwei attack` dan Probe aktif**
 
 - [ ] `zwei attack` menjalankan urutan lengkap hanya ke target `staging`; Probe aktif hanya dengan `--active-probes` (test membuktikan penolakannya).
-- [ ] Probe XSS, SQL injection, bypass auth, open redirect, dan path traversal diuji terhadap `testbed/`, berhenti di deteksi.
+- [ ] Probe XSS, SQL injection, bypass auth, open redirect, dan path traversal diuji terhadap server uji lokal, berhenti di deteksi.
 - [ ] Jalur yang belum bisa dibuktikan dengan aman ditandai "perlu pentest manual".
 
 **Setelah v0.4 (ide lanjutan):** monitoring live per proses dengan eBPF (`aya`), file integrity monitor dengan fanotify, Rule paket yang perlu diupdate, profil CIS Benchmark, web dashboard yang menerima laporan JSON dari banyak server, inventaris kripto dalam format CBOM, dan fitur penjelasan opsional dengan LLM milik user ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).

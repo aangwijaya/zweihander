@@ -8,6 +8,10 @@ Auditor keamanan untuk developer yang membangun aplikasi dengan bantuan AI. Ia m
 Bagian Zweihander yang memeriksa satu host Linux dari dalam, tanpa mengubah apa pun.
 _Avoid_: agent, host agent, zwei-agent
 
+**Web Scanner**:
+Bagian Zweihander yang memeriksa aplikasi yang sedang berjalan dari luar, lewat jaringan. Hanya bagian ini yang mengirim **Probe**.
+_Avoid_: versi web (itu Zweihander di browser), crawler, web agent
+
 **Rule**:
 Satu logika deteksi bernama yang menghasilkan **Finding**, dengan kategori, severity, dan CWE-nya sendiri.
 _Avoid_: check, aturan, detector
