@@ -28,6 +28,7 @@ pub mod safe_read;
 pub mod score;
 pub mod summary;
 pub mod text;
+pub mod verify;
 #[cfg(windows)]
 pub mod windows;
 

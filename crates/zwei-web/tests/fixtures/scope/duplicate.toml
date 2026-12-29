@@ -1,0 +1,7 @@
+[[scope.target]]
+url = "https://example.com"
+label = "production"
+
+[[scope.target]]
+url = "https://EXAMPLE.com:443/"
+label = "staging"

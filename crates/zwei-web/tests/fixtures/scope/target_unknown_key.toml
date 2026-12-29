@@ -1,0 +1,4 @@
+[[scope.target]]
+url = "https://example.com"
+label = "production"
+allow_private = true

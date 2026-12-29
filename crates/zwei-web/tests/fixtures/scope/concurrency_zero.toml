@@ -1,0 +1,6 @@
+[scope]
+concurrency = 0
+
+[[scope.target]]
+url = "https://example.com"
+label = "production"
