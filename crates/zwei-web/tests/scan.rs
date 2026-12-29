@@ -33,6 +33,11 @@ static SECOND: RuleDef = RuleDef {
     ..DEF
 };
 
+static THIRD: RuleDef = RuleDef {
+    id: "headers.third",
+    ..DEF
+};
+
 /// Passes when `/` answers with 200, and fails otherwise.
 fn one_request(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
     match client.get("/") {
@@ -51,6 +56,11 @@ fn careless(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
         SECOND.finding(ctx, client, None, "/a").fail(),
         SECOND.finding(ctx, client, None, "/").pass(),
     ]
+}
+
+/// Says `pass` without a request of its own.
+fn no_request(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
+    vec![THIRD.finding(ctx, client, None, "/").pass()]
 }
 
 fn panics(_: &Ctx<'_>, _: &Client) -> Vec<Finding> {
@@ -109,7 +119,11 @@ fn rules_that_the_stop_cut_short_are_skipped_with_the_reason() {
     let lab = Lab::http(|_| Reply::new(429, &[], b""));
     let world = World::new("cut-short", &[&lab.url()]);
     let clients = world.clients(&Network::system());
-    let rules = [rule(&SECOND, careless), rule(&DEF, one_request)];
+    let rules = [
+        rule(&SECOND, careless),
+        rule(&DEF, one_request),
+        rule(&THIRD, no_request),
+    ];
     let found = findings(&clients, Lang::En, &rules);
     let short: Vec<_> = found
         .iter()
@@ -122,6 +136,7 @@ fn rules_that_the_stop_cut_short_are_skipped_with_the_reason() {
             ("headers.second", Status::Fail),
             ("headers.second", Status::Skipped),
             ("headers.example", Status::Skipped),
+            ("headers.third", Status::Skipped),
         ]
     );
     for skipped in &found[1..] {

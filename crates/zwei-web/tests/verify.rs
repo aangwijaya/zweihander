@@ -7,6 +7,7 @@ use lab::{Lab, Reply, World, get_token, network};
 use zwei_core::verify::VERIFY_PATH;
 use zwei_core::{ScanEvent, Target};
 use zwei_web::client::Network;
+use zwei_web::{Env, cli};
 
 const PUBLIC: &str = "https://example.com";
 const SCAN: [&str; 3] = ["scan", "--format", "jsonl"];
@@ -241,4 +242,24 @@ fn no_option_or_key_changes_a_limit() {
         assert_eq!((ran.code, ran.stdout.as_str()), (2, ""), "{key}");
     }
     assert_eq!(lab.connections(), 0);
+}
+
+#[test]
+fn root_is_refused_before_anything_is_written_or_sent() {
+    let lab = Lab::http(|_| Reply::ok("page"));
+    let world = World::new("as-root", &[&lab.url()]);
+    let env = Env {
+        euid: Some(0),
+        ..world.env()
+    };
+    for args in [&["verify"][..], &SCAN] {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = cli::run_with(&args, &env, &Network::system(), &mut stdout, &mut stderr);
+        let stderr = String::from_utf8(stderr).expect("UTF-8");
+        assert_eq!((code, stdout.len()), (2, 0), "{stderr}");
+        assert!(stderr.contains("refusing to run as root"), "{stderr}");
+    }
+    assert_eq!(lab.connections(), 0);
+    assert!(world.audit_files().is_empty());
 }

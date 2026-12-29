@@ -155,6 +155,23 @@ fn more_than_a_fifth_of_errors_stop_the_scan() {
     assert_eq!(lab.records().len(), 21);
 }
 
+/// The 20th answer is the first one that can stop the scan.
+#[test]
+fn errors_stop_the_scan_from_the_twentieth_answer() {
+    let count = AtomicUsize::new(0);
+    let lab = Lab::http(move |_| match count.fetch_add(1, SeqCst) {
+        0..5 => Reply::new(500, &[], b""),
+        _ => Reply::ok("page"),
+    });
+    let (_world, client) = local("stop-at-20", &lab);
+    for _ in 0..20 {
+        client.get("/").expect("an answer");
+    }
+    let error = client.get("/").expect_err("stopped");
+    assert_eq!(error, RequestError::Stopped(Stop::TooManyErrors));
+    assert_eq!(lab.records().len(), 20);
+}
+
 /// Takes a minute: the rate limit cannot be turned off, not even here.
 #[test]
 fn at_most_300_requests_per_target() {
