@@ -24,6 +24,9 @@ network_crates = [
     "native-tls",
     "openssl",
     "curl",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "webpki-roots",
 ]
 network_crate_prefixes = ["hickory-"]
 
@@ -72,5 +75,22 @@ dependencies = [
     "serde_json",
     "wasm-bindgen",
     "miniz_oxide",
+]
+optional = []
+
+# M9 (ADR 0015): the Web Scanner, the only crate with network crates, so it is
+# not in `offline`. `zwei-code` without its `fs` feature, for the secret Rules;
+# `rcgen` makes certificates in tests only.
+[crates.zwei-web]
+dependencies = [
+    "zwei-core",
+    "zwei-code",
+    "serde",
+    "serde_json",
+    "toml",
+    "ureq",
+    "rustls",
+    "webpki-roots",
+    "rcgen",
 ]
 optional = []

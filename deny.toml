@@ -7,6 +7,10 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "Zlib",
+    # zwei-web only (ADR 0015):
+    "ISC",                  # rustls-webpki, untrusted, aws-lc-rs, aws-lc-sys
+    "BSD-3-Clause",         # subtle, aws-lc-sys
+    "CDLA-Permissive-2.0",  # webpki-roots
 ]
 # The workspace crates carry no license (all rights reserved, see LICENSE) and are never published.
 private = { ignore = true }

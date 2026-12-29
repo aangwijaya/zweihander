@@ -241,11 +241,8 @@ fn resolve(pkgs: &[LockPkg], entry: &str) -> usize {
     found[0]
 }
 
-#[test]
-fn offline_crates_have_no_network_crates_in_their_closure() {
-    let root = workspace_root();
-    let policy = load_policy(&root);
-    let pkgs = load_lock(&root);
+/// One message per network crate that an offline crate reaches through `pkgs`.
+fn network_crates_in_offline_closures(policy: &Policy, pkgs: &[LockPkg]) -> Vec<String> {
     let mut errors = Vec::new();
     for name in &policy.offline {
         let cp = policy
@@ -268,7 +265,7 @@ fn offline_crates_have_no_network_crates_in_their_closure() {
         let mut stack = vec![start[0]];
         while let Some(i) = stack.pop() {
             for entry in &pkgs[i].deps {
-                let j = resolve(&pkgs, entry);
+                let j = resolve(pkgs, entry);
                 // The offline crate's own optional dependencies (behind a feature) are skipped.
                 if i == start[0] && cp.optional.contains(&pkgs[j].name) {
                     continue;
@@ -299,7 +296,53 @@ fn offline_crates_have_no_network_crates_in_their_closure() {
             ));
         }
     }
+    errors
+}
+
+#[test]
+fn offline_crates_have_no_network_crates_in_their_closure() {
+    let root = workspace_root();
+    let errors = network_crates_in_offline_closures(&load_policy(&root), &load_lock(&root));
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// `zwei` starts `zwei-web` as a program and never links it (ADR 0015): the
+/// check above must fail as soon as `zwei-tui` depends on `zwei-web`.
+#[test]
+fn zwei_tui_depending_on_zwei_web_is_refused() {
+    let root = workspace_root();
+    let policy = load_policy(&root);
+    assert!(
+        !policy.offline.iter().any(|n| n == "zwei-web"),
+        "zwei-web opens connections and must not be listed in `offline`"
+    );
+    let tui = &policy.crates["zwei-tui"];
+    assert!(
+        !tui.dependencies.contains("zwei-web") && !tui.optional.contains("zwei-web"),
+        "zwei-web must not be an allowed dependency of zwei-tui"
+    );
+
+    let mut pkgs = load_lock(&root);
+    assert!(
+        pkgs.iter().any(|p| p.name == "zwei-web"),
+        "Cargo.lock: no zwei-web package"
+    );
+    pkgs.iter_mut()
+        .find(|p| p.name == "zwei-tui")
+        .expect("Cargo.lock: no zwei-tui package")
+        .deps
+        .push("zwei-web".to_string());
+    let errors = network_crates_in_offline_closures(&policy, &pkgs);
+    for network in ["ureq", "rustls", "aws-lc-rs", "aws-lc-sys", "webpki-roots"] {
+        let wanted = format!("network crate `{network}`");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("crate `zwei-tui`") && e.contains(&wanted)),
+            "zwei-tui -> zwei-web -> {network} was not refused:\n{}",
+            errors.join("\n")
+        );
+    }
 }
 
 #[test]
