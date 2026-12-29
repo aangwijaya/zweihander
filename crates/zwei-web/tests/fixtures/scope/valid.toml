@@ -1,0 +1,18 @@
+# Which targets may be scanned.
+[context]
+repo_visibility = "private"
+a_key_that_only_zwei_knows = true
+
+[scope]
+contact = "security@example.com"        # goes into the User-Agent
+permission_ref = "written permission 2026-12-01"
+rate_limit = 2
+concurrency = 1
+
+[[scope.target]]
+url = "https://Staging.Example.com./"
+label = "staging"
+
+[[scope.target]]
+url = "http://127.0.0.1:8080"
+label = "production"

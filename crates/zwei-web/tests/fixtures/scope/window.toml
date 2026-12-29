@@ -1,0 +1,6 @@
+[scope]
+window = "Mon-Fri 01:00-05:00 Asia/Jakarta"
+
+[[scope.target]]
+url = "https://example.com"
+label = "production"

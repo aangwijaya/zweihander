@@ -1,0 +1,3 @@
+[[scope.target]]
+url = "https://user:EXAMPLE-password@example.com"
+label = "production"

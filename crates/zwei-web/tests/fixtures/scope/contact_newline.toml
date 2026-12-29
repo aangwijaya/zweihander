@@ -1,0 +1,6 @@
+[scope]
+contact = "a@example.com\r\nX-Injected: 1"
+
+[[scope.target]]
+url = "https://example.com"
+label = "production"

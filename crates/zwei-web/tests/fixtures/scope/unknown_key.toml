@@ -1,0 +1,6 @@
+[scope]
+rate_limits = 1
+
+[[scope.target]]
+url = "https://example.com"
+label = "production"
