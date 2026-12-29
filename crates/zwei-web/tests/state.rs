@@ -203,6 +203,23 @@ fn a_damaged_or_symlinked_state_file_is_refused() {
     assert_eq!(sandbox.init(&[PUBLIC]).code, Some(2));
 }
 
+/// A copied entry would publish the secret of one site for another.
+#[test]
+fn an_entry_of_another_origin_is_refused() {
+    let sandbox = Sandbox::new("other-origin");
+    sandbox.init_ok(&[PUBLIC]);
+    let first = files_below(&sandbox.state()).remove(0);
+    sandbox.init_ok(&["https://example.org"]);
+    let second = files_below(&sandbox.state())
+        .into_iter()
+        .find(|path| *path != first)
+        .expect("a second entry");
+    fs::copy(&first, &second).expect("copy");
+    let ran = sandbox.init(&["https://example.org"]);
+    assert_eq!(ran.code, Some(2), "{}", ran.stdout);
+    assert!(ran.stderr.contains("damaged"), "{}", ran.stderr);
+}
+
 #[test]
 fn a_symlinked_state_folder_is_refused() {
     let sandbox = Sandbox::new("symlinked-folder");
@@ -492,7 +509,8 @@ fn root_is_refused() {
     assert_eq!(code, EXIT_USAGE);
     assert!(stdout.is_empty());
     let stderr = String::from_utf8(stderr).expect("UTF-8");
-    assert!(stderr.contains("root"), "{stderr}");
+    assert!(stderr.contains("refusing to run as root"), "{stderr}");
     assert!(!sandbox.toml_path().exists());
-    assert!(!sandbox.state().exists());
+    assert_eq!(files_below(&sandbox.0.join("home")), Vec::<PathBuf>::new());
+    assert!(!sandbox.0.join("home/.local").exists());
 }
