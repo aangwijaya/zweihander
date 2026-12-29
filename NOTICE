@@ -11,3 +11,22 @@ ThreatDefence/agentic-attack-detections
   web folder, and a repo that runs commands when it is opened) come from
   https://github.com/ThreatDefence/agentic-attack-detections. No code or rule
   text was copied; each Rule names it in its `source` field.
+
+The program zwei-web, and no other, contains these three:
+
+aws-lc
+  The cryptography of zwei-web, through the crates aws-lc-rs and aws-lc-sys
+  (https://github.com/aws/aws-lc, https://github.com/aws/aws-lc-rs). ISC
+  License and Apache License 2.0; parts are under the MIT License and the
+  BSD 3-Clause License. The copyright notices and license texts are in
+  aws-lc/LICENSE in the crate aws-lc-sys.
+
+rustls
+  TLS in zwei-web (https://github.com/rustls/rustls), Apache License 2.0, ISC
+  License or MIT License. Its certificate verifier, rustls-webpki
+  (https://github.com/rustls/webpki), is under the ISC License.
+
+webpki-roots
+  The root certificates of Mozilla (https://github.com/rustls/webpki-roots),
+  Community Data License Agreement - Permissive - Version 2.0. The text is in
+  LICENSE in the crate webpki-roots.

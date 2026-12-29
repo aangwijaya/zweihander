@@ -204,6 +204,27 @@ fn self_scan_fails_the_job_when_the_scan_fails() {
     );
 }
 
+/// ADR 0015: the static build of `zwei-web`, with the C code of aws-lc, runs on
+/// every pull request for both architectures of a release.
+#[test]
+fn ci_builds_a_static_zwei_web_for_both_musl_targets() {
+    let web = job(&ci(), "web-scanner");
+    for part in [
+        "runner: ubuntu-24.04\n",
+        "runner: ubuntu-24.04-arm\n",
+        "target: x86_64-unknown-linux-musl\n",
+        "target: aarch64-unknown-linux-musl\n",
+        "cargo build --release --locked -p zwei-web --target \"$TARGET\"",
+        "readelf -l \"$exe\" | grep -q INTERP",
+        "cargo test --locked -p zwei-web --test tls_facts --target \"$TARGET\"",
+    ] {
+        assert!(web.contains(part), "web-scanner job misses `{part}`");
+    }
+    for skip in ["\n    if:", "continue-on-error", "|| true"] {
+        assert!(!web.contains(skip), "web-scanner job must not use `{skip}`");
+    }
+}
+
 /// The SARIF upload needs a token that can write security events, which
 /// pull requests from forks never have.
 #[test]

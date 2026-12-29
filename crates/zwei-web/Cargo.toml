@@ -1,0 +1,33 @@
+[package]
+name = "zwei-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "zwei-web"
+path = "src/main.rs"
+
+# The only crate with network crates (ADR 0015). No async runtime and no `ring`,
+# checked by tests/dependency_tree.rs.
+[dependencies]
+zwei-core = { path = "../zwei-core" }
+zwei-code = { path = "../zwei-code", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+# Pinned: the call that sets the crypto provider is not covered by semver. An
+# upgrade has to pass tests/tls_facts.rs.
+ureq = { version = "=3.6.1", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
