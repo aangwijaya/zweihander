@@ -7,7 +7,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 
 ## Aturan
 - Kerjakan per milestone sesuai bagian "Rilis dan milestone" di SPEC. Selesaikan acceptance criteria-nya sebelum lanjut. Jangan mulai v0.2 sebelum v0.1 dipakai di lingkungan nyata.
-- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012, ADR 0013, ADR 0014, ADR 0015): kerjakan hanya M1–M6, M6W (versi web), M7, M7W (Windows native, hanya Area Code), M7A (satu perintah `zwei` untuk semua Area), M7B (Rule offline), M7P (jalur serangan tanpa jaringan), lalu M9 (web pasif), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda, M8, atau M10–M17 tanpa persetujuan user.
+- Jalur portofolio sedang aktif (ADR 0010, ADR 0011, ADR 0012, ADR 0013, ADR 0014, ADR 0015, ADR 0016): kerjakan hanya M1–M6, M6W (versi web), M7, M7W (Windows native, hanya Area Code), M7A (satu perintah `zwei` untuk semua Area), M7B (Rule offline), M7P (jalur serangan tanpa jaringan), M9 (web pasif), lalu M7T (jejak peretasan di host), dengan pemangkasan di tabel "Jalur portofolio" di SPEC. Jangan kerjakan item di kolom Ditunda, M8, atau M10–M17 tanpa persetujuan user.
 - Setiap milestone: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test.
 - #![forbid(unsafe_code)] di semua crate (dicek oleh `workspace_policy.rs`).
 - Tidak ada jaringan kecuali diminta user: tanpa telemetri, tanpa cek update (ADR 0007).
@@ -30,6 +30,7 @@ Sebelum bekerja, baca GLOSSARY.md (istilah) dan docs/adr/ (keputusan dan alasann
 - zwei menjalankan zwei-host lewat sudo hanya dari path tetap yang dimiliki root dan tidak writable group/other, termasuk semua direktori induknya. Tidak ada $PATH lookup dan tidak ada flag/env untuk melewatinya. Untuk development: sudo install -o root -m 0755 target/release/zwei-host /usr/local/bin/.
 - Baca file milik user lain sebagai root hanya lewat safe_read (lstat → open → fstat, bandingkan (dev, ino), cek owner).
 - Jangan ikuti symlink saat walk; tetap di device yang sama; batasi jumlah entri.
+- Trace (grup `traces`) adalah petunjuk: teks tidak pernah menyebut host aman atau bersih. Baris perintah dari cron, service, dan file shell serta komentar kunci SSH tidak pernah masuk evidence; tulis path, nomor baris, dan nama polanya saja (ADR 0016).
 
 ## Code (zwei-code)
 - Repo yang dipindai = tidak tepercaya. Jangan eksekusi script, hooks, build, atau binary git di dalamnya; baca git lewat gix.

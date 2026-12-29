@@ -30,6 +30,7 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 
 - Eksploitasi sungguhan: menjalankan payload, reverse shell, cracking password, mengambil data, atau persistence. Sisi menyerang dibatasi pada verifikasi aman dan **Probe** non-destruktif ke **Verified Target**.
 - Web dashboard dan mode multi-server (fleet).
+- Pemantauan terus-menerus (SIEM), penanganan insiden, dan pencocokan malware. Host Scanner hanya mencari **Trace** saat dijalankan ([ADR 0016](adr/0016-host-scanner-mencari-jejak-peretasan.md)).
 - Auto-fix: Zweihander hanya menyarankan perbaikan, tidak pernah menjalankannya.
 - Host Scanner di luar Linux, dan Coding Agents di Windows native. `zwei` mendukung Linux, macOS, dan WSL; di Windows native hanya Area Code ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)).
 - LLM di dalam Zweihander ([ADR 0008](adr/0008-tidak-ada-llm-di-dalam-zweihander.md)).
@@ -41,7 +42,7 @@ Antarmuka utamanya satu TUI interaktif (`zwei`) yang jalan sebagai user biasa, d
 | --- | --- | --- | --- | --- |
 | Code | repo aplikasi | user biasa, menolak root | Secrets, Client exposure, Config, AI leak, LLM App · Cost (v0.2) · Auth, Crypto, Injection, Dependencies, Supply chain (v0.3) | v0.1 |
 | Coding Agents | config Coding Agent di home | user biasa (home sendiri); root lewat Host Scanner untuk semua user (v0.3) | Inventory, Sandbox, Permissions, MCP, Hooks, Credentials, Lethal Trifecta | v0.1 |
-| Host | satu server Linux | root (Rule yang butuh root di-skip kalau tidak) | Accounts, SSH, Filesystem, Network, Kernel, Firewall, Deploy | v0.2 |
+| Host | satu server Linux | root (Rule yang butuh root di-skip kalau tidak) | Accounts, SSH, Filesystem, Network, Kernel, Firewall, Deploy · Traces (M7T) | v0.2 |
 | Web | aplikasi yang berjalan di **Verified Target** | user biasa, menolak root | Headers, TLS, Exposed files, Secrets di bundle, BaaS (M9) · Recon (setelah M9) · API, Injection lewat Probe aktif (M15–M17) | M9 |
 | Cloud Account | setting budget dan batas pemakaian di akun provider | user biasa, token read-only | Cost | v0.3 |
 
@@ -113,7 +114,7 @@ Hanya Host Scanner yang menyentuh hak root. `zwei` menolak jalan sebagai root ke
 Semua tipe di-derive `Serialize` + `Deserialize` dan menjadi kontrak antara `zwei`, Host Scanner, dan file laporan. Perubahan format harus menaikkan `REPORT_VERSION`. Laporan versi lama tetap bisa dibaca (`--report`, `--baseline`); laporan dari versi yang lebih baru ditolak dengan exit code 3.
 
 ```rust
-pub const REPORT_VERSION: u32 = 3;   // 2: Coverage di Target::Codebase; 3: field bertanda v3 (M7P)
+pub const REPORT_VERSION: u32 = 3;   // 2: Coverage di Target::Codebase; 3: field bertanda v3 (M7P); naik ke 4 di M7T: kategori Traces
 
 #[serde(rename_all = "lowercase")]
 pub enum Severity { Info, Low, Medium, High, Critical }    // Ord: Info < … < Critical
@@ -140,6 +141,7 @@ pub enum Category {
     Inventory, Sandbox, Permissions, Mcp, Hooks, Credentials, LethalTrifecta,
     // Host — key CLI: accounts, ssh, fs, network, kernel, firewall, deploy
     Accounts, Ssh, Filesystem, Network, Kernel, Firewall, Deploy,
+    Traces, // v4 (M7T) — key CLI: traces
     // Web — key CLI: headers, tls, exposed-files, recon, baas, api (Injection dipakai bersama)
     Headers, Tls, ExposedFiles, Recon, Baas, Api,
     // Cloud Account memakai Cost
@@ -271,7 +273,7 @@ pub enum ScanEvent {
 
 Fingerprint hanya dimuat di laporan JSON dan SARIF, tidak di Markdown dan HTML.
 
-**Hardening Score.** Hanya untuk Area Host dan Coding Agents, dan hanya status `pass` dan `fail` yang dihitung. Bobot per severity: Low 1, Medium 3, High 6, Critical 10 (Info dihitung 1). Skor = bobot lulus ÷ total bobot × 100, dibulatkan; `None` kalau tidak ada yang dinilai. Tidak ada skor gabungan lintas Area.
+**Hardening Score.** Hanya untuk Area Host dan Coding Agents, dan hanya status `pass` dan `fail` yang dihitung. Kategori Traces tidak ikut dihitung (M7T). Bobot per severity: Low 1, Medium 3, High 6, Critical 10 (Info dihitung 1). Skor = bobot lulus ÷ total bobot × 100, dibulatkan; `None` kalau tidak ada yang dinilai. Tidak ada skor gabungan lintas Area.
 
 **Ringkasan utama** (header TUI, ringkasan eksekutif laporan): jumlah Finding gagal per Exposure × Severity, 5 **Outside Finding** teratas (severity menurun, lalu confidence), dan Hardening Score per Area yang punya.
 
@@ -526,6 +528,27 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 \*\* Dengan Assumption "no cloud firewall"; jadi `network` kalau `[context.host."<nama>"] cloud_firewall = true`.
 \*\*\* Nomor port hanya petunjuk, bukan identitas layanan. High kalau proses pemilik socket memang layanan itu. Critical hanya untuk Docker API, kalau prosesnya `dockerd` dan flag serta `daemon.json`-nya membuktikan sertifikat client tidak diverifikasi. Kalau pemiliknya tidak diketahui (tanpa root, atau lewat `docker-proxy`): Medium dengan Assumption "service identified by its default port only" dan confidence Low. Kalau port itu dipakai program lain yang dikenal: bukan Finding, dan tetap terlihat di `network.listeners`.
 
+**Trace (M7T, [ADR 0016](adr/0016-host-scanner-mencari-jejak-peretasan.md)).** Grup `traces` mencari tanda bahwa orang lain mungkin pernah masuk ke host dan bertahan di sana. Grup ini ikut di `zwei` dan `zwei host` tanpa perintah baru, dan menambah delapan Rule:
+
+| ID Rule | Severity | Root? | Exposure | Menandai | CWE |
+| --- | --- | --- | --- | --- | --- |
+| `traces.process_temp` | High | ya | `local` | Proses yang programnya ada di `/tmp`, `/var/tmp`, atau `/dev/shm`, atau hanya di memori (`memfd`) | CWE-506 |
+| `traces.autostart` | Critical | sebagian | `local` | Cron, service dan timer systemd, `rc.local`, atau `profile.d` yang mengunduh lalu menjalankan, mendekode base64 ke shell, membuka `/dev/tcp`, atau menjalankan file dari folder sementara | CWE-506 |
+| `traces.shell_startup` | High | sebagian | `local` | Pola yang sama di file startup shell milik user | CWE-506 |
+| `traces.ld_preload` | High; Critical kalau library-nya di folder sementara atau bisa ditulis selain root | tidak | `local` | `/etc/ld.so.preload` berisi library | CWE-506 |
+| `traces.service_login` | High | ya | `local` | Akun layanan (`www-data`, `postgres`, dan sejenisnya) yang punya kunci di `authorized_keys` | CWE-912 |
+| `traces.dev_files` | Medium | tidak | `local` | File biasa di `/dev`, di luar `/dev/shm` dan `/dev/mqueue` | CWE-912 |
+| `traces.ssh_keys` | Info | ya | `local` | (inventaris) satu Finding per kunci di `authorized_keys`: user, tipe, dan sidik jari kunci | CWE-912 |
+| `traces.unpackaged` | Info | sebagian | `local` | (inventaris) cron dan service yang tidak berasal dari paket | CWE-912 |
+
+- **Petunjuk, bukan bukti.** Kalau tidak ada yang ditemukan, teksnya "tidak ada jejak yang dikenali di tempat yang diperiksa". Report tidak pernah menyebut host aman atau bersih.
+- **Tidak menyalin isi.** Baris cron, service, dan file shell bisa memuat password. Evidence hanya berisi path, nomor baris, dan nama pola. Komentar kunci SSH tidak ditulis karena biasanya berisi email.
+- **Penyaring paket.** `/var/lib/dpkg/info/*.list` dibaca sebagai teks, tanpa menjalankan perintah, dengan `/bin`, `/sbin`, dan `/lib` disamakan dengan pasangannya di `/usr`. Kalau daftarnya tidak ada atau tidak terbaca, `traces.unpackaged` berstatus `skipped` dengan alasannya, dan Rule lain tetap jalan.
+- **Bukan Finding gagal:** program `(deleted)` di folder sistem (terjadi setelah paket diperbarui), `memfd` milik `runc`, AppImage di `/tmp/.mount_*`, hasil `go run` dan `cargo test`, `snap-*.mount` dari snapd, serta service buatan sendiri tanpa pola di atas. Proses yang dikecualikan karena nama foldernya tetap disebut di evidence, karena penyerang bisa meniru nama itu.
+- **Lokasi kunci SSH** mengikuti `AuthorizedKeysFile` di `sshd_config`. File milik user lain dibaca lewat `safe_read`; symlink ditolak dan dicatat `skipped`.
+- **Remediation** untuk setiap Trace yang gagal dimulai dengan urutan yang sama: jangan hapus dulu, simpan Report, putuskan host dari jaringan, ganti semua secret dari komputer lain, lalu pasang ulang host.
+- Akun kedua ber-UID 0, SUID yang tidak dikenal, dan port yang terbuka tetap di `accounts.uid0`, `fs.suid_*`, dan `network.listeners`.
+
 **Detail implementasi penting**
 
 - **sshd\_config:** nilai pertama yang ditemukan yang menang (perilaku sshd). Ikuti `Include` (path relatif terhadap `/etc/ssh`, glob `*`/`?` di nama file, kedalaman maks 8). Berhenti membaca file saat bertemu blok `Match`. Kalau key tidak ada, pakai default sshd dan tulis "built-in default" di evidence.
@@ -542,7 +565,7 @@ Ada 19 Rule di registry; beberapa menghasilkan lebih dari satu **Finding** (SSH 
 Argumen di-parse manual (tanpa `clap`) supaya Host Scanner tetap kecil.
 
 ```text
-zwei-host scan [--format text|json|jsonl] [--only accounts,ssh,fs,network,kernel,firewall,deploy,coding-agents] [--shell-history] [-o FILE]
+zwei-host scan [--format text|json|jsonl] [--only accounts,ssh,fs,network,kernel,firewall,deploy,traces,coding-agents] [--shell-history] [-o FILE]
 zwei-host list            # daftar Rule: id, kategori, nama
 zwei-host --version | --help
 ```
@@ -585,7 +608,7 @@ Zweihander Web menguji aplikasi yang sedang berjalan dari luar, lewat jaringan (
 | Headers (CORS) | Kirim `Origin: https://zwei-probe.invalid` dan `Origin: null`; Finding kalau origin dipantulkan bersama `Access-Control-Allow-Credentials: true` | High |
 | TLS | Sertifikat kedaluwarsa atau < 21 hari lagi, hostname tidak cocok, chain tidak lengkap, HTTP tidak redirect ke HTTPS. Dukungan TLS 1.0/1.1 dicek lewat adapter testssl.sh (mode active), karena `rustls` tidak mendukung protokol lama | High / Medium |
 | TLS (post-quantum) | Server tidak menerima key exchange hybrid `X25519MLKEM768` di TLS 1.3 (Low, Exposure `network`); tipe kunci sertifikat RSA/ECDSA dicatat sebagai Info (lihat Kesiapan post-quantum). Memakai rustls dengan provider `aws-lc-rs`. Masa berlaku dan hostname dinilai dari hasil verifikasi rustls pada waktu sekarang dan 21 hari ke depan | Low / Info |
-| Exposed files | Daftar pendek ±30 path: `/.git/HEAD`, `/.env`, `/.env.production`, `/.svn/entries`, `/.DS_Store`, `/backup.zip`, `/db.sql`, `/phpinfo.php`, `/server-status`, `/actuator/env`, `/actuator/heapdump`, file `*.js.map` dari JS yang dimuat. Isi divalidasi (mis. `/.git/HEAD` diawali `ref:`), dan path acak diminta lebih dulu untuk mengenali soft-404 | Critical / High |
+| Exposed files | Daftar pendek ±30 path: `/.git/HEAD`, `/.env`, `/.env.production`, `/.svn/entries`, `/.DS_Store`, `/backup.zip`, `/db.sql`, `/phpinfo.php`, `/server-status`, `/actuator/env`, `/actuator/heapdump`, file `*.js.map` dari JS yang dimuat, serta config Coding Agent (`/.mcp.json`, `/.cursor/mcp.json`, `/.claude/settings.json`; harus berupa JSON dengan key yang dikenal, dan nilainya tidak disimpan). Isi divalidasi (mis. `/.git/HEAD` diawali `ref:`), dan path acak diminta lebih dulu untuk mengenali soft-404 | Critical / High |
 | Exposed files (bundle) | Bundle JS yang dimuat halaman di Scope dipindai dengan Rule Secrets dan Client exposure (termask). Hanya JS dari host di Scope; JS dari host lain dicatat `skipped`. Bundle yang diminify tetap dipindai, tidak seperti di Area Code | Critical / High |
 | Recon (setelah M9) | Resolve A/AAAA/CNAME untuk host di Scope; CNAME menggantung ke layanan cloud (risiko subdomain takeover); `/.well-known/security.txt`; fingerprint teknologi dari header, meta generator, dan nama cookie | High / Info |
 | BaaS | Anon key dan URL project Supabase/Firebase yang ditemukan di bundle dicatat sebagai Info. **Tidak ada request ke project BaaS** tanpa bukti kepemilikan ([ADR 0005](adr/0005-tidak-ada-probe-ke-baas-tanpa-bukti-kepemilikan.md)) | Info |
@@ -749,6 +772,8 @@ Versi pertama ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md))
 - **new**: gagal hanya di Report baru. Rename file menghasilkan satu closed dan satu new, karena Fingerprint memuat path.
 - **unknown**: tidak ada di Report baru, tetapi tidak bisa dipastikan tertutup: Area-nya tidak dipindai, file-nya termasuk yang terlewat di Coverage (atau daftar file terlewat tidak lengkap), Rule-nya `skipped` atau `error`, Finding-nya disupresi, Report baru dibuat dengan `--baseline`, atau versi `zwei` kedua Report berbeda. Alasannya selalu ditampilkan.
 
+**Inventaris (M7T).** `zwei diff` juga membandingkan Finding `info` dari `traces.ssh_keys` dan `traces.unpackaged`, di bagian terpisah "berubah sejak scan lama": kunci SSH, cron, atau service yang muncul atau hilang. Kalau Rule itu `skipped` di salah satu Report, hasilnya unknown dengan alasannya. Report dari sebelum M7T tidak punya inventaris, dan itu disebutkan.
+
 Untuk secret, closed berarti nilainya tidak ada lagi di file, bukan bahwa secret-nya sudah aman: nilainya bisa masih ada di riwayat git. Karena itu closed untuk Secrets selalu disertai pengingat untuk merotasi.
 
 Attack Path disebut closed hanya kalau minimal satu Finding pendukungnya closed dan jalurnya tidak terbentuk lagi. Report untuk host, user, atau akun yang berbeda, atau tanpa satu pun jenis Target yang sama, ditolak dengan exit code 2. Path repo yang berbeda hanya diberi catatan, karena repo yang sama bisa berada di folder lain di CI. Exit code `zwei diff` adalah 0 walaupun ada Finding baru.
@@ -829,7 +854,7 @@ zweihander/
    │  ├─ main.rs               # CLI: scan, list, --version
    │  ├─ lib.rs                # run_scan(only, emit) -> Report
    │  ├─ util.rs               # find_bin, run, walk
-   │  └─ rules/{mod,accounts,ssh,filesystem,network,kernel,firewall,deploy}.rs
+   │  └─ rules/{mod,accounts,ssh,filesystem,network,kernel,firewall,deploy,traces}.rs
    ├─ zwei-web/
    │  ├─ tests/lab/            # server uji di 127.0.0.1, rentan dan aman (ADR 0015)
    │  ├─ src/main.rs           # CLI: init, verify, scan; JSON Lines ke stdout
@@ -897,7 +922,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 
 **Batas v0.1:** *"Cek apakah repo kamu membocorkan sesuatu, dan apakah Coding Agent serta LLM App kamu aman."* v0.1 dianggap selesai kalau sudah dijalankan di repo dan mesin sendiri serta di 3–5 repo atau mesin developer lain (dengan izin mereka), lalu Finding yang paling sering muncul dan false positive-nya dicatat sebagai bahan v0.2. Jangan mulai milestone v0.2 sebelum itu.
 
-**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu Rule offline M7B ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md)), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)), lalu web pasif M9 ([ADR 0015](adr/0015-web-scanner-program-terpisah.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8 dan M10–M17 tidak dikerjakan, kecuali bagian M11 yang ditarik ke M7B dan bagian M14 yang ditarik ke M7P.
+**Jalur portofolio (aktif, [ADR 0010](adr/0010-jalur-portofolio-v01-ramping-lalu-m7.md)).** Yang dikerjakan hanya M1–M6 dengan pemangkasan di tabel ini, lalu versi web M6W ([ADR 0011](adr/0011-versi-web-berjalan-di-browser-tanpa-upload.md)), lalu M7, lalu versi Windows M7W ([ADR 0012](adr/0012-windows-native-hanya-area-code.md)), lalu satu perintah untuk semua Area (M7A), lalu Rule offline M7B ([ADR 0014](adr/0014-rule-offline-dulu-llm-setelah-sisi-menyerang.md)), lalu jalur serangan M7P ([ADR 0013](adr/0013-jalur-serangan-tanpa-jaringan-lebih-dulu.md)), lalu web pasif M9 ([ADR 0015](adr/0015-web-scanner-program-terpisah.md)), lalu jejak peretasan M7T ([ADR 0016](adr/0016-host-scanner-mencari-jejak-peretasan.md)). Item di kolom "Ditunda" tidak termasuk acceptance criteria selama jalur ini berlaku, walaupun masih tertulis di checklist milestone. M8 dan M10–M17 tidak dikerjakan, kecuali bagian M11 yang ditarik ke M7B dan bagian M14 yang ditarik ke M7P.
 
 | Milestone | Dikerjakan | Ditunda |
 | --- | --- | --- |
@@ -912,6 +937,7 @@ Kerjakan secara berurutan; setiap milestone harus lolos `cargo fmt --check`, `ca
 | M7B | Semua item | Sisa M11: AST, OSV, dan Rule bertanda v0.3 di tabel Kategori |
 | M7P | Semua item: enam jenis Attack Path, `zwei paths`, `zwei diff` | Sisa M14 (Web, laporan HTML, CVSS), Attack Path di versi web |
 | M9 | Pemeriksaan pasif, bukti kepemilikan lewat file, satu Attack Path dari web, di Linux dan macOS | DNS (TXT, Recon), CIDR dan jendela waktu di Scope, Windows, mode active |
+| M7T | Delapan Rule `traces`, inventaris di `zwei diff`, penyaring paket untuk Debian dan Ubuntu | Riwayat login, isi file milik paket, modul PAM, rootkit kernel, distro lain |
 
 ### v0.1
 
@@ -1069,6 +1095,20 @@ Dirilis sebagai v0.4.0 untuk Linux dan macOS.
 - [ ] `install.sh` memasang `zwei` dan `zwei-web` bersama. `zwei` tanpa subcommand memberi hasil yang sama dengan v0.3.0.
 - [ ] README menyatakan bahwa memindai sistem orang lain tanpa izin bisa melanggar hukum.
 - [ ] Uji lapangan ke satu aplikasi milik sendiri sebelum rilis.
+
+**M7T — Jejak peretasan di host ([ADR 0016](adr/0016-host-scanner-mencari-jejak-peretasan.md))**
+
+Dikerjakan setelah M9 dan dirilis sebagai v0.5.0.
+
+- [ ] Delapan Rule `traces`, masing-masing dengan fixture rentan dan aman, dan satu fixture aman untuk setiap hal di daftar "Bukan Finding gagal".
+- [ ] `REPORT_VERSION` 4 dengan kategori Traces. Laporan versi 1–3 tetap bisa dibuka.
+- [ ] Hardening Score host yang sama tidak berubah dengan dan tanpa grup `traces` (test).
+- [ ] Password FAKE di baris cron, service, dan file shell tidak muncul di format laporan mana pun (test).
+- [ ] Daftar paket yang hilang atau rusak menghasilkan `skipped`, bukan Finding (test).
+- [ ] Tidak ada file yang ditulis dan tidak ada perintah eksternal baru (test).
+- [ ] `zwei diff` menampilkan kunci SSH dan service yang ditambahkan di antara dua scan, dan unknown kalau salah satu scan tidak bisa membacanya.
+- [ ] Teks Report tidak pernah menyatakan host aman atau bersih, dalam English maupun Indonesian (test).
+- [ ] Diuji di VM Ubuntu yang baru dipasang: tidak ada Finding gagal dari grup `traces`. Setelah jejak contoh yang tidak berbahaya ditanam, semuanya terdeteksi.
 
 **M10 — Cost di kode dan Coding Agents sisi Windows**
 

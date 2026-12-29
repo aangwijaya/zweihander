@@ -100,6 +100,10 @@ _Avoid_: kill chain, attack chain, attack scenario
 Status **Finding** atau **Attack Path** yang ada di **Report** lama dan tidak ada lagi di Report baru, padahal scan baru memeriksa bagian yang sama. Kalau bagian itu tidak diperiksa, statusnya tidak diketahui, bukan Closed.
 _Avoid_: fixed, resolved, selesai
 
+**Trace** (jejak):
+Tanda di host bahwa orang lain mungkin pernah masuk dan bertahan di sana. Trace adalah petunjuk, bukan bukti, dan tidak adanya Trace tidak berarti host itu bersih.
+_Avoid_: IOC, malware, bukti peretasan
+
 **Hardening Score**:
 Nilai 0–100 dari bobot **Rule** yang lulus dalam satu **Area**, hanya untuk Area yang punya Rule lulus/gagal seperti Host dan Coding Agents. Nilai ini tidak mengukur seberapa mudah **Target** ditembus dari luar.
 _Avoid_: security score, skor total
