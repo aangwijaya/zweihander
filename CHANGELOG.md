@@ -2,9 +2,12 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
-## Unreleased
-
-- TUI memakai palet Steel dan menjaga label Critical tetap terbaca saat baris dipilih.
+## 0.3.1
+2026-12-29
+- TUI memakai palet Steel (biru baja) menggantikan merah: penunjuk baris, panel yang fokus, label Critical, dan baris kode yang cocok di Detail. Tata letak, tombol, dan isi laporan tidak berubah
+- Label Critical memakai huruf gelap tebal di latar biru muda, juga di baris yang dipilih. Sebelumnya latarnya hilang saat barisnya dipilih
+- Hardening Score di bawah 50 kini oranye, bukan merah
+- Rule, severity, Fingerprint, dan format Report sama dengan 0.3.0, jadi baseline lama tetap berlaku
 
 ## 0.3.0
 2026-12-28

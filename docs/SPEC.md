@@ -659,10 +659,10 @@ Satu layar utama dengan tiga panel, ditambah progress bar saat scan dan popup un
 
 **Panel dan perilakunya**
 
-- **Header:** Target (path repo + commit + user + platform, atau hostname + OS + kernel + status privilese untuk `zwei host`), jumlah Finding gagal per severity untuk Outside dan Inside, dan Hardening Score per Area yang punya (merah < 50, kuning < 80, warna teks biasa ≥ 80). Tidak ada gauge skor total. Untuk `zwei host` tanpa root, status privilese berbunyi `unprivileged — press R` (kuning).
+- **Header:** Target (path repo + commit + user + platform, atau hostname + OS + kernel + status privilese untuk `zwei host`), jumlah Finding gagal per severity untuk Outside dan Inside, dan Hardening Score per Area yang punya (oranye < 50, kuning < 80, warna teks biasa ≥ 80). Tidak ada gauge skor total. Untuk `zwei host` tanpa root, status privilese berbunyi `unprivileged — press R` (kuning).
 - **Progress (saat scan):** `Gauge` dengan rasio Rule selesai, spinner, Rule yang sedang berjalan, dan waktu berlalu. Finding langsung masuk ke tabel selama scan berjalan.
 - **View:** `All`, `Outside`, `Inside`, lalu daftar Area dengan kategori bertingkat (bisa dibuka-tutup). Setiap baris menampilkan jumlah Finding gagal; Area yang punya Hardening Score menampilkan skornya. Memilih baris langsung memfilter tabel.
-- **Findings:** tabel severity (badge berwarna; Critical = teks putih di latar merah), Exposure, Area, judul. Ada scrollbar. Judul panel menampilkan filter aktif di kanan. Kalau kosong, tampilkan pesan yang menjelaskan sebabnya (menunggu hasil, belum ada laporan, atau semua tersaring beserta tombol untuk membukanya).
+- **Findings:** tabel severity (badge berwarna; Critical = teks gelap tebal di latar biru muda, juga di baris terpilih; di layar lebar cukup teks tanpa warna), Exposure, Area, judul. Ada scrollbar. Judul panel menampilkan filter aktif di kanan. Kalau kosong, tampilkan pesan yang menjelaskan sebabnya (menunggu hasil, belum ada laporan, atau semua tersaring beserta tombol untuk membukanya).
 - **Detail:** severity, Exposure, Area/kategori, confidence, deskripsi, evidence, `file:line` dan snippet ±2 baris untuk Code (secret termask), request/response untuk Web, remediation, dan **Assumption** kalau ada. Bisa di-scroll.
 - **Popup detail (Enter):** modal 80% × 85% di atas `Clear`, menampilkan evidence lengkap, scroll dengan ↑↓/PgUp/PgDn, `n`/`N` untuk Finding berikutnya/sebelumnya.
 - **Toast:** kotak kecil di kanan bawah selama ±3 detik untuk info/sukses/error (misalnya "Saved ./zwei-toko-1764655260.md").
@@ -696,7 +696,7 @@ Baris tombol di bawah hanya menampilkan tombol yang berlaku di panel yang sedang
 
 **Suspend (sudo, `$EDITOR`):** keluar dari raw mode dan alternate screen (serta mouse capture), jalankan perintahnya, lalu masuk lagi dan panggil `terminal.clear()`. Jangan memanggil `ratatui::init()` dua kali karena panic hook akan menumpuk.
 
-**Warna:** truecolor dengan palet gelap "baja dan ungu": netral, supaya hanya severity dan fokus yang berwarna. Teks `#DADADA`, muted `#97989A`, border `#424346`, accent ungu `#B5A0FA` (fokus, penanda baris, judul), baris terpilih `#2B2740`; Critical teks putih di latar `#CF2030`, High `#F2935C`, Medium `#DCB957`, Low hijau `#5FCF9F`, Info muted. Hijau hanya untuk Low. Latar mengikuti terminal. Simpan di `theme.rs` supaya mudah diganti.
+**Warna:** truecolor dengan palet gelap "Steel": netral, supaya hanya severity dan fokus yang berwarna, tanpa merah. Teks `#DEDEDE`, muted `#AAAAAA`, border `#666666`, accent biru muda `#A6C7E8` (border panel yang fokus, judul di Detail), penanda baris `#090909` di latar `#719AC4`, baris terpilih `#232323`, baris kode yang cocok `#DEDEDE` di latar `#334F73`; judul panel yang fokus tetap netral. Critical teks `#090909` tebal di latar `#A6C7E8`, High `#F2935C`, Medium `#DCB957`, Low hijau `#5FCF9F`, Info muted. Hijau hanya untuk Low. Latar mengikuti terminal. Simpan di `theme.rs` supaya mudah diganti.
 
 ## CLI `zwei`
 
@@ -1092,7 +1092,7 @@ Dirilis sebagai v0.4.0 untuk Linux dan macOS.
 - [ ] Pemeriksaan `X25519MLKEM768` diuji terhadap server yang mendukung dan yang tidak.
 - [ ] Isi secret tidak muncul di Report, audit log, atau pesan error (test).
 - [ ] `zwei web` menampilkan hasilnya di TUI, teks, Markdown, dan JSON; `zwei paths` dan `zwei diff` menerimanya, dan `zwei diff` tidak menyebut Closed untuk path yang tidak sempat diperiksa.
-- [ ] `install.sh` memasang `zwei` dan `zwei-web` bersama. `zwei` tanpa subcommand memberi hasil yang sama dengan v0.3.0.
+- [ ] `install.sh` memasang `zwei` dan `zwei-web` bersama. `zwei` tanpa subcommand memberi hasil yang sama dengan v0.3.1.
 - [ ] README menyatakan bahwa memindai sistem orang lain tanpa izin bisa melanggar hukum.
 - [ ] Uji lapangan ke satu aplikasi milik sendiri sebelum rilis.
 
