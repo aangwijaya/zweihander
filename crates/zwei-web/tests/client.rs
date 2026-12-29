@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use lab::{Lab, Record, Reply, World, get_token, local, local_with, network};
 use zwei_core::verify::VERIFY_PATH;
-use zwei_web::client::{Body, Client, Network, Redirect, RequestError, Stop};
+use zwei_web::audit::AuditLog;
+use zwei_web::client::{
+    Body, Client, Network, Redirect, RequestError, Session, SessionError, Stop,
+};
 
 const MIB: usize = 1024 * 1024;
 const PUBLIC: &str = "https://example.com";
@@ -74,19 +77,42 @@ fn at_most_four_requests_at_a_time() {
 }
 
 /// `Scope` is a plain struct, so a value that `zwei.toml` may not hold can
-/// still get here.
+/// still get here. Slow answers show the concurrency; they would hide the rate,
+/// so that one is judged from fast answers.
 #[test]
 fn a_scope_made_in_code_cannot_raise_the_limits() {
-    let lab = Lab::http(|_| Reply::ok("page").after(Duration::from_millis(1500)));
-    let world = World::new("raise", &[&lab.url()]);
+    let slow = Lab::http(|_| Reply::ok("page").after(Duration::from_millis(1500)));
+    let fast = Lab::http(|_| Reply::ok("page"));
+    for (name, lab) in [("raise-slow", &slow), ("raise-fast", &fast)] {
+        let world = World::new(name, &[&lab.url()]);
+        let mut scope = world.scope();
+        (scope.rate_limit, scope.concurrency) = (255, 255);
+        let client = world.open(&scope, &Network::system())[0]
+            .verify()
+            .expect("local");
+        get_from_threads(&[&client; 7], 1);
+    }
+    assert_eq!(slow.most_at_once(), 4);
+    assert_rate(&fast.records(), 5);
+}
+
+/// A header may hold a tab, so only the check of the session refuses it.
+#[test]
+fn a_scope_made_in_code_cannot_put_a_control_character_in_a_header() {
+    let lab = Lab::http(|_| Reply::ok("page"));
+    let world = World::new("raw-contact", &[&lab.url()]);
     let mut scope = world.scope();
-    (scope.rate_limit, scope.concurrency) = (255, 255);
-    let client = world.open(&scope, &Network::system())[0]
-        .verify()
-        .expect("local");
-    get_from_threads(&[&client; 7], 1);
-    assert_rate(&lab.records(), 5);
-    assert_eq!(lab.most_at_once(), 4);
+    for contact in ["a\tb", "a\r\nX-Extra: b", "a\u{7f}b"] {
+        scope.contact = Some(contact.to_string());
+        let state = world.state();
+        let audit = AuditLog::create(&state).expect("audit log");
+        let error = Session::open(&scope, &state, audit, &Network::system()).err();
+        assert!(
+            matches!(error, Some(SessionError::Contact)),
+            "{contact:?}: {error:?}"
+        );
+    }
+    assert_eq!(lab.connections(), 0);
 }
 
 #[test]
@@ -245,6 +271,29 @@ fn a_redirect_is_shown_and_not_followed() {
 }
 
 #[test]
+fn a_redirect_to_another_origin_is_recorded_once_and_without_the_query() {
+    let lab = Lab::http(|r| {
+        let to = match r.target.as_str() {
+            "/same" => "/next",
+            _ => "https://elsewhere.example/a?b=c",
+        };
+        Reply::new(302, &[("Location", to)], b"")
+    });
+    let (_world, client) = local("redirect-record", &lab);
+    for path in ["/same", "/a?key=1", "/a?key=2", "/b"] {
+        client.get(path).expect("an answer");
+    }
+    let found: Vec<(String, String)> = client
+        .redirects()
+        .into_iter()
+        .map(|(from, to)| (from, to.to_string()))
+        .collect();
+    let to = "https://elsewhere.example".to_string();
+    let from = |path: &str| format!("{}{path}", lab.url());
+    assert_eq!(found, [(from("/a"), to.clone()), (from("/b"), to)]);
+}
+
+#[test]
 fn a_request_says_who_sends_it_and_nothing_else() {
     let lab = Lab::http(|_| Reply::ok("page"));
     let version = env!("CARGO_PKG_VERSION");
@@ -321,9 +370,21 @@ fn only_an_https_target_on_port_443_may_be_asked_on_port_80() {
     assert_eq!(http.requests(), ["GET /"]);
     assert_eq!(http.records()[0].header("host"), Some("example.com"));
 
-    let (_world, client) = local("no-port-80", &http);
-    let error = client.get_plain_http().expect_err("refused");
-    assert_eq!(error, RequestError::NoPlainHttp);
+    // https on another port, and http on port 443. Port 80 could be reached.
+    let (tls, plain) = ("https://example.com:8443", "http://example.com:443");
+    let world = World::new("no-port-80", &[tls, plain]);
+    let (tls_line, plain_line) = (world.line(tls), world.line(plain));
+    let tls_lab = Lab::https("example.com", move |_| Reply::ok(&tls_line));
+    let plain_lab = Lab::http(move |_| Reply::ok(&plain_line));
+    let routes = [
+        ("example.com", 8443, &tls_lab),
+        ("example.com", 443, &plain_lab),
+        ("example.com", 80, &http),
+    ];
+    for client in world.clients(&network(&routes)) {
+        let error = client.get_plain_http().expect_err("refused");
+        assert_eq!(error, RequestError::NoPlainHttp, "{}", client.origin());
+    }
     assert_eq!(http.connections(), 1);
 }
 
