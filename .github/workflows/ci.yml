@@ -160,6 +160,45 @@ jobs:
             echo "::error::zwei code exited with ${SCAN_CODE:-no exit code}"
             exit 1
           fi
+  # ADR 0015: zwei-web links the C code of aws-lc, so its static build is proved on both
+  # architectures here and not first at a release. The sandbox image has no aarch64 compiler.
+  web-scanner:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    env:
+      TARGET: ${{ matrix.target }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: C compiler for static builds
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Toolchain (same as the sandbox image)
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target "$TARGET"
+          rustup default 1.98.1
+      - run: cargo build --release --locked -p zwei-web --target "$TARGET"
+      - name: The program is static and runs
+        run: |
+          set -euo pipefail
+          exe="target/$TARGET/release/zwei-web"
+          if readelf -l "$exe" | grep -q INTERP; then
+            echo "::error::zwei-web is not static"
+            exit 1
+          fi
+          "$exe" --version
+          ls -l "$exe"
+      - run: cargo test --locked -p zwei-web --test tls_facts --target "$TARGET"
   # Not on pull requests: GitHub's macOS arm64 runners are often out of capacity, and a job
   # cancelled in the queue would fail every node's CI. Every push to dev and main still runs it.
   macos:

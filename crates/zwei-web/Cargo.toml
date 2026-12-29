@@ -26,7 +26,7 @@ toml = { workspace = true }
 # Pinned: the call that sets the crypto provider is not covered by semver. An
 # upgrade has to pass tests/tls_facts.rs.
 ureq = { version = "=3.6.1", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
 
 [dev-dependencies]

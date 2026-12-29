@@ -103,6 +103,15 @@ fn ureq_with_aws_lc_rs_negotiates_x25519mlkem768() {
     assert_eq!(read_page(server), Some(NamedGroup::X25519MLKEM768));
 }
 
+/// `zwei-web` uses the order of the provider. An upgrade of `rustls` that moves
+/// the hybrid group must be noticed: the client sends a key share for the first
+/// group only, so a server may then settle for a classical one.
+#[test]
+fn the_hybrid_group_is_offered_first() {
+    let first = aws_lc_rs::default_provider().kx_groups[0].name();
+    assert_eq!(first, NamedGroup::X25519MLKEM768);
+}
+
 /// The contrast to the test above: the group is the negotiated one, and a
 /// server without post-quantum key exchange can still be read.
 #[test]
