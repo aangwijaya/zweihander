@@ -1,7 +1,7 @@
 //! Which addresses may be scanned. Pure: the caller resolves the name.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The answer for one host and its addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,12 +19,18 @@ pub enum Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     NoAddress,
+    /// `0.0.0.0/8` or `::`.
     Unspecified,
     /// `169.254.0.0/16` or `fe80::/10`, so also the cloud metadata address.
     LinkLocal,
     Multicast,
     /// `100.64.0.0/10`.
     SharedAddressSpace,
+    /// `240.0.0.0/4`, with the broadcast address, or `fec0::/10`.
+    Reserved,
+    /// An IPv6 address that a gateway translates to an IPv4 address that is not
+    /// public.
+    Translated,
     /// Any other name with a loopback or private address.
     InsideAddress,
     /// A local name or a written address, with both public and inside addresses.
@@ -41,6 +47,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Multicast => "the address is a multicast address",
             Refusal::SharedAddressSpace => "the address is in the shared range 100.64.0.0/10",
+            Refusal::Reserved => "the address is reserved",
+            Refusal::Translated => {
+                "the IPv6 address leads through a gateway to an IPv4 address that is not public"
+            }
             Refusal::InsideAddress => {
                 "the name has a loopback or private address; only localhost, *.localhost, \
                  *.test and an address written in the URL may have one"
@@ -113,21 +123,42 @@ fn range(address: IpAddr) -> Range {
     } else if let Some(v4) = v6.to_ipv4() {
         // IPv4-mapped and IPv4-compatible; `::` and `::1` are handled above.
         range_v4(v4)
+    } else if let Some(v4) = translated(v6) {
+        match range_v4(v4) {
+            Range::Public => Range::Public,
+            _ => Range::Never(Refusal::Translated),
+        }
     } else if v6.is_unicast_link_local() {
         Range::Never(Refusal::LinkLocal)
     } else if v6.is_multicast() {
         Range::Never(Refusal::Multicast)
     } else if v6.is_unique_local() {
         Range::Inside
+    } else if v6.segments()[0] & 0xFFC0 == 0xFEC0 {
+        // Site-local, replaced by `fc00::/7`.
+        Range::Never(Refusal::Reserved)
     } else {
         Range::Public
     }
 }
 
+/// The IPv4 address behind NAT64 (`64:ff9b::/96`, RFC 6052) and 6to4
+/// (`2002::/16`, RFC 3056).
+fn translated(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let (high, low) = match v6.segments() {
+        [0x64, 0xFF9B, 0, 0, 0, 0, high, low] => (high, low),
+        [0x2002, high, low, ..] => (high, low),
+        _ => return None,
+    };
+    Some(Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)))
+}
+
 fn range_v4(v4: Ipv4Addr) -> Range {
     let [a, b, ..] = v4.octets();
-    if v4.is_unspecified() {
+    if a == 0 {
         Range::Never(Refusal::Unspecified)
+    } else if a >= 240 {
+        Range::Never(Refusal::Reserved)
     } else if v4.is_link_local() {
         Range::Never(Refusal::LinkLocal)
     } else if v4.is_multicast() {

@@ -28,6 +28,8 @@ use Kind::{Inside, Never, Public};
 const RANGES: &[(&str, Kind)] = &[
     // Unspecified.
     ("0.0.0.0", Never(Refusal::Unspecified)),
+    ("0.255.255.255", Never(Refusal::Unspecified)),
+    ("1.0.0.0", Public),
     ("::", Never(Refusal::Unspecified)),
     // 10.0.0.0/8
     ("9.255.255.255", Public),
@@ -65,6 +67,9 @@ const RANGES: &[(&str, Kind)] = &[
     ("223.255.255.255", Public),
     ("224.0.0.0", Never(Refusal::Multicast)),
     ("239.255.255.255", Never(Refusal::Multicast)),
+    // 240.0.0.0/4
+    ("240.0.0.0", Never(Refusal::Reserved)),
+    ("255.255.255.255", Never(Refusal::Reserved)),
     // ::1
     ("::1", Inside),
     // fc00::/7
@@ -79,9 +84,13 @@ const RANGES: &[(&str, Kind)] = &[
         "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         Never(Refusal::LinkLocal),
     ),
-    ("fec0::", Public),
+    // fec0::/10
+    ("fec0::", Never(Refusal::Reserved)),
     // ff00::/8
-    ("feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", Public),
+    (
+        "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        Never(Refusal::Reserved),
+    ),
     ("ff00::", Never(Refusal::Multicast)),
     ("ff02::1", Never(Refusal::Multicast)),
     ("2606:4700::1111", Public),
@@ -98,6 +107,18 @@ const RANGES: &[(&str, Kind)] = &[
     ("::127.0.0.1", Inside),
     ("::192.168.1.1", Inside),
     ("::169.254.169.254", Never(Refusal::LinkLocal)),
+    // NAT64: the same addresses behind a gateway.
+    ("64:ff9b::8.8.8.8", Public),
+    ("64:ff9b::127.0.0.1", Never(Refusal::Translated)),
+    ("64:ff9b::192.168.1.1", Never(Refusal::Translated)),
+    ("64:ff9b::169.254.169.254", Never(Refusal::Translated)),
+    // Not the NAT64 prefix.
+    ("64:ff9b:0:0:0:1:7f00:1", Public),
+    // 6to4.
+    ("2002:808:808::1", Public),
+    ("2002:7f00:1::1", Never(Refusal::Translated)),
+    ("2002:a9fe:a9fe::1", Never(Refusal::Translated)),
+    ("2003:7f00:1::1", Public),
 ];
 
 #[test]
