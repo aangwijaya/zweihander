@@ -11,7 +11,8 @@
 # Crates in `offline` must not reach any `network_crates` through their
 # transitive dependency closure in Cargo.lock, skipping their own `optional`
 # dependencies (SPEC, Prinsip keamanan no. 9; ADR 0007).
-offline = ["zwei-core", "zwei-coding-agent", "zwei-code", "zwei-wasm", "zwei-host"]
+# `zwei` itself is offline too: network code lives only in zwei-web (ADR 0015).
+offline = ["zwei-core", "zwei-coding-agent", "zwei-code", "zwei-wasm", "zwei-host", "zwei-tui"]
 
 network_crates = [
     "reqwest",
@@ -41,8 +42,8 @@ dependencies = ["zwei-core", "serde_json", "toml"]
 optional = []
 
 # `serde` (derive) is not in the SPEC row for zwei-tui but is already used by
-# the crate for zwei.toml [context]. zwei-web (v0.2) and zwei-cloud (v0.3) are
-# added when those crates exist.
+# the crate for zwei.toml [context]. zwei-web is a program of its own and never
+# a dependency here (ADR 0015).
 [crates.zwei-tui]
 dependencies = [
     "zwei-core",

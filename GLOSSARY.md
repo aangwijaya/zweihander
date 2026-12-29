@@ -8,6 +8,10 @@ Auditor keamanan untuk developer yang membangun aplikasi dengan bantuan AI. Ia m
 Bagian Zweihander yang memeriksa satu host Linux dari dalam, tanpa mengubah apa pun.
 _Avoid_: agent, host agent, zwei-agent
 
+**Web Scanner**:
+Bagian Zweihander yang memeriksa aplikasi yang sedang berjalan dari luar, lewat jaringan. Hanya bagian ini yang mengirim **Probe**.
+_Avoid_: versi web (itu Zweihander di browser), crawler, web agent
+
 **Rule**:
 Satu logika deteksi bernama yang menghasilkan **Finding**, dengan kategori, severity, dan CWE-nya sendiri.
 _Avoid_: check, aturan, detector
@@ -95,6 +99,10 @@ _Avoid_: kill chain, attack chain, attack scenario
 **Closed**:
 Status **Finding** atau **Attack Path** yang ada di **Report** lama dan tidak ada lagi di Report baru, padahal scan baru memeriksa bagian yang sama. Kalau bagian itu tidak diperiksa, statusnya tidak diketahui, bukan Closed.
 _Avoid_: fixed, resolved, selesai
+
+**Trace** (jejak):
+Tanda di host bahwa orang lain mungkin pernah masuk dan bertahan di sana. Trace adalah petunjuk, bukan bukti, dan tidak adanya Trace tidak berarti host itu bersih.
+_Avoid_: IOC, malware, bukti peretasan
 
 **Hardening Score**:
 Nilai 0–100 dari bobot **Rule** yang lulus dalam satu **Area**, hanya untuk Area yang punya Rule lulus/gagal seperti Host dan Coding Agents. Nilai ini tidak mengukur seberapa mudah **Target** ditembus dari luar.
