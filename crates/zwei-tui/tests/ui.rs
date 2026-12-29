@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 
 use zwei_core::score::hardening_score;
 use zwei_core::summary::area_name;
@@ -306,13 +306,89 @@ fn severity_and_selection_colors_match_theme() {
 
     let (cx, cy) = find(buf, "CRITICAL").expect("Critical badge");
     let (fg, bg) = cell(buf, cx, cy);
-    assert_eq!(fg, Color::White, "Critical text colour");
+    assert_eq!(fg, theme::INK, "Critical text colour");
     assert_eq!(bg, theme::CRITICAL_BG, "Critical background");
 
     let (hx, hy) = find(buf, "HIGH").expect("High badge");
     let (_fg, bg) = cell(buf, hx, hy);
     assert_eq!(bg, theme::SELECTED_BG, "selected row background");
     let _ = (cy, hy);
+}
+
+#[test]
+fn palette_has_no_red() {
+    assert_eq!(theme::POINTER, Color::Rgb(0x71, 0x9A, 0xC4));
+    assert_eq!(theme::ACCENT, Color::Rgb(0xA6, 0xC7, 0xE8));
+    assert_eq!(theme::SNIPPET_BG, Color::Rgb(0x33, 0x4F, 0x73));
+    assert_eq!(theme::CRITICAL_BG, Color::Rgb(0xA6, 0xC7, 0xE8));
+}
+
+#[test]
+fn critical_badge_stays_readable_on_the_selected_row() {
+    let app = loaded(vec![code(
+        "demo",
+        Severity::Critical,
+        Status::Fail,
+        Exposure::Internet,
+    )]);
+    let (term, _) = render(100, 30, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "CRITICAL").expect("Critical badge");
+    for col in x..x + 8 {
+        assert_eq!(cell(buf, col, y), (theme::INK, theme::CRITICAL_BG));
+        assert!(buf[(col, y)].modifier.contains(Modifier::BOLD));
+    }
+    let (tx, ty) = find(buf, "demo title").expect("Finding title");
+    assert_eq!(ty, y);
+    assert_eq!(buf[(tx, ty)].bg, theme::SELECTED_BG);
+}
+
+#[test]
+fn pointer_glyph_is_ink_on_steel() {
+    let mut app = loaded(vec![code(
+        "demo",
+        Severity::Critical,
+        Status::Fail,
+        Exposure::Internet,
+    )]);
+    for (width, glyph) in [(100, "\u{25b6}"), (140, "> 01")] {
+        let (term, _) = render(width, 32, &app);
+        let buf = term.backend().buffer();
+        let (x, y) = find(buf, glyph).expect("focused pointer");
+        assert_eq!(cell(buf, x, y), (theme::INK, theme::POINTER));
+    }
+    press(&mut app, KeyCode::Left);
+    let (term, _) = render(140, 32, &app);
+    let buf = term.backend().buffer();
+    let (x, y) = find(buf, "> 01").expect("unfocused pointer");
+    assert_eq!(cell(buf, x, y), (theme::MUTED, Color::Reset));
+}
+
+#[test]
+fn labels_survive_without_colour() {
+    for (severity, full, short) in [
+        (Severity::Critical, "CRITICAL", "CRIT"),
+        (Severity::High, "HIGH", "HIGH"),
+        (Severity::Medium, "MEDIUM", "MED"),
+        (Severity::Low, "LOW", "LOW"),
+        (Severity::Info, "INFO", "INFO"),
+    ] {
+        let app = loaded(vec![code(
+            "demo",
+            severity,
+            Status::Fail,
+            Exposure::Internet,
+        )]);
+        for (width, glyph, label) in [(100, "\u{25b6}", full), (140, "> 01", short)] {
+            let (term, _) = render(width, 32, &app);
+            let text = screen(&term);
+            assert!(
+                text.lines().any(|line| line.contains(glyph)
+                    && line.split_whitespace().any(|word| word == label)),
+                "{label} at {width}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -770,8 +846,8 @@ fn score_colors_match_thresholds() {
     for score in [0, 10, 49] {
         assert_eq!(
             theme::score_style(score).fg,
-            Some(theme::CRITICAL_BG),
-            "red at {score}"
+            Some(theme::HIGH_FG),
+            "orange at {score}"
         );
     }
     for score in [50, 79] {
@@ -1132,7 +1208,7 @@ fn wide_layout_tracks_the_selected_finding_across_resize() {
         let (x, y) = find(buf, "> 500").expect("pointer and visible ordinal");
         assert_eq!(areas.hit(x, y), Some(Hit::Finding(499)));
         assert_eq!(areas.hit(detail.x + 1, y), Some(Hit::Detail));
-        assert_eq!(buf[(x, y)].bg, Color::Rgb(0xE4, 0x00, 0x2B));
+        assert_eq!(buf[(x, y)].bg, theme::POINTER);
         assert!(row_of(buf, findings.y).contains("Detail 500"));
         assert!(row_of(buf, 30).contains("Enter detail"));
         assert!(row_of(buf, 31).contains("q quit"));
@@ -1140,13 +1216,13 @@ fn wide_layout_tracks_the_selected_finding_across_resize() {
 }
 
 #[test]
-fn silver_badge_follows_focus() {
+fn neutral_badge_follows_focus() {
     let mut app = loaded(data(3));
     for label in ["Findings", "View"] {
         let (term, _) = render(120, 32, &app);
         let buf = term.backend().buffer();
         let pos = find(buf, label).unwrap();
-        assert_eq!(buf[pos].bg, theme::TEXT);
+        assert_eq!(cell(buf, pos.0, pos.1), (theme::INK, theme::TEXT));
         press(&mut app, KeyCode::Left);
     }
 }
@@ -1211,7 +1287,7 @@ fn regression_tabs_in_source_render_without_changing_the_report() {
             let (term, _) = render(w, 52, &app);
             let buf = term.backend().buffer();
             let (x, y) = find(buf, "CurvePreferences:").expect("source in Detail");
-            assert_eq!(buf[(x, y)].bg, theme::SNIPPET_BG);
+            assert_eq!(cell(buf, x, y), (theme::TEXT, theme::SNIPPET_BG));
             assert!(x >= 8);
         }
     }

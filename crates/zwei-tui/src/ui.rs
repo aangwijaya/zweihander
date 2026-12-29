@@ -793,15 +793,8 @@ fn render_wide_findings(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec
         let selected = index == pos;
         let y = inner.y + 2 + j as u16 * stride;
         let rect = Rect::new(inner.x, y, inner.width, 1);
-        let cursor = if selected && focused {
-            Span::styled(
-                ">",
-                Style::new()
-                    .fg(ratatui::style::Color::White)
-                    .bg(theme::POINTER),
-            )
-        } else if selected {
-            Span::styled(">", theme::muted_style())
+        let cursor = if selected {
+            Span::styled(">", theme::pointer_style(focused))
         } else {
             Span::raw(" ")
         };
@@ -963,7 +956,14 @@ fn render_findings(
     let title_width = table_width.saturating_sub(1 + fixed) as usize;
     let rows = visible.iter().enumerate().map(|(i, f)| {
         let ordinal = numbered.then(|| format!("{:02}", i + 1));
-        finding_row(f, show_area, title_width, ordinal)
+        // Table highlight styles paint over the cells. Set the row backdrop
+        // first so the Critical badge can keep its own background.
+        let row = finding_row(f, show_area, title_width, ordinal);
+        if app.selected() == Some(i) {
+            row.style(theme::selected_style())
+        } else {
+            row
+        }
     });
     let header = Row::new(columns.iter().map(|&(name, _)| name).chain(["Finding"]))
         .style(theme::muted_style());
@@ -973,9 +973,8 @@ fn render_findings(
         .chain([Constraint::Fill(1)]);
     let table = Table::new(rows, widths)
         .header(header)
-        .highlight_symbol("▶")
+        .highlight_symbol(Span::styled("▶", theme::pointer_style(true)))
         .highlight_spacing(HighlightSpacing::Always)
-        .row_highlight_style(theme::selected_style())
         .column_spacing(1);
 
     let table_area = Rect::new(inner.x, inner.y, table_width, inner.height);
@@ -989,12 +988,6 @@ fn render_findings(
     let rows_y = inner.y + 1;
     for i in 0..count {
         let y = rows_y + i as u16;
-        // Ratatui applies the row background over its highlight symbol.
-        if app.selected() == Some(offset + i) {
-            frame.buffer_mut()[(inner.x, y)]
-                .set_fg(ratatui::style::Color::White)
-                .set_bg(theme::POINTER);
-        }
         rects.push(Rect::new(inner.x, y, table_width, 1));
     }
 
@@ -1064,7 +1057,7 @@ fn detail_text(app: &App, width: u16) -> Vec<Line<'static>> {
         } else if s.starts_with("Assumption:") {
             Style::new().fg(theme::MUTED)
         } else if in_snippet && matched.as_deref() == Some(s.as_str()) {
-            Style::new().bg(theme::SNIPPET_BG)
+            theme::snippet_style()
         } else {
             Style::default()
         };
@@ -1208,7 +1201,7 @@ pub(crate) fn wide_detail(app: &App, width: u16, height: u16) -> Vec<Line<'stati
         let matched = l.line.saturating_sub(1).min(2) as usize;
         for (i, row) in l.snippet.iter().enumerate() {
             let style = if i == matched {
-                Style::new().bg(theme::SNIPPET_BG)
+                theme::snippet_style()
             } else {
                 Style::default()
             };

@@ -2,6 +2,10 @@
 
 Satu bagian per merge ke `main`: versi, tanggal, lalu poin singkat. Yang terbaru di atas.
 
+## Unreleased
+
+- TUI memakai palet Steel dan menjaga label Critical tetap terbaca saat baris dipilih.
+
 ## 0.3.0
 2026-12-28
 - Attack Path: Finding yang saling menyambung kini dirangkai menjadi jalur serangan, tanpa jaringan dan tanpa LLM. Enam jenisnya: secret di repo ke akun provider, password database ke isi database, konten yang dibaca Coding Agent ke kredensial, repo yang dibuka ke mesin, Docker API ke root, dan kontributor luar ke secret CI. Setiap jalur menyebut penyerang, langkah dengan teknik MITRE ATT&CK, kontrol yang hilang, dampak, dan langkah termurah untuk memutusnya
