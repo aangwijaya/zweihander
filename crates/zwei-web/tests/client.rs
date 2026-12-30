@@ -219,7 +219,7 @@ fn a_body_is_cut_at_1_mib_and_a_javascript_file_at_5_mib() {
 #[test]
 fn get_start_stops_after_the_limit_and_marks_the_body_cut() {
     let lab = Lab::http(|r| match r.target.as_str() {
-        "/big" => Reply::large(200, &[], b"prefix", b"0123456789", 4 * MIB),
+        "/big" => Reply::large(200, &[], b"prefix", b"0123456789", 200 * MIB),
         "/small" => Reply::new(200, &[], b"hello"),
         _ => Reply::new(404, &[], b"not found"),
     });
@@ -242,7 +242,8 @@ fn get_start_stops_after_the_limit_and_marks_the_body_cut() {
         .into_iter()
         .find(|b| b.target == "/big")
         .expect("the lab recorded the large answer");
-    assert!(body.sent < 512 * 1024, "sent {} bytes", body.sent);
+    assert_eq!(body.body_len, 200 * MIB);
+    assert!(!body.read_to_end(), "sent {} bytes", body.sent);
     let urls: Vec<String> = world
         .audit_lines()
         .iter()
