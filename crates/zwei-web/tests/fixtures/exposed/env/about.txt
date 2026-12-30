@@ -1,0 +1,3 @@
+A .env file stores configuration for an application.
+It often looks like this:
+DATABASE_URL=postgres://user:FAKEABOUT@db.example/app

@@ -1,0 +1,3 @@
+Apache Server Status for 127.0.0.1 (via 127.0.0.1)
+Server Version: Apache/2.4.57
+FAKE-SERVER-STATUS-VALUE

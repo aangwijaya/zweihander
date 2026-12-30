@@ -57,6 +57,8 @@ pub struct Reply {
     wait: Duration,
     /// After this many bytes, one byte at a time with this pause.
     drip: Option<(usize, Duration)>,
+    /// After `bytes`, repeat the chunk until this many body bytes were sent.
+    fill: Option<(Vec<u8>, usize)>,
 }
 
 impl Reply {
@@ -71,11 +73,37 @@ impl Reply {
             bytes: [head.as_bytes(), body].concat(),
             wait: Duration::ZERO,
             drip: None,
+            fill: None,
         }
     }
 
     pub fn ok(body: &str) -> Reply {
         Reply::new(200, &[], body.as_bytes())
+    }
+
+    /// A body of `total_body` bytes that is never held in memory: `prefix` and
+    /// then `chunk` repeated until the body is complete.
+    pub fn large(
+        status: u16,
+        headers: &[(&str, &str)],
+        prefix: &[u8],
+        chunk: &[u8],
+        total_body: usize,
+    ) -> Reply {
+        assert!(!chunk.is_empty(), "chunk must not be empty");
+        assert!(prefix.len() <= total_body, "prefix is longer than the body");
+        let mut head = format!("HTTP/1.1 {status} Test\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str(&format!("Content-Length: {total_body}\r\n\r\n"));
+        Reply {
+            head: head.len(),
+            bytes: [head.as_bytes(), prefix].concat(),
+            wait: Duration::ZERO,
+            drip: None,
+            fill: Some((chunk.to_vec(), total_body)),
+        }
     }
 
     /// Close the connection without an answer.
@@ -85,6 +113,7 @@ impl Reply {
             head: 0,
             wait: Duration::ZERO,
             drip: None,
+            fill: None,
         }
     }
 
@@ -102,6 +131,28 @@ impl Reply {
         self.drip = Some((self.head, pause));
         self
     }
+
+    fn body_len(&self) -> usize {
+        match &self.fill {
+            Some((_, total)) => *total,
+            None => self.bytes.len().saturating_sub(self.head),
+        }
+    }
+}
+
+/// How much of one answer body the server managed to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodySent {
+    pub target: String,
+    pub method: String,
+    pub body_len: usize,
+    pub sent: usize,
+}
+
+impl BodySent {
+    pub fn read_to_end(&self) -> bool {
+        self.sent >= self.body_len
+    }
 }
 
 type Handler = dyn Fn(&Record) -> Reply + Send + Sync;
@@ -109,6 +160,7 @@ type Handler = dyn Fn(&Record) -> Reply + Send + Sync;
 #[derive(Default)]
 struct Seen {
     records: Mutex<Vec<Record>>,
+    bodies: Mutex<Vec<BodySent>>,
     connections: AtomicUsize,
     now: AtomicUsize,
     most: AtomicUsize,
@@ -176,6 +228,11 @@ impl Lab {
         self.seen.connections.load(SeqCst)
     }
 
+    /// What the server wrote of each answer body.
+    pub fn bodies(&self) -> Vec<BodySent> {
+        self.seen.bodies.lock().expect("bodies").clone()
+    }
+
     /// The most requests that waited for their answer at the same time.
     pub fn most_at_once(&self) -> usize {
         self.seen.most.load(SeqCst)
@@ -229,15 +286,61 @@ fn answer<S: Read + Write>(stream: S, handler: &Handler, seen: &Seen) -> io::Res
     }
 
     let mut stream = reader.into_inner();
+    let body_len = reply.body_len();
+    let (sent, result) = write_reply(&mut stream, &reply);
+    seen.bodies.lock().expect("bodies").push(BodySent {
+        target: record.target.clone(),
+        method: record.method.clone(),
+        body_len,
+        sent,
+    });
+    result?;
+    Ok(stream)
+}
+
+fn write_reply<S: Write>(stream: &mut S, reply: &Reply) -> (usize, io::Result<()>) {
+    let mut total = 0usize;
+    let result = write_reply_inner(stream, reply, &mut total);
+    let body = total.saturating_sub(reply.head).min(reply.body_len());
+    (body, result)
+}
+
+fn write_reply_inner<S: Write>(stream: &mut S, reply: &Reply, total: &mut usize) -> io::Result<()> {
+    if let Some((chunk, total_body)) = &reply.fill {
+        write_counted(stream, &reply.bytes, total)?;
+        stream.flush()?;
+        let mut body = total.saturating_sub(reply.head);
+        while body < *total_body {
+            let take = (*total_body - body).min(chunk.len());
+            write_counted(stream, &chunk[..take], total)?;
+            body = total.saturating_sub(reply.head);
+            stream.flush()?;
+        }
+        return Ok(());
+    }
     let (at_once, pause) = reply.drip.unwrap_or((reply.bytes.len(), Duration::ZERO));
-    stream.write_all(&reply.bytes[..at_once])?;
+    write_counted(stream, &reply.bytes[..at_once], total)?;
     stream.flush()?;
     for byte in &reply.bytes[at_once..] {
         thread::sleep(pause);
-        stream.write_all(&[*byte])?;
+        write_counted(stream, &[*byte], total)?;
         stream.flush()?;
     }
-    Ok(stream)
+    Ok(())
+}
+
+fn write_counted<S: Write>(stream: &mut S, mut data: &[u8], total: &mut usize) -> io::Result<()> {
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                *total += n;
+                data = &data[n..];
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// A network in which each host has a public address of its own, and

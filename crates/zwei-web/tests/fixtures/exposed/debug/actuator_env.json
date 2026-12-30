@@ -1,0 +1,1 @@
+{"activeProfiles":["production"],"propertySources":[{"name":"systemEnvironment","properties":{"DB_PASSWORD":{"value":"FAKE-ACTUATOR-PASSWORD"},"APP_NAME":{"value":"example"}}}]}
