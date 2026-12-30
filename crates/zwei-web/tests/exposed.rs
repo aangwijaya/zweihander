@@ -526,7 +526,7 @@ fn augmented(path: &str, body: &[u8]) -> Vec<u8> {
         );
     if is_json {
         let mut value: serde_json::Value = serde_json::from_slice(body).expect("JSON fixture");
-        let secrets = serde_json::Value::Array(
+        let markers = serde_json::Value::Array(
             FAKE_VALUES
                 .iter()
                 .map(|s| serde_json::Value::String((*s).to_string()))
@@ -535,7 +535,7 @@ fn augmented(path: &str, body: &[u8]) -> Vec<u8> {
         value
             .as_object_mut()
             .expect("JSON object")
-            .insert("fixtureSecrets".to_string(), secrets);
+            .insert("fixtureSecrets".to_string(), markers);
         return serde_json::to_vec(&value).expect("JSON");
     }
     let mut out = body.to_vec();
@@ -613,7 +613,7 @@ fn all_vulnerable_paths_are_found_without_content() {
     ] {
         assert_no_fake_secrets(text, what);
         assert!(!text.contains("exampleuser"), "{what} leaked a user name");
-        assert!(!text.contains("-----BEGIN"), "{what} leaked a key");
+        assert!(!text.contains("PRIVATE KEY"), "{what} leaked a key");
     }
 }
 
