@@ -13,12 +13,13 @@ use crate::address::{self, Refusal, Verdict};
 use crate::cli::{EXIT_USAGE, EXIT_WRITE};
 use crate::scope::{self, FILE_NAME, Label, Origin, Scope, ScopeError, Target};
 use crate::state::{State, StateError};
+use crate::user::{self, UserError};
 use crate::{Env, files, shown};
 
 /// Why `init` stopped.
 #[derive(Debug)]
 pub enum InitError {
-    Root,
+    User(UserError),
     Refused(Refusal),
     Scope(ScopeError),
     /// The target is listed with this label, not with the one asked for.
@@ -43,7 +44,7 @@ impl InitError {
 impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            InitError::Root => f.write_str("refusing to run as root: run it as your own user"),
+            InitError::User(e) => e.fmt(f),
             InitError::Refused(reason) => write!(f, "this target is never scanned: {reason}"),
             InitError::Scope(e) => e.fmt(f),
             InitError::OtherLabel(label) => write!(
@@ -76,11 +77,15 @@ impl From<StateError> for InitError {
 }
 
 /// Add `origin` and return what to tell the user. `label` is `None` when the
-/// user gave none: `production`, or what the file already says.
-pub fn init(origin: Origin, label: Option<Label>, env: &Env) -> Result<String, InitError> {
-    if zwei_code::check_root(env.euid, false).is_err() {
-        return Err(InitError::Root);
-    }
+/// user gave none: `production`, or what the file already says. `lookup` is the
+/// one of [`user::refuse_root`].
+pub fn init(
+    origin: Origin,
+    label: Option<Label>,
+    env: &Env,
+    lookup: &dyn Fn() -> Option<u32>,
+) -> Result<String, InitError> {
+    let env = &user::refuse_root(env, lookup).map_err(InitError::User)?;
     let local = match origin.address() {
         Some(address) => match address::judge(origin.host(), &[address]) {
             Verdict::Refused(reason) => return Err(InitError::Refused(reason)),

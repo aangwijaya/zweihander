@@ -8,9 +8,11 @@ use std::process::Command;
 
 use zwei_core::verify::verify_line;
 use zwei_web::Env;
-use zwei_web::cli::{self, EXIT_USAGE};
+use zwei_web::cli::{self, EXIT_OK, EXIT_USAGE};
+use zwei_web::client::Network;
 use zwei_web::scope::{self, Origin};
 use zwei_web::state::{State, StateError};
+use zwei_web::user;
 
 const PUBLIC: &str = "https://example.com";
 
@@ -513,4 +515,116 @@ fn root_is_refused() {
     assert!(!sandbox.toml_path().exists());
     assert_eq!(files_below(&sandbox.0.join("home")), Vec::<PathBuf>::new());
     assert!(!sandbox.0.join("home/.local").exists());
+}
+
+/// Run as on a system without `/proc`, where the owner lookup gives `answer`.
+fn run_without_proc(sandbox: &Sandbox, args: &[&str], answer: Option<u32>) -> (u8, String, String) {
+    let env = Env {
+        euid: None,
+        ..sandbox.env()
+    };
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = cli::run_with_lookup(
+        &args,
+        &env,
+        &Network::system(),
+        &|| answer,
+        &mut stdout,
+        &mut stderr,
+    );
+    let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
+    (code, text(stdout), text(stderr))
+}
+
+/// The answers of the lookup that stop the program, with a part of the message.
+const REFUSED: [(Option<u32>, &str); 2] = [
+    (Some(0), "refusing to run as root"),
+    (None, "cannot tell which user"),
+];
+
+#[test]
+fn init_without_proc_refuses_root_and_an_unknown_user() {
+    let sandbox = Sandbox::new("no-proc-init");
+    for (answer, message) in REFUSED {
+        let (code, stdout, stderr) = run_without_proc(&sandbox, &["init", PUBLIC], answer);
+        assert_eq!((code, stdout.as_str()), (EXIT_USAGE, ""), "{answer:?}");
+        assert!(stderr.contains(message), "{answer:?}: {stderr}");
+        assert!(!sandbox.toml_path().exists(), "{answer:?}");
+        assert!(!sandbox.0.join("home/.local").exists(), "{answer:?}");
+    }
+
+    let me = sandbox.env().euid;
+    let (code, stdout, stderr) = run_without_proc(&sandbox, &["init", PUBLIC], me);
+    assert_eq!((code, stderr.as_str()), (EXIT_OK, ""));
+    assert!(stdout.starts_with("Added in "), "{stdout}");
+    assert!(sandbox.secret(PUBLIC).is_some());
+}
+
+#[test]
+fn verify_and_scan_without_proc_refuse_root_and_an_unknown_user() {
+    let sandbox = Sandbox::new("no-proc-scan");
+    sandbox.init_ok(&["http://127.0.0.1:9"]);
+    let before = files_below(&sandbox.state());
+    for args in [&["verify"][..], &["scan", "--format", "jsonl"]] {
+        for (answer, message) in REFUSED {
+            let (code, stdout, stderr) = run_without_proc(&sandbox, args, answer);
+            assert_eq!((code, stdout.as_str()), (EXIT_USAGE, ""), "{args:?}");
+            assert!(stderr.contains(message), "{args:?} {answer:?}: {stderr}");
+        }
+    }
+    assert_eq!(files_below(&sandbox.state()), before, "an audit log");
+
+    // A local target needs no token.
+    let me = sandbox.env().euid;
+    let (code, stdout, stderr) = run_without_proc(&sandbox, &["verify"], me);
+    assert_eq!(code, EXIT_OK, "{stderr}");
+    assert!(stdout.contains("no token needed"), "{stdout}");
+}
+
+/// Files must belong to the uid that the lookup found, not to the owner of the
+/// folder they are in.
+#[test]
+fn the_uid_of_the_lookup_is_used_for_the_owner_checks() {
+    let sandbox = Sandbox::new("no-proc-owner");
+    sandbox.init_ok(&["http://127.0.0.1:9"]);
+    let before = files_below(&sandbox.state());
+    let other = sandbox.env().euid.map(|uid| uid + 1);
+    for args in [&["init", PUBLIC][..], &["verify"]] {
+        let (code, stdout, _) = run_without_proc(&sandbox, args, other);
+        assert_eq!((code, stdout.as_str()), (EXIT_USAGE, ""), "{args:?}");
+    }
+    assert_eq!(files_below(&sandbox.state()), before);
+}
+
+#[test]
+fn version_and_help_need_no_known_user() {
+    let sandbox = Sandbox::new("no-proc-help");
+    for arg in ["--version", "--help"] {
+        let (code, _, stderr) = run_without_proc(&sandbox, &[arg], None);
+        assert_eq!((code, stderr.as_str()), (EXIT_OK, ""), "{arg}");
+    }
+}
+
+#[test]
+fn a_new_file_shows_the_current_user_and_is_removed() {
+    let sandbox = Sandbox::new("new-file");
+    let folder = sandbox.0.join("home");
+    assert_eq!(user::owner_of_new_file(&folder), sandbox.env().euid);
+    assert_eq!(files_below(&folder), Vec::<PathBuf>::new());
+    assert_eq!(user::owner_of_new_file(&folder.join("missing")), None);
+}
+
+/// A shared temporary folder belongs to root, the file in it to its creator.
+#[test]
+fn a_new_file_in_a_folder_of_another_user_shows_the_current_user() {
+    let me = Sandbox::new("shared-folder").env().euid;
+    let shared = ["/tmp", "/var/tmp", "/dev/shm"]
+        .map(Path::new)
+        .into_iter()
+        .find(|folder| {
+            fs::metadata(folder).is_ok_and(|m| Some(m.uid()) != me && m.mode() & 0o002 != 0)
+        })
+        .expect("a shared temporary folder of another user (do not run the tests as root)");
+    assert_eq!(user::owner_of_new_file(shared), me);
 }

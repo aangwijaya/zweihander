@@ -23,7 +23,7 @@ use crate::init::init;
 use crate::scan::{Ctx, scan};
 use crate::scope::{self, Label, Origin};
 use crate::state::{State, StateError};
-use crate::{Env, checks};
+use crate::{Env, checks, user};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -58,6 +58,19 @@ pub fn run_with(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
+    run_with_lookup(args, env, network, &user::lookup, stdout, stderr)
+}
+
+/// Like [`run_with`], with another answer to who runs this when `env` has no
+/// uid, because tests do not run as root.
+pub fn run_with_lookup(
+    args: &[String],
+    env: &Env,
+    network: &Network,
+    lookup: &dyn Fn() -> Option<u32>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     let text = match args {
         [a] if a == "--version" => format!("zwei-web {}\n", env!("CARGO_PKG_VERSION")),
         [a] if a == "--help" => USAGE.to_string(),
@@ -66,13 +79,13 @@ pub fn run_with(
                 Ok(parsed) => parsed,
                 Err(message) => return usage_error(&message, stderr),
             };
-            match init(origin, label, env) {
+            match init(origin, label, env, lookup) {
                 Ok(text) => text,
                 Err(e) => return failure(&e, e.exit_code(), stderr),
             }
         }
         [a] if a == "verify" => {
-            let checked = match check_tokens(env, network, stderr) {
+            let checked = match check_tokens(env, network, lookup, stderr) {
                 Ok(checked) => checked,
                 Err(code) => return code,
             };
@@ -86,7 +99,7 @@ pub fn run_with(
             };
         }
         [a, format, value] if a == "scan" && format == "--format" && value == "jsonl" => {
-            return scan_all(env, network, stdout, stderr);
+            return scan_all(env, network, lookup, stdout, stderr);
         }
         [a, ..] if a == "scan" => return usage_error("scan needs --format jsonl", stderr),
         [] => return usage_error("missing command", stderr),
@@ -117,11 +130,16 @@ type Checked = (TokenClient, Result<Client, TokenError>);
 
 /// Check the token of every target. This is the only way from the command line
 /// to a [`Client`]. An error was already written to `stderr`.
-fn check_tokens(env: &Env, network: &Network, stderr: &mut dyn Write) -> Result<Vec<Checked>, u8> {
-    if zwei_code::check_root(env.euid, false).is_err() {
-        let message = "refusing to run as root: run it as your own user";
-        return Err(failure(&message, EXIT_USAGE, stderr));
-    }
+fn check_tokens(
+    env: &Env,
+    network: &Network,
+    lookup: &dyn Fn() -> Option<u32>,
+    stderr: &mut dyn Write,
+) -> Result<Vec<Checked>, u8> {
+    let env = &match user::refuse_root(env, lookup) {
+        Ok(env) => env,
+        Err(e) => return Err(failure(&e, EXIT_USAGE, stderr)),
+    };
     let scope = match scope::load(&env.cwd, env.euid) {
         Ok(scope) => scope,
         Err(e) => return Err(failure(&e, EXIT_USAGE, stderr)),
@@ -162,8 +180,14 @@ fn token_text(target: &TokenClient, result: &Result<Client, TokenError>) -> Stri
     }
 }
 
-fn scan_all(env: &Env, network: &Network, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    let checked = match check_tokens(env, network, stderr) {
+fn scan_all(
+    env: &Env,
+    network: &Network,
+    lookup: &dyn Fn() -> Option<u32>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    let checked = match check_tokens(env, network, lookup, stderr) {
         Ok(checked) => checked,
         Err(code) => return code,
     };
