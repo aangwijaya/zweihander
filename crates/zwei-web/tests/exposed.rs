@@ -48,6 +48,12 @@ const ENV_MULTILINE: &[u8] = include_bytes!("fixtures/exposed/env/multiline_quot
 const ENV_LONG_NAME: &[u8] = include_bytes!("fixtures/exposed/env/long_name.env");
 const ENV_PUBLIC_NAMES: &[u8] = include_bytes!("fixtures/exposed/env/public_names.env");
 const ENV_AUTH_KEY: &[u8] = include_bytes!("fixtures/exposed/env/auth_key.env");
+const ENV_PASS_DB: &[u8] = include_bytes!("fixtures/exposed/env/pass_db.env");
+const ENV_PASS_MAIL: &[u8] = include_bytes!("fixtures/exposed/env/pass_mail.env");
+const ENV_PASS_SMTP: &[u8] = include_bytes!("fixtures/exposed/env/pass_smtp.env");
+const ENV_MULTILINE_COMMENT: &[u8] = include_bytes!("fixtures/exposed/env/multiline_comment.env");
+const ENV_PRIVATE_KEY_COMMENT: &[u8] =
+    include_bytes!("fixtures/exposed/env/private_key_comment.env");
 
 const AWS_CREDENTIALS: &[u8] = include_bytes!("fixtures/exposed/credentials/aws.txt");
 const NPMRC: &[u8] = include_bytes!("fixtures/exposed/credentials/npmrc.txt");
@@ -95,6 +101,8 @@ const AGENT_MANY_KEYS: &[u8] = include_bytes!("fixtures/exposed/agent/many_keys.
 const AGENT_SAFE: &[u8] = include_bytes!("fixtures/exposed/agent/safe.json");
 const AGENT_ENV_STRING: &[u8] = include_bytes!("fixtures/exposed/agent/env_string.json");
 const AGENT_LONG_KEY: &[u8] = include_bytes!("fixtures/exposed/agent/long_key.json");
+const AGENT_HEADERS_API_KEY: &[u8] = include_bytes!("fixtures/exposed/agent/headers_api_key.json");
+const AGENT_ENV_AUTHOR: &[u8] = include_bytes!("fixtures/exposed/agent/env_author.json");
 
 const GIT_CONFIG_ABOUT: &[u8] = include_bytes!("fixtures/exposed/git/config_about.txt");
 const SVN_ENTRIES_LONG: &[u8] = include_bytes!("fixtures/exposed/svn/entries_long.txt");
@@ -1185,6 +1193,104 @@ fn public_names_and_author_fields_do_not_make_env_critical() {
 }
 
 #[test]
+fn pass_as_a_name_part_makes_env_critical() {
+    let map = HashMap::from([
+        ("/.env", ENV_PASS_DB.to_vec()),
+        ("/.env.local", ENV_PASS_MAIL.to_vec()),
+        ("/.env.production", ENV_PASS_SMTP.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "env-pass");
+    assert_eq!(findings.len(), 3);
+    for path in ["/.env", "/.env.local", "/.env.production"] {
+        let matches = finding_for_path(&findings, "exposed.env", path);
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(matches[0].status, Status::Fail, "{path}");
+        assert_eq!(matches[0].severity, Severity::Critical, "{path}");
+    }
+    assert_no_fake_secrets(&serde_json::to_string(&findings).expect("JSON"), "findings");
+}
+
+#[test]
+fn multiline_values_close_before_a_trailing_comment() {
+    let map = HashMap::from([
+        ("/.env", ENV_MULTILINE_COMMENT.to_vec()),
+        ("/.env.local", ENV_PRIVATE_KEY_COMMENT.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "env-multiline-comment");
+    assert_eq!(findings.len(), 2);
+    let base64 = concat!("QUJDRk", "FLRUtFWUVORA");
+    let multiline = finding_for_path(&findings, "exposed.env", "/.env");
+    assert_eq!(multiline.len(), 1);
+    assert_eq!(multiline[0].status, Status::Fail);
+    assert_eq!(multiline[0].severity, Severity::Critical);
+    assert_eq!(multiline[0].service.as_deref(), Some("redis"));
+    let keys = key_names(multiline[0]);
+    for name in ["MULTILINE", "DB_PASSWORD", "REDIS_URL"] {
+        assert!(keys.contains(&name), "{keys:?}");
+    }
+    assert!(!keys.contains(&base64), "base64 leaked: {keys:?}");
+
+    let private = finding_for_path(&findings, "exposed.env", "/.env.local");
+    assert_eq!(private.len(), 1);
+    assert_eq!(private[0].status, Status::Fail);
+    assert_eq!(private[0].severity, Severity::Critical);
+    assert_eq!(private[0].service.as_deref(), Some("postgres"));
+    let keys = key_names(private[0]);
+    for name in ["PRIVATE_KEY", "DB_PASSWORD", "POSTGRES_URL"] {
+        assert!(keys.contains(&name), "{keys:?}");
+    }
+    assert!(!keys.contains(&base64), "base64 leaked: {keys:?}");
+    let json = serde_json::to_string(&findings).expect("JSON");
+    assert_no_fake_secrets(&json, "findings");
+    assert!(!json.contains(base64), "base64 leaked");
+}
+
+#[test]
+fn hyphenated_api_key_headers_make_agent_config_critical() {
+    let map = HashMap::from([("/.mcp.json", AGENT_HEADERS_API_KEY.to_vec())]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(
+        &only("exposed.coding_agent_config"),
+        &lab,
+        "agent-hyphen-headers",
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Fail);
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert!(
+        findings[0]
+            .evidence
+            .iter()
+            .any(|e| e == "proof: mcpServers")
+    );
+    assert_no_fake_secrets(&serde_json::to_string(&findings).expect("JSON"), "findings");
+}
+
+#[test]
+fn git_author_in_json_env_is_not_a_secret() {
+    let map = HashMap::from([
+        ("/.mcp.json", AGENT_ENV_AUTHOR.to_vec()),
+        ("/.claude/settings.json", AGENT_ENV_AUTHOR.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(
+        &only("exposed.coding_agent_config"),
+        &lab,
+        "agent-author-env",
+    );
+    assert_eq!(findings.len(), 2);
+    for path in ["/.mcp.json", "/.claude/settings.json"] {
+        let matches = finding_for_path(&findings, "exposed.coding_agent_config", path);
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(matches[0].status, Status::Fail, "{path}");
+        assert_eq!(matches[0].severity, Severity::High, "{path}");
+    }
+    assert_no_fake_secrets(&serde_json::to_string(&findings).expect("JSON"), "findings");
+}
+
+#[test]
 fn coding_agent_config_drops_names_longer_than_sixty_four_characters() {
     let map = HashMap::from([
         ("/.mcp.json", AGENT_LONG_KEY.to_vec()),
@@ -1271,6 +1377,94 @@ fn a_compressed_random_path_makes_the_rule_skipped() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, Status::Skipped);
     assert!(!findings.iter().any(|f| f.status == Status::Fail));
+    assert!(
+        findings[0]
+            .evidence
+            .iter()
+            .any(|e| e.contains("random path") && e.contains("compressed")),
+        "{:?}",
+        findings[0].evidence
+    );
+}
+
+#[test]
+fn a_compressed_404_random_path_does_not_hide_a_real_proof() {
+    let lab = Lab::http(|record| {
+        let path = record.target.split('?').next().unwrap_or_default();
+        if path == "/.env" {
+            Reply::new(200, &[], ENV_BASE)
+        } else if path.starts_with("/zwei-") {
+            Reply::new(404, &[("Content-Encoding", "gzip")], b"compressed page")
+        } else {
+            Reply::new(404, &[], b"not found")
+        }
+    });
+    let findings = scan_findings(&only("exposed.env"), &lab, "compressed-404-random");
+    assert_eq!(findings.len(), 1);
+    let matches = finding_for_path(&findings, "exposed.env", "/.env");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].status, Status::Fail);
+    assert_eq!(matches[0].severity, Severity::Critical);
+    assert!(matches[0].evidence.iter().any(|e| e == "status: 200"));
+}
+
+#[test]
+fn non_200_answers_with_proof_content_are_passes() {
+    for status in [302u16, 401, 403, 404] {
+        let lab = Lab::http(move |record| {
+            let path = record.target.split('?').next().unwrap_or_default();
+            if path == "/.env" {
+                let location = [("Location", "/")];
+                let headers: &[(&str, &str)] = if status == 302 { &location } else { &[] };
+                Reply::new(status, headers, ENV_BASE)
+            } else {
+                Reply::new(404, &[], b"not found")
+            }
+        });
+        let findings = scan_findings(&only("exposed.env"), &lab, &format!("status-{status}"));
+        assert_eq!(findings.len(), 1, "{status}");
+        assert_eq!(findings[0].status, Status::Pass, "{status}");
+        assert!(
+            !findings.iter().any(|f| f.status == Status::Fail),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn sql_dumps_are_read_at_most_64_kib() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let lab = Lab::http(move |record| {
+        let path = record.target.split('?').next().unwrap_or_default();
+        if path == "/db.sql" {
+            Reply::large(
+                200,
+                &[],
+                b"CREATE TABLE users (id INTEGER);\n",
+                b"-- padding row 0123456789\n",
+                TOTAL,
+            )
+        } else {
+            Reply::new(404, &[], b"not found")
+        }
+    });
+    let findings = scan_findings(&only("exposed.database_dump"), &lab, "sql-start-bytes");
+    assert_eq!(findings.len(), 1);
+    let matches = finding_for_path(&findings, "exposed.database_dump", "/db.sql");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].status, Status::Fail);
+    let body = lab
+        .bodies()
+        .into_iter()
+        .find(|b| b.target == "/db.sql" && b.method == "GET")
+        .expect("the lab recorded the answer");
+    assert_eq!(body.body_len, TOTAL);
+    assert!(!body.read_to_end(), "sent all {} bytes", body.sent);
+    assert!(
+        body.sent < 512 * 1024,
+        "the client read {} bytes of {TOTAL}",
+        body.sent
+    );
 }
 
 #[test]

@@ -355,6 +355,7 @@ fn coding_agent_config(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
 const START_LIMIT_SQL: usize = 64 * 1024;
 const START_LIMIT_BINARY: usize = 1024;
 const UNREADABLE_REASON: &str = "the answer is compressed and was not read";
+const UNREADABLE_RANDOM_REASON: &str = "a random path answer is compressed and was not read";
 const HEAPDUMP_ASSUMPTION: (&str, &str) = (
     "the heapdump link can be opened, because it was not tried",
     "tautan heapdump bisa dibuka, karena belum dicoba",
@@ -418,7 +419,7 @@ fn scan_paths(
     };
     let mut findings = Vec::new();
     let mut skipped = Vec::new();
-    let mut unreadable = None;
+    let mut unreadable: Option<(String, &'static str)> = None;
     let mut baselines: Vec<(Option<usize>, [Body; 2])> = Vec::new();
     let mut held = false;
     for &path in paths {
@@ -434,7 +435,7 @@ fn scan_paths(
                 }
                 if matches!(answer.body, Body::Unreadable) {
                     if unreadable.is_none() {
-                        unreadable = Some(path.to_string());
+                        unreadable = Some((path.to_string(), UNREADABLE_REASON));
                     }
                     continue;
                 }
@@ -450,7 +451,7 @@ fn scan_paths(
                         }
                         Baseline::Unreadable => {
                             if unreadable.is_none() {
-                                unreadable = Some(path.to_string());
+                                unreadable = Some((path.to_string(), UNREADABLE_RANDOM_REASON));
                             }
                             None
                         }
@@ -501,10 +502,10 @@ fn scan_paths(
             }
         }
     }
-    if let Some(path) = unreadable {
+    if let Some((path, reason)) = unreadable {
         skipped.push(
             def.finding(ctx, client, None, &path)
-                .skipped(&format!("{path}: {UNREADABLE_REASON}")),
+                .skipped(&format!("{path}: {reason}")),
         );
     }
     if !findings.is_empty() {
@@ -541,7 +542,7 @@ fn fetch_baseline(client: &Client, random: &[String; 2], limit: Option<usize>) -
         };
         match answer {
             Ok(answer) => {
-                if matches!(answer.body, Body::Unreadable) {
+                if answer.status == 200 && matches!(answer.body, Body::Unreadable) {
                     return Baseline::Unreadable;
                 }
                 bodies[index] = answer.body;
@@ -634,14 +635,16 @@ fn env_hit(body: &Body) -> Option<Hit> {
         if key_block {
             if line.contains("-----END") {
                 key_block = false;
-                if quoted.is_some_and(|quote| line.ends_with(quote)) {
+                if let Some(quote) = quoted
+                    && closes_quoted_value(line, quote)
+                {
                     quoted = None;
                 }
             }
             continue;
         }
         if let Some(quote) = quoted {
-            if line.ends_with(quote) {
+            if closes_quoted_value(line, quote) {
                 quoted = None;
             }
             continue;
@@ -650,9 +653,6 @@ fn env_hit(body: &Body) -> Option<Hit> {
             continue;
         }
         if line.starts_with("-----BEGIN") {
-            if !proof_found {
-                return None;
-            }
             key_block = !line.contains("-----END");
             continue;
         }
@@ -666,8 +666,7 @@ fn env_hit(body: &Body) -> Option<Hit> {
         if key_name_allowed(&key) && seen.insert(key.clone()) {
             keys.push(key.clone());
         }
-        let starts_quote = value.chars().next().filter(|c| *c == '"' || *c == '\'');
-        if let Some(quote) = starts_quote
+        if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'')
             && !value[1..].contains(quote)
         {
             quoted = Some(quote);
@@ -693,6 +692,25 @@ fn env_hit(body: &Body) -> Option<Hit> {
         hit = hit.service(service);
     }
     Some(hit)
+}
+
+fn closes_quoted_value(line: &str, quote: char) -> bool {
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quote == '"' && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            let rest = line[index + ch.len_utf8()..].trim();
+            return rest.is_empty() || rest.starts_with('#');
+        }
+    }
+    false
 }
 
 fn parse_env_line(line: &str) -> Option<(String, String)> {
@@ -729,10 +747,19 @@ fn key_name_allowed(key: &str) -> bool {
 }
 
 fn key_looks_secret(key: &str) -> bool {
+    looks_secret(key, false)
+}
+
+fn json_key_looks_secret(key: &str, header: bool) -> bool {
+    looks_secret(key, header)
+}
+
+fn looks_secret(key: &str, header_authorization: bool) -> bool {
     let key = key.to_ascii_uppercase();
     if key.contains("PUBLIC") || key.contains("PUBLISHABLE") {
         return false;
     }
+    let key = key.replace('-', "_");
     const PARTS: &[&str] = &[
         "SECRET",
         "PASSWORD",
@@ -746,30 +773,10 @@ fn key_looks_secret(key: &str) -> bool {
         "CREDENTIAL",
     ];
     PARTS.iter().any(|part| key.contains(part))
-        || key.split('_').any(|part| part == "AUTH")
+        || (header_authorization && key.contains("AUTHORIZATION"))
+        || key.split('_').any(|part| part == "AUTH" || part == "PASS")
         || key == "KEY"
         || key.ends_with("_KEY")
-}
-
-fn json_key_looks_secret(key: &str) -> bool {
-    let key = key.to_ascii_uppercase();
-    if key.contains("PUBLIC") || key.contains("PUBLISHABLE") {
-        return false;
-    }
-    const PARTS: &[&str] = &[
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "PWD",
-        "TOKEN",
-        "API_KEY",
-        "APIKEY",
-        "ACCESS_KEY",
-        "PRIVATE_KEY",
-        "CREDENTIAL",
-        "AUTH",
-    ];
-    PARTS.iter().any(|part| key.contains(part)) || key == "KEY" || key.ends_with("_KEY")
 }
 
 fn url_has_password(value: &str) -> bool {
@@ -997,9 +1004,9 @@ fn env_or_headers_has_secret(value: &serde_json::Value) -> bool {
             for (key, child) in map {
                 if (key == "env" || key == "headers")
                     && let Some(entries) = child.as_object()
-                    && entries
-                        .iter()
-                        .any(|(name, value)| json_key_looks_secret(name) && value_has_text(value))
+                    && entries.iter().any(|(name, value)| {
+                        json_key_looks_secret(name, key == "headers") && value_has_text(value)
+                    })
                 {
                     return true;
                 }
