@@ -2,6 +2,8 @@
 //!
 //! ```text
 //! zwei-web init <URL> [--label production|staging]
+//! zwei-web verify
+//! zwei-web scan --format jsonl
 //! zwei-web --version | --help
 //! ```
 //!
@@ -12,9 +14,16 @@
 use std::fmt::Display;
 use std::io::{self, Write};
 
-use crate::Env;
+use zwei_core::Lang;
+use zwei_core::verify::VERIFY_PATH;
+
+use crate::audit::AuditLog;
+use crate::client::{Client, Network, Session, TokenClient, TokenError};
 use crate::init::init;
-use crate::scope::{Label, Origin};
+use crate::scan::{Ctx, scan};
+use crate::scope::{self, Label, Origin};
+use crate::state::{State, StateError};
+use crate::{Env, checks};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -29,11 +38,26 @@ zwei-web: the Web Scanner of Zweihander
 Usage:
   zwei-web init <URL> [--label production|staging]
                        add a target to zwei.toml and print how to verify it
+  zwei-web verify      check the token file of every target in zwei.toml
+  zwei-web scan --format jsonl
+                       check the token files, then scan every target
+                       (one ScanEvent per line)
   zwei-web --version | --help
 ";
 
 /// Run with the arguments after the program name and return the exit code.
 pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    run_with(args, env, &Network::system(), stdout, stderr)
+}
+
+/// Like [`run`], with another [`Network`] for tests.
+pub fn run_with(
+    args: &[String],
+    env: &Env,
+    network: &Network,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     let text = match args {
         [a] if a == "--version" => format!("zwei-web {}\n", env!("CARGO_PKG_VERSION")),
         [a] if a == "--help" => USAGE.to_string(),
@@ -47,13 +71,37 @@ pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn 
                 Err(e) => return failure(&e, e.exit_code(), stderr),
             }
         }
+        [a] if a == "verify" => {
+            let checked = match check_tokens(env, network, stderr) {
+                Ok(checked) => checked,
+                Err(code) => return code,
+            };
+            let text = checked.iter().map(|(t, result)| token_text(t, result));
+            let code = written(print(stdout, &text.collect::<String>()), stderr);
+            let all = checked.iter().all(|(_, result)| result.is_ok());
+            return if code == EXIT_OK && !all {
+                EXIT_USAGE
+            } else {
+                code
+            };
+        }
+        [a, format, value] if a == "scan" && format == "--format" && value == "jsonl" => {
+            return scan_all(env, network, stdout, stderr);
+        }
+        [a, ..] if a == "scan" => return usage_error("scan needs --format jsonl", stderr),
         [] => return usage_error("missing command", stderr),
         _ => return usage_error("unknown arguments", stderr),
     };
-    match stdout
-        .write_all(text.as_bytes())
-        .and_then(|()| stdout.flush())
-    {
+    written(print(stdout, &text), stderr)
+}
+
+fn print(stdout: &mut dyn Write, text: &str) -> io::Result<()> {
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
+}
+
+fn written(result: io::Result<()>, stderr: &mut dyn Write) -> u8 {
+    match result {
         Ok(()) => EXIT_OK,
         // The reader has seen enough, as in `zwei-web --help | head -1`.
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => EXIT_OK,
@@ -63,6 +111,93 @@ pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn 
             stderr,
         ),
     }
+}
+
+type Checked = (TokenClient, Result<Client, TokenError>);
+
+/// Check the token of every target. This is the only way from the command line
+/// to a [`Client`]. An error was already written to `stderr`.
+fn check_tokens(env: &Env, network: &Network, stderr: &mut dyn Write) -> Result<Vec<Checked>, u8> {
+    if zwei_code::check_root(env.euid, false).is_err() {
+        let message = "refusing to run as root: run it as your own user";
+        return Err(failure(&message, EXIT_USAGE, stderr));
+    }
+    let scope = match scope::load(&env.cwd, env.euid) {
+        Ok(scope) => scope,
+        Err(e) => return Err(failure(&e, EXIT_USAGE, stderr)),
+    };
+    // Before the log is made, so that a foreign `zwei.toml` leaves no trace.
+    let prepare = || -> Result<(State, AuditLog), StateError> {
+        let state = State::locate(env)?;
+        state.secrets_for(&scope)?;
+        let audit = AuditLog::create(&state)?;
+        Ok((state, audit))
+    };
+    let (state, audit) = match prepare() {
+        Ok(prepared) => prepared,
+        Err(e) => return Err(failure(&e, e.exit_code(), stderr)),
+    };
+    let targets = match Session::open(&scope, &state, audit, network) {
+        Ok(targets) => targets,
+        Err(e) => return Err(failure(&e, EXIT_USAGE, stderr)),
+    };
+    Ok(targets
+        .into_iter()
+        .map(|target| {
+            let result = target.verify();
+            (target, result)
+        })
+        .collect())
+}
+
+fn token_text(target: &TokenClient, result: &Result<Client, TokenError>) -> String {
+    let origin = target.origin();
+    match result {
+        Ok(_) if target.is_local() => format!("{origin}: local, no token needed\n"),
+        Ok(_) => format!("{origin}: verified\n"),
+        Err(e) => format!(
+            "{origin}: not verified: {e}\n  Publish this line at {origin}{VERIFY_PATH}\n    {}\n",
+            target.expected()
+        ),
+    }
+}
+
+fn scan_all(env: &Env, network: &Network, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let checked = match check_tokens(env, network, stderr) {
+        Ok(checked) => checked,
+        Err(code) => return code,
+    };
+    let mut clients = Vec::with_capacity(checked.len());
+    let mut missing = String::new();
+    for (target, result) in checked {
+        match result {
+            Ok(client) => clients.push(client),
+            Err(_) => missing.push_str(&token_text(&target, &result)),
+        }
+    }
+    if !missing.is_empty() {
+        let message = format!("nothing was scanned\n{}", missing.trim_end());
+        return failure(&message, EXIT_USAGE, stderr);
+    }
+
+    let ctx = Ctx {
+        clients: &clients,
+        lang: Lang::En,
+    };
+    let result = scan(&ctx, &checks::all(), |event| {
+        let mut line = serde_json::to_string(event)?;
+        line.push('\n');
+        print(stdout, &line)
+    });
+    if let Some(client) = clients.first() {
+        for (from, to) in client.redirects() {
+            let _ = writeln!(stderr, "zwei-web: not followed: {from} redirects to {to}");
+        }
+        if let Some(stop) = client.stopped() {
+            let _ = writeln!(stderr, "zwei-web: {stop}");
+        }
+    }
+    written(result, stderr)
 }
 
 /// The messages do not repeat an argument: a URL may hold a password.

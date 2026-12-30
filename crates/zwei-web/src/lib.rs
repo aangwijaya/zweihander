@@ -6,9 +6,13 @@
 use std::path::{Path, PathBuf};
 
 pub mod address;
+pub mod audit;
+pub mod checks;
 pub mod cli;
+pub mod client;
 mod files;
 pub mod init;
+pub mod scan;
 pub mod scope;
 pub mod state;
 

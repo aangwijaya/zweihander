@@ -188,6 +188,9 @@ pub struct Finding {
     pub service: Option<String>,
 }
 
+/// Longest [`HttpEvidence::body_excerpt`] in bytes.
+const MAX_BODY_EXCERPT: usize = 2048;
+
 /// Truncated, masked HTTP exchange for a Web Finding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HttpEvidence {
@@ -395,6 +398,8 @@ impl Finding {
             matched: None,
             user: None,
             key_or_path: None,
+            web_place: None,
+            http: None,
             assumptions: Vec::new(),
             has_assumption: false,
             confidence: Confidence::High,
@@ -411,8 +416,8 @@ impl Finding {
 ///
 /// Use it as `Finding::new(rule_id, area, category, severity, exposure, title)`
 /// followed by any of the `describe`, `fix`, `evidence`, `place`, `matched`,
-/// `subject`, `assume`, `confidence`, `cwe`, `owasp`, `cvss`, `root` and
-/// `service` setters in any order, then a finalizing call to `pass`, `fail`,
+/// `subject`, `web`, `http`, `assume`, `confidence`, `cwe`, `owasp`, `cvss`,
+/// `root` and `service` setters in any order, then a finalizing call to `pass`, `fail`,
 /// `info`, `skipped` or `error`.
 pub struct FindingBuilder {
     rule_id: String,
@@ -428,6 +433,9 @@ pub struct FindingBuilder {
     matched: Option<MatchedText>,
     user: Option<String>,
     key_or_path: Option<String>,
+    /// Host and URL path.
+    web_place: Option<(String, String)>,
+    http: Option<HttpEvidence>,
     assumptions: Vec<String>,
     has_assumption: bool,
     confidence: Confidence,
@@ -492,6 +500,25 @@ impl FindingBuilder {
     pub fn subject(mut self, user: Option<&str>, key_or_path: &str) -> Self {
         self.user = user.map(str::to_string);
         self.key_or_path = Some(key_or_path.to_string());
+        self
+    }
+
+    /// Attach the place of a Web Rule: the host, with the port when it is not
+    /// the default one, and the URL path. A query is not part of the place.
+    pub fn web(mut self, host: &str, url_path: &str) -> Self {
+        self.web_place = Some((host.to_string(), url_path.to_string()));
+        self
+    }
+
+    /// Attach the request and the answer of a Web Rule, with secrets already
+    /// masked. The query of the URL is dropped and the body is cut to 2 KB.
+    pub fn http(mut self, mut evidence: HttpEvidence) -> Self {
+        if let Some(end) = evidence.url.find(['?', '#']) {
+            evidence.url.truncate(end);
+        }
+        let end = evidence.body_excerpt.floor_char_boundary(MAX_BODY_EXCERPT);
+        evidence.body_excerpt.truncate(end);
+        self.http = Some(evidence);
         self
     }
 
@@ -582,7 +609,11 @@ impl FindingBuilder {
                 Some(key) => fingerprint::host(&self.rule_id, self.user.as_deref(), key),
                 None => fingerprint::rule(&self.rule_id),
             },
-            _ => fingerprint::rule(&self.rule_id),
+            Area::Web => match &self.web_place {
+                Some((host, path)) => fingerprint::web(&self.rule_id, host, path),
+                None => fingerprint::rule(&self.rule_id),
+            },
+            Area::CloudAccount => fingerprint::rule(&self.rule_id),
         }
     }
 
@@ -603,7 +634,7 @@ impl FindingBuilder {
             evidence: self.evidence,
             remediation: self.remediation,
             location: self.location,
-            http: None,
+            http: self.http,
             cwe: self.cwe,
             owasp: self.owasp,
             cvss: self.cvss,

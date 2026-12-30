@@ -3,7 +3,7 @@
 
 use zwei_core::fingerprint::{self, Matched};
 use zwei_core::{
-    Area, Category, Confidence, Exposure, Finding, Location, Severity, Status, counts,
+    Area, Category, Confidence, Exposure, Finding, HttpEvidence, Location, Severity, Status, counts,
 };
 
 fn code_finding(file: &str, line: u32) -> Finding {
@@ -215,6 +215,59 @@ fn web_finding_gets_rule_fingerprint() {
     )
     .fail();
     assert_eq!(finding.fingerprint, fingerprint::rule("web.headers.hsts"));
+}
+
+fn web_builder() -> zwei_core::FindingBuilder {
+    Finding::new(
+        "headers.hsts",
+        Area::Web,
+        Category::Headers,
+        Severity::Medium,
+        Exposure::Internet,
+        "HSTS enabled",
+    )
+}
+
+#[test]
+fn a_web_finding_is_identified_by_host_and_path() {
+    let at = |host: &str, path: &str| web_builder().web(host, path).fail().fingerprint;
+    let login = at("example.com:8443", "/login?next=/admin");
+    assert_eq!(
+        login,
+        fingerprint::web("headers.hsts", "example.com:8443", "/login")
+    );
+    assert_ne!(login, at("example.com", "/login"));
+    assert_ne!(login, at("example.com:8443", "/"));
+}
+
+#[test]
+fn the_web_place_does_not_change_the_fingerprint_of_another_area() {
+    let host = ssh_builder().subject(None, "PermitRootLogin");
+    let with_place = ssh_builder()
+        .subject(None, "PermitRootLogin")
+        .web("example.com", "/");
+    assert_eq!(with_place.fail().fingerprint, host.fail().fingerprint);
+}
+
+#[test]
+fn http_evidence_is_kept_without_the_query_and_with_a_short_body() {
+    let finding = web_builder()
+        .http(HttpEvidence {
+            method: "GET".to_string(),
+            url: "https://example.com/a?token=EXAMPLE#top".to_string(),
+            status: 200,
+            request_headers: Vec::new(),
+            response_headers: vec!["server: test".to_string()],
+            // `é` is two bytes, and byte 2048 is in the middle of one.
+            body_excerpt: format!("x{}", "é".repeat(2000)),
+        })
+        .fail();
+    let http = finding.http.expect("HTTP evidence");
+    assert_eq!(http.url, "https://example.com/a");
+    assert_eq!((http.method.as_str(), http.status), ("GET", 200));
+    assert_eq!(http.response_headers, ["server: test"]);
+    assert_eq!(http.body_excerpt, format!("x{}", "é".repeat(1023)));
+    assert_eq!(web_builder().fail().http, None);
 }
 
 fn ssh_builder() -> zwei_core::FindingBuilder {

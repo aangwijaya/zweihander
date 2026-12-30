@@ -185,6 +185,23 @@ impl Origin {
         self.port
     }
 
+    /// The host, with the port when it is not the default one.
+    pub fn authority(&self) -> String {
+        let url = self.to_string();
+        url.split_once("://")
+            .map_or(url.as_str(), |(_, authority)| authority)
+            .to_string()
+    }
+
+    /// `http` on port 80 of the same host, for `https` on port 443.
+    pub(crate) fn plain_http(&self) -> Option<Origin> {
+        (self.https && self.port == 443).then(|| Origin {
+            https: false,
+            host: self.host.clone(),
+            port: 80,
+        })
+    }
+
     /// The address when the host is one.
     pub fn address(&self) -> Option<IpAddr> {
         match &self.host {

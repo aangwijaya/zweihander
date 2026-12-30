@@ -197,7 +197,7 @@ impl State {
 
     /// The secret of `origin`; a new random one when it has no entry yet.
     pub fn secret_or_new(&self, origin: &Origin) -> Result<Secret, StateError> {
-        self.make_folders()?;
+        self.make_folder("targets")?;
         if let Some(secret) = self.secret(origin)? {
             return Ok(secret);
         }
@@ -241,8 +241,9 @@ impl State {
         self.folder().join("targets").join(name)
     }
 
-    /// Make the folders that are missing and close those that are too open.
-    fn make_folders(&self) -> Result<(), StateError> {
+    /// `name` in the state folder. Makes the folders that are missing and
+    /// closes those that are too open.
+    pub(crate) fn make_folder(&self, name: &str) -> Result<PathBuf, StateError> {
         let mut builder = DirBuilder::new();
         builder.mode(FOLDER_MODE);
         builder
@@ -253,7 +254,7 @@ impl State {
         let owner = files::owner(&self.base, self.euid);
 
         let mut folder = self.base.clone();
-        for name in ["zweihander", "web", "targets"] {
+        for name in ["zweihander", "web", name] {
             folder.push(name);
             let made = match builder.create(&folder) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
@@ -265,12 +266,14 @@ impl State {
             if !metadata.is_dir() || metadata.uid() != owner {
                 return Err(StateError::Folder(folder));
             }
-            if metadata.mode() & 0o7777 != FOLDER_MODE {
-                fs::set_permissions(&folder, Permissions::from_mode(FOLDER_MODE))
+            // A folder that its owner made read-only stays read-only.
+            let mode = metadata.mode() & 0o7777;
+            if mode & !FOLDER_MODE != 0 {
+                fs::set_permissions(&folder, Permissions::from_mode(mode & FOLDER_MODE))
                     .map_err(|e| StateError::Write(folder.clone(), e))?;
             }
         }
-        Ok(())
+        Ok(folder)
     }
 }
 
