@@ -15,6 +15,7 @@ pub mod init;
 pub mod scan;
 pub mod scope;
 pub mod state;
+pub mod user;
 
 /// What the program takes from its surroundings, read once in `main`.
 #[derive(Debug, Clone)]
@@ -25,7 +26,8 @@ pub struct Env {
     pub home: Option<PathBuf>,
     /// `$XDG_STATE_HOME`, as set.
     pub xdg_state_home: Option<PathBuf>,
-    /// The effective uid; `None` where there is no `/proc`.
+    /// The effective uid; `None` where there is no `/proc`, until
+    /// [`user::refuse_root`] looks it up.
     pub euid: Option<u32>,
 }
 
