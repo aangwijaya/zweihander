@@ -132,6 +132,12 @@ impl Reply {
         self
     }
 
+    /// The first `at_once` body bytes, then one byte at a time.
+    pub fn drip_after(mut self, at_once: usize, pause: Duration) -> Reply {
+        self.drip = Some((self.head + at_once, pause));
+        self
+    }
+
     fn body_len(&self) -> usize {
         match &self.fill {
             Some((_, total)) => *total,

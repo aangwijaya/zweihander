@@ -6,6 +6,7 @@ mod lab;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::Duration;
 
 use lab::{Lab, Record, Reply, World, local};
 use zwei_core::{Category, Finding, Lang, ScanEvent, Severity, Status};
@@ -38,6 +39,12 @@ const ENV_HTML: &[u8] = include_bytes!("fixtures/exposed/env/html.env");
 const ENV_HTML_FIRST: &[u8] = include_bytes!("fixtures/exposed/env/html_first_line.env");
 const ENV_ABOUT: &[u8] = include_bytes!("fixtures/exposed/env/about.txt");
 const ENV_SAFE: &[u8] = include_bytes!("fixtures/exposed/env/safe.html");
+const ENV_ESCAPED_QUOTE: &[u8] = include_bytes!("fixtures/exposed/env/escaped_quote.env");
+const ENV_TRIPLE_QUOTED: &[u8] = include_bytes!("fixtures/exposed/env/triple_quoted.env");
+const ENV_BACKTICK: &[u8] = include_bytes!("fixtures/exposed/env/backtick.env");
+const ENV_BASE64_UNQUOTED: &[u8] = include_bytes!("fixtures/exposed/env/base64_unquoted.env");
+const NPMRC_VARIABLE: &[u8] = include_bytes!("fixtures/exposed/credentials/npmrc_variable.txt");
+const NPMRC_EMPTY: &[u8] = include_bytes!("fixtures/exposed/credentials/npmrc_empty.txt");
 const ENV_SERVICE_POSTGRES: &[u8] = include_bytes!("fixtures/exposed/env/service_postgres.env");
 const ENV_SERVICE_MYSQL: &[u8] = include_bytes!("fixtures/exposed/env/service_mysql.env");
 const ENV_SERVICE_MONGO: &[u8] = include_bytes!("fixtures/exposed/env/service_mongo.env");
@@ -975,11 +982,16 @@ fn a_200_mb_backup_is_not_read_to_the_end() {
     assert!(!body.read_to_end(), "sent all {} bytes", body.sent);
 }
 
+/// The server sends 1 KiB and one byte, then takes longer than the timeout of
+/// one request. A Rule that wants more bytes gets no answer.
 #[test]
 fn archives_wc_db_and_ds_store_are_read_at_most_1_kib() {
-    const TOTAL: usize = 200 * 1024 * 1024;
-    let cases: [(&str, &str, &[u8]); 3] = [
+    const AT_ONCE: usize = 1025;
+    let cases: [(&str, &str, &[u8]); 6] = [
         ("exposed.backup", "/backup.zip", b"PK\x03\x04"),
+        ("exposed.backup", "/site.zip", b"PK\x03\x04"),
+        ("exposed.backup", "/www.zip", b"PK\x03\x04"),
+        ("exposed.backup", "/backup.tar.gz", b"\x1f\x8b\x08\x00"),
         ("exposed.svn", "/.svn/wc.db", b"SQLite format 3\0"),
         (
             "exposed.ds_store",
@@ -987,28 +999,25 @@ fn archives_wc_db_and_ds_store_are_read_at_most_1_kib() {
             &[0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31],
         ),
     ];
-    for (index, (rule, path, prefix)) in cases.into_iter().enumerate() {
+    let one = |index: usize, (rule, path, prefix): (&str, &'static str, &'static [u8])| {
+        let mut body = prefix.to_vec();
+        body.resize(AT_ONCE + 30, b'x');
         let lab = Lab::http(move |record| {
-            let asked = record.target.split('?').next().unwrap_or_default();
-            if asked == path {
-                Reply::large(200, &[], prefix, b"padding-chunk-0123456789", TOTAL)
+            if record.target == path {
+                Reply::new(200, &[], &body).drip_after(AT_ONCE, Duration::from_millis(500))
             } else {
                 Reply::new(404, &[], b"not found")
             }
         });
         let findings = scan_findings(&only(rule), &lab, &format!("start-1k-{index}"));
-        assert_eq!(findings.len(), 1);
-        let matches = finding_for_path(&findings, rule, path);
-        assert_eq!(matches.len(), 1, "{path}");
-        assert_eq!(matches[0].status, Status::Fail);
-        let body = lab
-            .bodies()
-            .into_iter()
-            .find(|b| b.target == path && b.method == "GET")
-            .expect("the lab recorded the answer");
-        assert_eq!(body.body_len, TOTAL);
-        assert!(!body.read_to_end(), "{path} sent all {} bytes", body.sent);
-    }
+        assert_eq!(findings.len(), 1, "{path}");
+        assert_eq!(findings[0].status, Status::Fail, "{path}");
+    };
+    std::thread::scope(|scope| {
+        for (index, case) in cases.into_iter().enumerate() {
+            scope.spawn(move || one(index, case));
+        }
+    });
 }
 
 #[test]
@@ -1571,4 +1580,46 @@ fn random_paths_are_asked_only_for_a_proof_and_before_the_report() {
         0,
         "{requests:?}"
     );
+}
+
+#[test]
+fn a_base64_line_of_any_multiline_value_stays_out_of_keys() {
+    let map = HashMap::from([
+        ("/.env", ENV_ESCAPED_QUOTE.to_vec()),
+        ("/.env.local", ENV_TRIPLE_QUOTED.to_vec()),
+        ("/.env.production", ENV_BACKTICK.to_vec()),
+        ("/.env.backup", ENV_BASE64_UNQUOTED.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "env-base64");
+    assert_eq!(findings.len(), 4);
+    for (path, keys) in [
+        ("/.env", vec!["PORT", "NOTE", "LAST"]),
+        ("/.env.local", vec!["PORT", "CERT", "LAST"]),
+        ("/.env.production", vec!["PORT", "CERT", "LAST"]),
+        ("/.env.backup", vec!["PORT", "CERT", "EMPTY", "LAST"]),
+    ] {
+        let matches = finding_for_path(&findings, "exposed.env", path);
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(key_names(matches[0]), keys, "{path}");
+    }
+}
+
+#[test]
+fn an_npmrc_that_names_a_variable_or_no_token_is_not_a_finding() {
+    for (index, body) in [NPMRC_VARIABLE, NPMRC_EMPTY].into_iter().enumerate() {
+        let lab = Lab::http(serve(HashMap::from([("/.npmrc", body.to_vec())])));
+        let name = format!("npmrc-safe-{index}");
+        let findings = scan_findings(&only("exposed.credentials_file"), &lab, &name);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, Status::Pass);
+    }
+}
+
+#[test]
+fn a_site_that_repeats_the_path_is_not_a_finding() {
+    let lab = Lab::http(|r| Reply::ok(&format!("path={}\n", r.target)));
+    let findings = scan_findings(&checks::all(), &lab, "echo");
+    assert!(findings.iter().all(|f| f.status == Status::Pass));
+    assert_eq!(findings.len(), exposed_ids().len());
 }

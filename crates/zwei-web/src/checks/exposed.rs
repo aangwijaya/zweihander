@@ -474,7 +474,12 @@ fn scan_paths(
                     }
                     continue;
                 };
-                if baseline.iter().any(|body| same_body(body, &answer.body)) {
+                // A site that gives the same proof for a path that cannot exist
+                // answers every path this way, also when it repeats the path.
+                if baseline
+                    .iter()
+                    .any(|body| check(path, answer.status, body).is_some())
+                {
                     continue;
                 }
                 let mut builder = def
@@ -556,13 +561,6 @@ fn fetch_baseline(client: &Client, random: &[String; 2], limit: Option<usize>) -
 fn random_path(suffix: &str) -> std::io::Result<String> {
     let bytes = files::random::<8>()?;
     Ok(format!("/zwei-{}{suffix}", to_hex(&bytes)))
-}
-
-fn same_body(a: &Body, b: &Body) -> bool {
-    match (a, b) {
-        (Body::Read { bytes: left, .. }, Body::Read { bytes: right, .. }) => left == right,
-        _ => false,
-    }
 }
 
 fn body_bytes(body: &Body) -> Option<&[u8]> {
@@ -663,11 +661,11 @@ fn env_hit(body: &Body) -> Option<Hit> {
             continue;
         };
         proof_found = true;
-        if key_name_allowed(&key) && seen.insert(key.clone()) {
+        if key_name_allowed(&key) && !may_be_base64(&key, &value) && seen.insert(key.clone()) {
             keys.push(key.clone());
         }
-        if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'')
-            && !value[1..].contains(quote)
+        if let Some(quote) = value.chars().next().filter(|c| QUOTES.contains(c))
+            && after_closing_quote(&value[1..], quote).is_none()
         {
             quoted = Some(quote);
         }
@@ -694,7 +692,17 @@ fn env_hit(body: &Body) -> Option<Hit> {
     Some(hit)
 }
 
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
 fn closes_quoted_value(line: &str, quote: char) -> bool {
+    after_closing_quote(line, quote).is_some_and(|rest| {
+        let rest = rest.trim();
+        rest.is_empty() || rest.starts_with('#')
+    })
+}
+
+/// What follows the first `quote` that is not escaped.
+fn after_closing_quote(line: &str, quote: char) -> Option<&str> {
     let mut escaped = false;
     for (index, ch) in line.char_indices() {
         if escaped {
@@ -706,11 +714,18 @@ fn closes_quoted_value(line: &str, quote: char) -> bool {
             continue;
         }
         if ch == quote {
-            let rest = line[index + ch.len_utf8()..].trim();
-            return rest.is_empty() || rest.starts_with('#');
+            return Some(&line[index + ch.len_utf8()..]);
         }
     }
-    false
+    None
+}
+
+/// The last line of a base64 value reads as a name with an empty value. Such a
+/// name stays out of the evidence, because it may be part of a key.
+fn may_be_base64(key: &str, value: &str) -> bool {
+    let mixed_case = key.contains(|c: char| c.is_ascii_lowercase())
+        && key.contains(|c: char| c.is_ascii_uppercase());
+    value == "=" || (value.is_empty() && mixed_case)
 }
 
 fn parse_env_line(line: &str) -> Option<(String, String)> {
@@ -734,7 +749,7 @@ fn parse_env_line(line: &str) -> Option<(String, String)> {
 
 fn unquote(value: &str) -> &str {
     let value = value.trim();
-    for quote in ['"', '\''] {
+    for quote in QUOTES {
         if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
             return &value[1..value.len() - 1];
         }
@@ -846,7 +861,7 @@ fn credentials_hit(path: &str, body: &Body) -> Option<Hit> {
             .to_ascii_lowercase()
             .contains("aws_access_key_id")
             .then_some(Hit::new("aws_access_key_id")),
-        "/.npmrc" => has_token_assignment(&text, "_authToken").then_some(Hit::new("_authToken")),
+        "/.npmrc" => npm_token(&text).then_some(Hit::new("_authToken")),
         "/.htpasswd" => htpasswd_proof(&text).then_some(Hit::new("htpasswd hash")),
         "/id_rsa" => private_key_header(&text).then_some(Hit::new("private key header")),
         "/wp-config.php.bak" => text
@@ -856,18 +871,17 @@ fn credentials_hit(path: &str, body: &Body) -> Option<Hit> {
     }
 }
 
-fn has_token_assignment(text: &str, token: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let token = token.to_ascii_lowercase();
-    let mut rest = lower.as_str();
-    while let Some(index) = rest.find(&token) {
-        let after = &rest[index + token.len()..];
-        if after.trim_start().starts_with('=') {
-            return true;
-        }
-        rest = after;
-    }
-    false
+/// `_authToken=${NPM_TOKEN}` names an environment variable and holds no token.
+fn npm_token(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some((name, value)) = line.split_once('=') else {
+            return false;
+        };
+        let value = unquote(value);
+        name.trim().to_ascii_lowercase().ends_with("_authtoken")
+            && !value.is_empty()
+            && !value.starts_with("${")
+    })
 }
 
 fn htpasswd_proof(text: &str) -> bool {
