@@ -1,0 +1,1 @@
+{"_links":{"self":{"href":"http://127.0.0.1/actuator"},"heapdump":{"href":"http://127.0.0.1/actuator/heapdump"}}}

@@ -518,6 +518,7 @@ impl Sender {
         base: &Origin,
         path: &str,
         from: Option<&str>,
+        start: Option<usize>,
     ) -> Result<Answer, RequestError> {
         let valid = |b: u8| b.is_ascii_graphic() && b != b'#';
         if !path.starts_with('/') || !path.bytes().all(valid) {
@@ -541,7 +542,7 @@ impl Sender {
         if audit.request(number, method.as_str(), &url).is_err() {
             return Err(session.stop(Stop::Audit));
         }
-        let (status, answer) = exchange(&session.agent, request, base, &url);
+        let (status, answer) = exchange(&session.agent, request, base, &url, start);
         let mut counts = session.counts();
         counts.count(status, answer.is_ok());
         if let Ok(Answer {
@@ -576,6 +577,7 @@ fn exchange(
     request: Request<()>,
     base: &Origin,
     url: &str,
+    start: Option<usize>,
 ) -> (Option<u16>, Result<Answer, RequestError>) {
     let is_script_path = {
         let path = request.uri().path().to_ascii_lowercase();
@@ -618,7 +620,8 @@ fn exchange(
                 let kind = kind.to_ascii_lowercase();
                 kind.contains("javascript") || kind.contains("ecmascript")
             });
-        let limit = if is_script { MAX_SCRIPT } else { MAX_BODY };
+        let allowed = if is_script { MAX_SCRIPT } else { MAX_BODY };
+        let limit = start.map_or(allowed, |limit| limit.min(allowed));
         let mut bytes = Vec::new();
         // One byte more shows that there is more.
         let mut reader = response.body_mut().as_reader().take(limit as u64 + 1);
@@ -734,7 +737,7 @@ impl TokenClient {
         let sender = &self.line;
         if !sender.local {
             let answer = sender
-                .send(Method::GET, &sender.origin, VERIFY_PATH, None)
+                .send(Method::GET, &sender.origin, VERIFY_PATH, None, None)
                 .map_err(TokenError::Request)?;
             if answer.status != 200 {
                 return Err(TokenError::Status(answer.status));
@@ -788,16 +791,24 @@ impl Client {
 
     /// `path` starts with `/` and may hold a query.
     pub fn get(&self, path: &str) -> Result<Answer, RequestError> {
-        self.0.send(Method::GET, &self.0.origin, path, None)
+        self.0.send(Method::GET, &self.0.origin, path, None, None)
+    }
+
+    /// Like [`Client::get`], but stops after `limit` bytes and marks the body
+    /// as cut.
+    pub fn get_start(&self, path: &str, limit: usize) -> Result<Answer, RequestError> {
+        self.0
+            .send(Method::GET, &self.0.origin, path, None, Some(limit))
     }
 
     pub fn head(&self, path: &str) -> Result<Answer, RequestError> {
-        self.0.send(Method::HEAD, &self.0.origin, path, None)
+        self.0.send(Method::HEAD, &self.0.origin, path, None, None)
     }
 
     /// `GET` with an `Origin` header, for the CORS check.
     pub fn get_from(&self, path: &str, origin: &str) -> Result<Answer, RequestError> {
-        self.0.send(Method::GET, &self.0.origin, path, Some(origin))
+        self.0
+            .send(Method::GET, &self.0.origin, path, Some(origin), None)
     }
 
     /// `GET http://<same host>/` on port 80, only for an `https` target on port
@@ -808,7 +819,7 @@ impl Client {
             .origin
             .plain_http()
             .ok_or(RequestError::NoPlainHttp)?;
-        self.0.send(Method::GET, &base, "/", None)
+        self.0.send(Method::GET, &base, "/", None, None)
     }
 
     /// Why nothing more is sent to any target.

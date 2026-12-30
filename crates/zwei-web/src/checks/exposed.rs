@@ -126,7 +126,7 @@ static DATABASE_DUMP: RuleDef = RuleDef {
 static HEAPDUMP: RuleDef = RuleDef {
     id: "exposed.heapdump",
     category: Category::ExposedFiles,
-    severity: Severity::Critical,
+    severity: Severity::High,
     exposure: Exposure::Internet,
     cwe: &["CWE-215"],
     owasp: &["A05:2021"],
@@ -316,13 +316,9 @@ fn database_dump(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
 }
 
 fn heapdump(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
-    scan_paths(
-        ctx,
-        client,
-        &HEAPDUMP,
-        &["/actuator/heapdump"],
-        |_, _, body| heapdump_hit(body),
-    )
+    scan_paths(ctx, client, &HEAPDUMP, &["/actuator"], |_, _, body| {
+        heapdump_hit(body)
+    })
 }
 
 fn debug_page(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
@@ -356,11 +352,20 @@ fn coding_agent_config(ctx: &Ctx<'_>, client: &Client) -> Vec<Finding> {
     )
 }
 
+const START_LIMIT_SQL: usize = 64 * 1024;
+const START_LIMIT_BINARY: usize = 1024;
+const UNREADABLE_REASON: &str = "the answer is compressed and was not read";
+const HEAPDUMP_ASSUMPTION: (&str, &str) = (
+    "the heapdump link can be opened, because it was not tried",
+    "tautan heapdump bisa dibuka, karena belum dicoba",
+);
+
 struct Hit {
     proof: &'static str,
     severity: Option<Severity>,
     service: Option<&'static str>,
     keys: Vec<String>,
+    assumption: Option<(&'static str, &'static str)>,
 }
 
 impl Hit {
@@ -370,6 +375,7 @@ impl Hit {
             severity: None,
             service: None,
             keys: Vec::new(),
+            assumption: None,
         }
     }
 
@@ -385,6 +391,11 @@ impl Hit {
 
     fn keys(mut self, keys: Vec<String>) -> Hit {
         self.keys = keys;
+        self
+    }
+
+    fn assumption(mut self, assumption: (&'static str, &'static str)) -> Hit {
+        self.assumption = Some(assumption);
         self
     }
 }
@@ -405,26 +416,66 @@ fn scan_paths(
             ];
         }
     };
-    let mut baseline = Vec::with_capacity(2);
-    for path in &random {
-        match client.get(path) {
-            Ok(answer) => baseline.push(answer.body),
-            Err(error) => return vec![def.unanswered(ctx, client, path, &error)],
-        }
-    }
-
     let mut findings = Vec::new();
     let mut skipped = Vec::new();
+    let mut unreadable = None;
+    let mut baselines: Vec<(Option<usize>, [Body; 2])> = Vec::new();
+    let mut held = false;
     for &path in paths {
-        match client.get(path) {
+        let limit = start_limit(path);
+        let answer = match limit {
+            Some(limit) => client.get_start(path, limit),
+            None => client.get(path),
+        };
+        match answer {
             Ok(answer) => {
-                if answer.status != 200 || baseline.iter().any(|body| same_body(body, &answer.body))
-                {
+                if answer.status != 200 {
+                    continue;
+                }
+                if matches!(answer.body, Body::Unreadable) {
+                    if unreadable.is_none() {
+                        unreadable = Some(path.to_string());
+                    }
                     continue;
                 }
                 let Some(hit) = check(path, answer.status, &answer.body) else {
                     continue;
                 };
+                let baseline = match baselines.iter().find(|(cached, _)| *cached == limit) {
+                    Some((_, bodies)) => Some(bodies.clone()),
+                    None => match fetch_baseline(client, &random, limit) {
+                        Baseline::Ready(bodies) => {
+                            baselines.push((limit, bodies.clone()));
+                            Some(bodies)
+                        }
+                        Baseline::Unreadable => {
+                            if unreadable.is_none() {
+                                unreadable = Some(path.to_string());
+                            }
+                            None
+                        }
+                        Baseline::Error(random_path, error) => {
+                            let stop = matches!(
+                                error,
+                                RequestError::Stopped(_) | RequestError::RequestCap
+                            );
+                            skipped.push(def.unanswered(ctx, client, &random_path, &error));
+                            if stop {
+                                held = true;
+                            }
+                            None
+                        }
+                    },
+                };
+                let Some(baseline) = baseline else {
+                    if held {
+                        break;
+                    }
+                    continue;
+                };
+                if baseline.iter().any(|body| same_body(body, &answer.body)) {
+                    continue;
+                }
                 let mut builder = def
                     .finding(ctx, client, hit.severity, path)
                     .evidence(&format!("path: {path}"))
@@ -433,19 +484,28 @@ fn scan_paths(
                 if let Some(service) = hit.service {
                     builder = builder.service(service);
                 }
+                if let Some(assumption) = hit.assumption {
+                    builder = builder.assume(ctx.text(assumption));
+                }
                 if !hit.keys.is_empty() {
                     builder = builder.evidence(&format!("keys: {}", hit.keys.join(", ")));
                 }
                 findings.push(builder.fail());
             }
             Err(error) => {
-                let held = matches!(error, RequestError::Stopped(_) | RequestError::RequestCap);
+                let stop = matches!(error, RequestError::Stopped(_) | RequestError::RequestCap);
                 skipped.push(def.unanswered(ctx, client, path, &error));
-                if held {
+                if stop {
                     break;
                 }
             }
         }
+    }
+    if let Some(path) = unreadable {
+        skipped.push(
+            def.finding(ctx, client, None, &path)
+                .skipped(&format!("{path}: {UNREADABLE_REASON}")),
+        );
     }
     if !findings.is_empty() {
         findings.extend(skipped);
@@ -457,6 +517,41 @@ fn scan_paths(
     }
 }
 
+fn start_limit(path: &str) -> Option<usize> {
+    match path {
+        "/db.sql" | "/dump.sql" | "/backup.sql" | "/database.sql" => Some(START_LIMIT_SQL),
+        "/backup.zip" | "/site.zip" | "/www.zip" | "/backup.tar.gz" | "/.svn/wc.db"
+        | "/.DS_Store" => Some(START_LIMIT_BINARY),
+        _ => None,
+    }
+}
+
+enum Baseline {
+    Ready([Body; 2]),
+    Unreadable,
+    Error(String, RequestError),
+}
+
+fn fetch_baseline(client: &Client, random: &[String; 2], limit: Option<usize>) -> Baseline {
+    let mut bodies = [Body::Unreadable, Body::Unreadable];
+    for (index, path) in random.iter().enumerate() {
+        let answer = match limit {
+            Some(limit) => client.get_start(path, limit),
+            None => client.get(path),
+        };
+        match answer {
+            Ok(answer) => {
+                if matches!(answer.body, Body::Unreadable) {
+                    return Baseline::Unreadable;
+                }
+                bodies[index] = answer.body;
+            }
+            Err(error) => return Baseline::Error(path.clone(), error),
+        }
+    }
+    Baseline::Ready(bodies)
+}
+
 fn random_path(suffix: &str) -> std::io::Result<String> {
     let bytes = files::random::<8>()?;
     Ok(format!("/zwei-{}{suffix}", to_hex(&bytes)))
@@ -465,7 +560,6 @@ fn random_path(suffix: &str) -> std::io::Result<String> {
 fn same_body(a: &Body, b: &Body) -> bool {
     match (a, b) {
         (Body::Read { bytes: left, .. }, Body::Read { bytes: right, .. }) => left == right,
-        (Body::Unreadable, Body::Unreadable) => true,
         _ => false,
     }
 }
@@ -490,7 +584,9 @@ fn git_hit(path: &str, body: &Body) -> Option<Hit> {
         }
         "/.git/config" => {
             let text = String::from_utf8_lossy(bytes);
-            text.contains("[core]")
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text.as_ref());
+            text.lines()
+                .any(|line| line.trim() == "[core]")
                 .then_some(Hit::new("git config file"))
         }
         _ => None,
@@ -504,9 +600,7 @@ fn svn_hit(path: &str, body: &Body) -> Option<Hit> {
             let text = std::str::from_utf8(bytes).ok()?;
             let text = text.strip_prefix('\u{feff}').unwrap_or(text);
             let first = text.lines().next()?.trim_end_matches('\r').trim();
-            let number = !first.is_empty()
-                && first.bytes().all(|b| b.is_ascii_digit())
-                && first.parse::<u64>().is_ok();
+            let number = matches!(first.len(), 1 | 2) && first.bytes().all(|b| b.is_ascii_digit());
             number.then_some(Hit::new("svn entries file"))
         }
         "/.svn/wc.db" => bytes
@@ -533,21 +627,55 @@ fn env_hit(body: &Body) -> Option<Hit> {
     let mut lines = Vec::new();
     let mut keys = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut quoted: Option<char> = None;
+    let mut key_block = false;
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r').trim();
+        if key_block {
+            if line.contains("-----END") {
+                key_block = false;
+                if quoted.is_some_and(|quote| line.ends_with(quote)) {
+                    quoted = None;
+                }
+            }
+            continue;
+        }
+        if let Some(quote) = quoted {
+            if line.ends_with(quote) {
+                quoted = None;
+            }
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !proof_found {
-            parse_env_line(line)?;
-            proof_found = true;
-        }
-        if let Some((key, value)) = parse_env_line(line) {
-            if seen.insert(key.clone()) {
-                keys.push(key.clone());
+        if line.starts_with("-----BEGIN") {
+            if !proof_found {
+                return None;
             }
-            lines.push((key, value));
+            key_block = !line.contains("-----END");
+            continue;
         }
+        let Some((key, value)) = parse_env_line(line) else {
+            if !proof_found {
+                return None;
+            }
+            continue;
+        };
+        proof_found = true;
+        if key_name_allowed(&key) && seen.insert(key.clone()) {
+            keys.push(key.clone());
+        }
+        let starts_quote = value.chars().next().filter(|c| *c == '"' || *c == '\'');
+        if let Some(quote) = starts_quote
+            && !value[1..].contains(quote)
+        {
+            quoted = Some(quote);
+        }
+        if line.contains("-----BEGIN") && !line.contains("-----END") {
+            key_block = true;
+        }
+        lines.push((key, value));
     }
     if !proof_found {
         return None;
@@ -596,8 +724,38 @@ fn unquote(value: &str) -> &str {
     value
 }
 
+fn key_name_allowed(key: &str) -> bool {
+    key.chars().count() <= 64
+}
+
 fn key_looks_secret(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
+    if key.contains("PUBLIC") || key.contains("PUBLISHABLE") {
+        return false;
+    }
+    const PARTS: &[&str] = &[
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "PWD",
+        "TOKEN",
+        "API_KEY",
+        "APIKEY",
+        "ACCESS_KEY",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+    ];
+    PARTS.iter().any(|part| key.contains(part))
+        || key.split('_').any(|part| part == "AUTH")
+        || key == "KEY"
+        || key.ends_with("_KEY")
+}
+
+fn json_key_looks_secret(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    if key.contains("PUBLIC") || key.contains("PUBLISHABLE") {
+        return false;
+    }
     const PARTS: &[&str] = &[
         "SECRET",
         "PASSWORD",
@@ -672,6 +830,9 @@ fn service_of_prefix(key: &str) -> Option<&'static str> {
 
 fn credentials_hit(path: &str, body: &Body) -> Option<Hit> {
     let bytes = body_bytes(body)?;
+    if starts_with_html(bytes) {
+        return None;
+    }
     let text = String::from_utf8_lossy(bytes);
     match path {
         "/.aws/credentials" => text
@@ -705,12 +866,25 @@ fn has_token_assignment(text: &str, token: &str) -> bool {
 fn htpasswd_proof(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim();
-        if line.contains("$2y$") || line.contains("{SHA}") {
-            return true;
-        }
-        line.split_once(":$apr1$")
-            .is_some_and(|(name, _)| !name.is_empty())
+        let Some((name, hash)) = line.split_once(':') else {
+            return false;
+        };
+        !name.is_empty()
+            && (hash.starts_with("$apr1$") || hash.starts_with("$2y$") || hash.starts_with("{SHA}"))
     })
+}
+
+fn starts_with_html(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let rest = &bytes[start..];
+    let starts = |prefix: &[u8]| {
+        rest.len() >= prefix.len() && rest[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
+    starts(b"<!doctype") || starts(b"<html")
 }
 
 fn private_key_header(text: &str) -> bool {
@@ -736,7 +910,10 @@ fn backup_hit(path: &str, body: &Body) -> Option<Hit> {
 
 fn dump_hit(body: &Body) -> Option<Hit> {
     let bytes = body_bytes(body)?;
-    let head = &bytes[..bytes.len().min(64 * 1024)];
+    if starts_with_html(bytes) {
+        return None;
+    }
+    let head = &bytes[..bytes.len().min(START_LIMIT_SQL)];
     let text = String::from_utf8_lossy(head).to_ascii_lowercase();
     if text.contains("create table") {
         Some(Hit::new("CREATE TABLE"))
@@ -753,9 +930,14 @@ fn dump_hit(body: &Body) -> Option<Hit> {
 
 fn heapdump_hit(body: &Body) -> Option<Hit> {
     let bytes = body_bytes(body)?;
-    bytes
-        .starts_with(b"JAVA PROFILE")
-        .then_some(Hit::new("JAVA PROFILE header"))
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let links = value.get("_links")?.as_object()?;
+    links.contains_key("heapdump").then_some(
+        Hit::new("heapdump in the Actuator index")
+            .severity(Severity::High)
+            .assumption(HEAPDUMP_ASSUMPTION)
+            .keys(cap_keys(json_keys(&value))),
+    )
 }
 
 fn debug_hit(path: &str, body: &Body) -> Option<Hit> {
@@ -796,7 +978,7 @@ fn agent_config_hit(body: &Body) -> Option<Hit> {
     let object = value.as_object()?;
     let mut proof = None;
     for key in ["mcpServers", "permissions", "hooks", "env"] {
-        if object.contains_key(key) {
+        if object.get(key).is_some_and(serde_json::Value::is_object) {
             proof = Some(key);
             break;
         }
@@ -817,7 +999,7 @@ fn env_or_headers_has_secret(value: &serde_json::Value) -> bool {
                     && let Some(entries) = child.as_object()
                     && entries
                         .iter()
-                        .any(|(name, value)| key_looks_secret(name) && value_has_text(value))
+                        .any(|(name, value)| json_key_looks_secret(name) && value_has_text(value))
                 {
                     return true;
                 }
@@ -851,7 +1033,7 @@ fn collect_json_keys(
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map {
-                if seen.insert(key.clone()) {
+                if key_name_allowed(key) && seen.insert(key.clone()) {
                     keys.push(key.clone());
                 }
                 collect_json_keys(child, seen, keys);
@@ -868,6 +1050,7 @@ fn collect_json_keys(
 
 fn cap_keys(keys: Vec<String>) -> Vec<String> {
     keys.into_iter()
+        .filter(|key| key_name_allowed(key))
         .take(20)
         .map(|key| escape_invisible(&key))
         .collect()

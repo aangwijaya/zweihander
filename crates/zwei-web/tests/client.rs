@@ -217,6 +217,53 @@ fn a_body_is_cut_at_1_mib_and_a_javascript_file_at_5_mib() {
 }
 
 #[test]
+fn get_start_stops_after_the_limit_and_marks_the_body_cut() {
+    let lab = Lab::http(|r| match r.target.as_str() {
+        "/big" => Reply::large(200, &[], b"prefix", b"0123456789", 4 * MIB),
+        "/small" => Reply::new(200, &[], b"hello"),
+        _ => Reply::new(404, &[], b"not found"),
+    });
+    let (world, client) = local("get-start", &lab);
+    let big = client.get_start("/big", 100).expect("an answer");
+    let Body::Read { bytes, cut } = big.body else {
+        panic!("the body was not read");
+    };
+    assert_eq!(bytes.len(), 100);
+    assert!(cut);
+    assert!(bytes.starts_with(b"prefix"));
+    let small = client.get_start("/small", 100).expect("an answer");
+    let Body::Read { bytes, cut } = small.body else {
+        panic!("the body was not read");
+    };
+    assert_eq!(bytes.as_slice(), b"hello");
+    assert!(!cut);
+    let body = lab
+        .bodies()
+        .into_iter()
+        .find(|b| b.target == "/big")
+        .expect("the lab recorded the large answer");
+    assert!(body.sent < 512 * 1024, "sent {} bytes", body.sent);
+    let urls: Vec<String> = world
+        .audit_lines()
+        .iter()
+        .filter(|line| line["event"] == "request")
+        .map(|line| line["url"].as_str().expect("url").to_string())
+        .collect();
+    assert_eq!(urls.len(), 2);
+    assert!(urls.iter().any(|url| url.ends_with("/big")));
+    assert!(urls.iter().any(|url| url.ends_with("/small")));
+    assert_eq!(world.audit_lines().len(), 4);
+}
+
+#[test]
+fn get_start_keeps_the_body_limits() {
+    let lab = Lab::http(|_| Reply::new(200, &[], &vec![b'x'; MIB + 1]));
+    let (_world, client) = local("get-start-limit", &lab);
+    let body = client.get_start("/", MIB + 1000).expect("an answer").body;
+    assert_eq!(read(body), (MIB, true));
+}
+
+#[test]
 fn a_server_that_sends_one_byte_at_a_time_is_left_after_ten_seconds() {
     let pause = Duration::from_millis(100);
     let lab = Lab::http(move |r| {

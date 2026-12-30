@@ -1,0 +1,1 @@
+<html><p>The [core] section holds settings on this FAKE page.</p></html>

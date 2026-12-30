@@ -42,6 +42,12 @@ const ENV_SERVICE_POSTGRES: &[u8] = include_bytes!("fixtures/exposed/env/service
 const ENV_SERVICE_MYSQL: &[u8] = include_bytes!("fixtures/exposed/env/service_mysql.env");
 const ENV_SERVICE_MONGO: &[u8] = include_bytes!("fixtures/exposed/env/service_mongo.env");
 const ENV_SERVICE_REDIS: &[u8] = include_bytes!("fixtures/exposed/env/service_redis.env");
+const ENV_PRIVATE_QUOTED: &[u8] = include_bytes!("fixtures/exposed/env/private_key_quoted.env");
+const ENV_PRIVATE_UNQUOTED: &[u8] = include_bytes!("fixtures/exposed/env/private_key_unquoted.env");
+const ENV_MULTILINE: &[u8] = include_bytes!("fixtures/exposed/env/multiline_quoted.env");
+const ENV_LONG_NAME: &[u8] = include_bytes!("fixtures/exposed/env/long_name.env");
+const ENV_PUBLIC_NAMES: &[u8] = include_bytes!("fixtures/exposed/env/public_names.env");
+const ENV_AUTH_KEY: &[u8] = include_bytes!("fixtures/exposed/env/auth_key.env");
 
 const AWS_CREDENTIALS: &[u8] = include_bytes!("fixtures/exposed/credentials/aws.txt");
 const NPMRC: &[u8] = include_bytes!("fixtures/exposed/credentials/npmrc.txt");
@@ -51,6 +57,8 @@ const HTPASSWD_SHA: &[u8] = include_bytes!("fixtures/exposed/credentials/htpassw
 const ID_RSA: &[u8] = include_bytes!("fixtures/exposed/credentials/id_rsa.txt");
 const WP_CONFIG: &[u8] = include_bytes!("fixtures/exposed/credentials/wp_config.txt");
 const CREDENTIALS_SAFE: &[u8] = include_bytes!("fixtures/exposed/credentials/safe.txt");
+const HTPASSWD_ABOUT: &[u8] = include_bytes!("fixtures/exposed/credentials/htpasswd_about.txt");
+const WP_HTML_PREFIX: &[u8] = include_bytes!("fixtures/exposed/credentials/wp_html_prefix.txt");
 
 const ZIP_BACKUP: &[u8] = include_bytes!("fixtures/exposed/backup/zip.bin");
 const GZIP_BACKUP: &[u8] = include_bytes!("fixtures/exposed/backup/gzip.bin");
@@ -61,9 +69,12 @@ const DUMP_INSERT: &[u8] = include_bytes!("fixtures/exposed/dump/insert.sql");
 const DUMP_MYSQLDUMP: &[u8] = include_bytes!("fixtures/exposed/dump/mysqldump.sql");
 const DUMP_PGDUMP: &[u8] = include_bytes!("fixtures/exposed/dump/pg_dump.sql");
 const DUMP_SAFE: &[u8] = include_bytes!("fixtures/exposed/dump/safe.sql");
+const DUMP_HTML_PREFIX: &[u8] = include_bytes!("fixtures/exposed/dump/html_prefix.sql");
+const DUMP_HTML_PREFIX_UPPER: &[u8] = include_bytes!("fixtures/exposed/dump/html_prefix_upper.sql");
+const DUMP_HTML_LATER: &[u8] = include_bytes!("fixtures/exposed/dump/html_later.sql");
 
-const HEAPDUMP: &[u8] = include_bytes!("fixtures/exposed/heapdump/java_profile.bin");
-const HEAPDUMP_SAFE: &[u8] = include_bytes!("fixtures/exposed/heapdump/safe.bin");
+const ACTUATOR_INDEX: &[u8] = include_bytes!("fixtures/exposed/heapdump/actuator_index.json");
+const ACTUATOR_SAFE: &[u8] = include_bytes!("fixtures/exposed/heapdump/actuator_safe.json");
 
 const ACTUATOR_ENV: &[u8] = include_bytes!("fixtures/exposed/debug/actuator_env.json");
 const PHPINFO: &[u8] = include_bytes!("fixtures/exposed/debug/phpinfo.html");
@@ -82,6 +93,11 @@ const SETTINGS_ENV: &[u8] = include_bytes!("fixtures/exposed/agent/settings_env.
 const HEADERS_SECRET: &[u8] = include_bytes!("fixtures/exposed/agent/headers_secret.json");
 const AGENT_MANY_KEYS: &[u8] = include_bytes!("fixtures/exposed/agent/many_keys.json");
 const AGENT_SAFE: &[u8] = include_bytes!("fixtures/exposed/agent/safe.json");
+const AGENT_ENV_STRING: &[u8] = include_bytes!("fixtures/exposed/agent/env_string.json");
+const AGENT_LONG_KEY: &[u8] = include_bytes!("fixtures/exposed/agent/long_key.json");
+
+const GIT_CONFIG_ABOUT: &[u8] = include_bytes!("fixtures/exposed/git/config_about.txt");
+const SVN_ENTRIES_LONG: &[u8] = include_bytes!("fixtures/exposed/svn/entries_long.txt");
 
 /// Every fake value in the fixtures, with `FAKE` or `EXAMPLE` in it.
 const FAKE_VALUES: &[&str] = &[
@@ -118,9 +134,18 @@ const FAKE_VALUES: &[&str] = &[
     "FAKE-PHPINFO-VALUE",
     "FAKE-SERVER-STATUS-VALUE",
     "FAKE-DSSTORE",
-    "ghp_EXAMPLE1234567890FAKE",
     "FAKE-API-KEY-VALUE",
     "FAKE-HEADER-TOKEN",
+    "FAKE-AUTHOR-NAME",
+    "FAKE-AUTHORIZATION-VALUE",
+    "FAKE-PUBLIC-KEY",
+    "FAKE-PUBLIC-SECRET",
+    "FAKE-AUTH-SECRET",
+    "FAKE-UNQUOTED-KEY-VALUE",
+    "FAKE-MULTILINE",
+    "FAKE-INSIDE-QUOTE",
+    "FAKE-LONG-NAME",
+    "FAKE-AFTER-LONG-NAME",
 ];
 
 struct PathCase {
@@ -357,11 +382,11 @@ const CASES: &[PathCase] = &[
     },
     PathCase {
         rule: "exposed.heapdump",
-        path: "/actuator/heapdump",
-        vulnerable: HEAPDUMP,
-        safe: HEAPDUMP_SAFE,
-        proof: "JAVA PROFILE header",
-        severity: Severity::Critical,
+        path: "/actuator",
+        vulnerable: ACTUATOR_INDEX,
+        safe: ACTUATOR_SAFE,
+        proof: "heapdump in the Actuator index",
+        severity: Severity::High,
         cwe: "CWE-215",
         service: None,
     },
@@ -519,7 +544,7 @@ fn assert_no_fake_secrets(text: &str, what: &str) {
 }
 
 fn augmented(path: &str, body: &[u8]) -> Vec<u8> {
-    let is_json = path == "/actuator/env"
+    let is_json = matches!(path, "/actuator" | "/actuator/env")
         || matches!(
             path,
             "/.mcp.json" | "/.cursor/mcp.json" | "/.claude/settings.json"
@@ -941,10 +966,45 @@ fn a_200_mb_backup_is_not_read_to_the_end() {
     assert_eq!(body.body_len, TOTAL);
     assert!(!body.read_to_end(), "sent all {} bytes", body.sent);
     assert!(
-        body.sent < 16 * 1024 * 1024,
+        body.sent < 64 * 1024,
         "the client read {} bytes of {TOTAL}",
         body.sent
     );
+}
+
+#[test]
+fn archives_wc_db_and_ds_store_are_read_at_most_1_kib() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let cases: [(&str, &str, &[u8]); 3] = [
+        ("exposed.backup", "/backup.zip", b"PK\x03\x04"),
+        ("exposed.svn", "/.svn/wc.db", b"SQLite format 3\0"),
+        (
+            "exposed.ds_store",
+            "/.DS_Store",
+            &[0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31],
+        ),
+    ];
+    for (index, (rule, path, prefix)) in cases.into_iter().enumerate() {
+        let lab = Lab::http(move |record| {
+            let asked = record.target.split('?').next().unwrap_or_default();
+            if asked == path {
+                Reply::large(200, &[], prefix, b"padding-chunk-0123456789", TOTAL)
+            } else {
+                Reply::new(404, &[], b"not found")
+            }
+        });
+        let findings = scan_findings(&only(rule), &lab, &format!("start-1k-{index}"));
+        assert_eq!(findings.len(), 1);
+        let matches = finding_for_path(&findings, rule, path);
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(matches[0].status, Status::Fail);
+        let body = lab
+            .bodies()
+            .into_iter()
+            .find(|b| b.target == path && b.method == "GET")
+            .expect("the lab recorded the answer");
+        assert!(body.sent < 64 * 1024, "{path} sent {} bytes", body.sent);
+    }
 }
 
 #[test]
@@ -966,4 +1026,364 @@ fn a_path_without_an_answer_marks_the_rule_skipped() {
         .collect();
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].evidence.iter().any(|e| e.contains("/.git/HEAD")));
+}
+
+fn with_bom_and_spaces(body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xef, 0xbb, 0xbf, b' ', b'\t', b'\n', b' '];
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn pages_about_git_htpasswd_wp_config_svn_and_agent_files_are_not_findings() {
+    let git = Lab::http(serve(HashMap::from([
+        ("/.git/HEAD", GIT_SAFE.to_vec()),
+        ("/.git/config", GIT_CONFIG_ABOUT.to_vec()),
+    ])));
+    let findings = scan_findings(&only("exposed.git"), &git, "git-about");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+
+    let htpasswd = Lab::http(serve(HashMap::from([(
+        "/.htpasswd",
+        HTPASSWD_ABOUT.to_vec(),
+    )])));
+    let findings = scan_findings(
+        &only("exposed.credentials_file"),
+        &htpasswd,
+        "htpasswd-about",
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+
+    for (index, body) in [WP_HTML_PREFIX.to_vec(), with_bom_and_spaces(WP_HTML_PREFIX)]
+        .into_iter()
+        .enumerate()
+    {
+        let lab = Lab::http(serve(HashMap::from([("/wp-config.php.bak", body)])));
+        let findings = scan_findings(
+            &only("exposed.credentials_file"),
+            &lab,
+            &format!("wp-html-{index}"),
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, Status::Pass, "fixture {index}");
+    }
+
+    let svn = Lab::http(serve(HashMap::from([
+        ("/.svn/entries", SVN_ENTRIES_LONG.to_vec()),
+        ("/.svn/wc.db", SVN_SAFE.to_vec()),
+    ])));
+    let findings = scan_findings(&only("exposed.svn"), &svn, "svn-long");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+
+    let agent = Lab::http(serve(HashMap::from([(
+        "/.mcp.json",
+        AGENT_ENV_STRING.to_vec(),
+    )])));
+    let findings = scan_findings(
+        &only("exposed.coding_agent_config"),
+        &agent,
+        "agent-env-string",
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+}
+
+#[test]
+fn html_pages_about_sql_are_not_dumps_but_html_later_still_is() {
+    for (index, body) in [
+        DUMP_HTML_PREFIX.to_vec(),
+        with_bom_and_spaces(DUMP_HTML_PREFIX),
+        DUMP_HTML_PREFIX_UPPER.to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lab = Lab::http(serve(HashMap::from([("/db.sql", body)])));
+        let findings = scan_findings(
+            &only("exposed.database_dump"),
+            &lab,
+            &format!("dump-html-{index}"),
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, Status::Pass, "fixture {index}");
+    }
+    let lab = Lab::http(serve(HashMap::from([(
+        "/db.sql",
+        DUMP_HTML_LATER.to_vec(),
+    )])));
+    let findings = scan_findings(&only("exposed.database_dump"), &lab, "dump-html-later");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Fail);
+}
+
+#[test]
+fn env_multiline_values_private_keys_and_long_names_stay_out_of_keys() {
+    let map = HashMap::from([
+        ("/.env", ENV_PRIVATE_QUOTED.to_vec()),
+        ("/.env.local", ENV_PRIVATE_UNQUOTED.to_vec()),
+        ("/.env.production", ENV_MULTILINE.to_vec()),
+        ("/.env.backup", ENV_LONG_NAME.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "env-multiline");
+    assert_eq!(findings.len(), 4);
+    let expected = [
+        ("/.env", "PRIVATE_KEY"),
+        ("/.env.local", "SECRET_KEY"),
+        ("/.env.production", "MULTILINE"),
+        ("/.env.backup", "SECRET_KEY"),
+    ];
+    let forbidden = [
+        concat!("QUJDRk", "FLRUtFWUVORA"),
+        "NOT_A_KEY",
+        "SECOND_KEY",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ];
+    for (path, present) in expected {
+        let matches = finding_for_path(&findings, "exposed.env", path);
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(matches[0].status, Status::Fail);
+        let keys = key_names(matches[0]);
+        assert!(keys.contains(&present), "{path}: {keys:?}");
+        for name in forbidden {
+            assert!(!keys.contains(&name), "{path}: {keys:?}");
+        }
+        assert!(
+            keys.iter().all(|key| key.chars().count() <= 64),
+            "{path}: {keys:?}"
+        );
+    }
+    let json = serde_json::to_string(&findings).expect("JSON");
+    assert_no_fake_secrets(&json, "findings");
+    assert!(
+        !json.contains(concat!("QUJDRk", "FLRUtFWUVORA")),
+        "base64 leaked"
+    );
+}
+
+#[test]
+fn public_names_and_author_fields_do_not_make_env_critical() {
+    let map = HashMap::from([
+        ("/.env", ENV_PUBLIC_NAMES.to_vec()),
+        ("/.env.local", ENV_AUTH_KEY.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "env-names");
+    assert_eq!(findings.len(), 2);
+    let public = finding_for_path(&findings, "exposed.env", "/.env");
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].status, Status::Fail);
+    assert_eq!(public[0].severity, Severity::High);
+    let auth = finding_for_path(&findings, "exposed.env", "/.env.local");
+    assert_eq!(auth.len(), 1);
+    assert_eq!(auth[0].status, Status::Fail);
+    assert_eq!(auth[0].severity, Severity::Critical);
+    assert_no_fake_secrets(&serde_json::to_string(&findings).expect("JSON"), "findings");
+}
+
+#[test]
+fn coding_agent_config_drops_names_longer_than_sixty_four_characters() {
+    let map = HashMap::from([
+        ("/.mcp.json", AGENT_LONG_KEY.to_vec()),
+        ("/.cursor/mcp.json", AGENT_LONG_KEY.to_vec()),
+        ("/.claude/settings.json", AGENT_LONG_KEY.to_vec()),
+    ]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.coding_agent_config"), &lab, "agent-long-key");
+    assert_eq!(findings.len(), 3);
+    let long = "A".repeat(65);
+    for finding in &findings {
+        let keys = key_names(finding);
+        assert!(keys.contains(&"mcpServers"), "{keys:?}");
+        assert!(!keys.contains(&long.as_str()), "{keys:?}");
+        assert!(keys.iter().all(|key| key.chars().count() <= 64), "{keys:?}");
+    }
+}
+
+#[test]
+fn a_compressed_200_makes_the_rule_skipped_with_the_reason() {
+    let lab = Lab::http(|record| {
+        let path = record.target.split('?').next().unwrap_or_default();
+        if path == "/backup.tar.gz" {
+            Reply::new(200, &[("Content-Encoding", "gzip")], b"not really gzip")
+        } else {
+            Reply::new(404, &[], b"not found")
+        }
+    });
+    let findings = scan_findings(&only("exposed.backup"), &lab, "compressed-one");
+    assert!(!findings.iter().any(|f| f.status == Status::Pass));
+    assert!(!findings.iter().any(|f| f.status == Status::Fail));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Skipped);
+    assert!(
+        findings[0]
+            .evidence
+            .iter()
+            .any(|e| e.contains("compressed")),
+        "{:?}",
+        findings[0].evidence
+    );
+    assert!(
+        findings[0]
+            .evidence
+            .iter()
+            .any(|e| e.contains("/backup.tar.gz")),
+        "{:?}",
+        findings[0].evidence
+    );
+}
+
+#[test]
+fn compressed_200_random_paths_still_skip_once() {
+    let lab = Lab::http(|_| {
+        Reply::new(
+            200,
+            &[("Content-Encoding", "gzip")],
+            b"compressed FAKE body",
+        )
+    });
+    let findings = scan_findings(&only("exposed.backup"), &lab, "compressed-all");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Skipped);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| matches!(f.status, Status::Pass | Status::Fail))
+    );
+}
+
+#[test]
+fn a_compressed_random_path_makes_the_rule_skipped() {
+    let lab = Lab::http(|record| {
+        let path = record.target.split('?').next().unwrap_or_default();
+        if path == "/backup.zip" {
+            Reply::new(200, &[], ZIP_BACKUP)
+        } else if path.starts_with("/zwei-") {
+            Reply::new(200, &[("Content-Encoding", "gzip")], b"compressed")
+        } else {
+            Reply::new(404, &[], b"not found")
+        }
+    });
+    let findings = scan_findings(&only("exposed.backup"), &lab, "compressed-random");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Skipped);
+    assert!(!findings.iter().any(|f| f.status == Status::Fail));
+}
+
+#[test]
+fn actuator_index_reports_heapdump_without_requesting_it() {
+    let map = HashMap::from([("/actuator", ACTUATOR_INDEX.to_vec())]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.heapdump"), &lab, "heapdump-index");
+    assert_eq!(findings.len(), 1);
+    let finding = &findings[0];
+    assert_eq!(finding.status, Status::Fail);
+    assert_eq!(finding.severity, Severity::High);
+    assert!(
+        finding.evidence.iter().any(|e| e == "path: /actuator"),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|e| e == "proof: heapdump in the Actuator index"),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding.assumptions.iter().any(|a| a.contains("not tried")),
+        "{:?}",
+        finding.assumptions
+    );
+    let requests = lab.requests();
+    assert!(
+        requests.iter().any(|r| r == "GET /actuator"),
+        "{requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|r| r.contains("/actuator/heapdump")),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_sql_dump_proof_after_64_kib_is_not_read() {
+    let mut prefix = vec![b'-'; 70 * 1024];
+    prefix.extend_from_slice(b"\nCREATE TABLE users (id INTEGER);\n");
+    let total = prefix.len() + 1024;
+    let lab = Lab::http(move |record| {
+        let path = record.target.split('?').next().unwrap_or_default();
+        if path == "/db.sql" {
+            Reply::large(200, &[], &prefix, b"x", total)
+        } else {
+            Reply::new(404, &[], b"not found")
+        }
+    });
+    let findings = scan_findings(&only("exposed.database_dump"), &lab, "dump-start-limit");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+}
+
+#[test]
+fn archive_proof_and_random_paths_are_compared_over_the_same_start_bytes() {
+    let lab = Lab::http(|_| {
+        Reply::large(
+            200,
+            &[],
+            b"PK\x03\x04FAKE-EXAMPLE-ARCHIVE-START",
+            b"padding-chunk-0123456789",
+            200 * 1024,
+        )
+    });
+    let findings = scan_findings(&only("exposed.backup"), &lab, "archive-same-start");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Pass);
+}
+
+#[test]
+fn a_clean_site_asks_only_the_paths_and_no_random_path() {
+    let lab = Lab::http(|_| Reply::new(404, &[], b"not found"));
+    let findings = scan_findings(&checks::all(), &lab, "clean-requests");
+    assert!(findings.iter().all(|f| f.status == Status::Pass));
+    assert_eq!(findings.len(), exposed_ids().len());
+    let requests = lab.requests();
+    assert_eq!(requests.len(), 31, "{requests:?}");
+    assert!(
+        !requests.iter().any(|r| r.contains("/zwei-")),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn random_paths_are_asked_only_for_a_proof_and_before_the_report() {
+    let map = HashMap::from([("/.env.bak", ENV_BASE.to_vec())]);
+    let lab = Lab::http(serve(map));
+    let findings = scan_findings(&only("exposed.env"), &lab, "random-lazy");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, Status::Fail);
+    let requests = lab.requests();
+    let random: Vec<&String> = requests.iter().filter(|r| r.contains("/zwei-")).collect();
+    assert_eq!(random.len(), 2, "{requests:?}");
+    let proof_at = requests
+        .iter()
+        .position(|r| r == "GET /.env.bak")
+        .expect("the proof request");
+    for (index, request) in requests.iter().enumerate() {
+        if request.contains("/zwei-") {
+            assert!(index > proof_at, "{requests:?}");
+        }
+    }
+    assert_eq!(
+        requests[..4]
+            .iter()
+            .filter(|r| r.contains("/zwei-"))
+            .count(),
+        0,
+        "{requests:?}"
+    );
 }
