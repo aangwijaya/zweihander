@@ -1152,6 +1152,7 @@ fn env_multiline_values_private_keys_and_long_names_stay_out_of_keys() {
     let forbidden = [
         concat!("QUJDRk", "FLRUtFWUVORA"),
         "NOT_A_KEY",
+        "QUJDRA",
         "SECOND_KEY",
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     ];
@@ -1622,4 +1623,16 @@ fn a_site_that_repeats_the_path_is_not_a_finding() {
     let findings = scan_findings(&checks::all(), &lab, "echo");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
+}
+
+#[test]
+fn a_json_name_cannot_send_control_characters_to_the_terminal() {
+    let body = br#"{"mcpServers":{"a\u001b[31mb":{},"c\u202ed":{}}}"#;
+    let lab = Lab::http(serve(HashMap::from([("/.mcp.json", body.to_vec())])));
+    let findings = scan_findings(&only("exposed.coding_agent_config"), &lab, "agent-control");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        key_names(&findings[0]),
+        ["mcpServers", "a\\u{1B}[31mb", "c\\u{202E}d"]
+    );
 }
