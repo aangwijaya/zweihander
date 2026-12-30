@@ -614,3 +614,17 @@ fn a_new_file_shows_the_current_user_and_is_removed() {
     assert_eq!(files_below(&folder), Vec::<PathBuf>::new());
     assert_eq!(user::owner_of_new_file(&folder.join("missing")), None);
 }
+
+/// A shared temporary folder belongs to root, the file in it to its creator.
+#[test]
+fn a_new_file_in_a_folder_of_another_user_shows_the_current_user() {
+    let me = Sandbox::new("shared-folder").env().euid;
+    let shared = ["/tmp", "/var/tmp", "/dev/shm"]
+        .map(Path::new)
+        .into_iter()
+        .find(|folder| {
+            fs::metadata(folder).is_ok_and(|m| Some(m.uid()) != me && m.mode() & 0o002 != 0)
+        })
+        .expect("a shared temporary folder of another user (do not run the tests as root)");
+    assert_eq!(user::owner_of_new_file(shared), me);
+}
