@@ -11,7 +11,7 @@ use zwei_core::{
 use crate::audit::now;
 use crate::client::{Client, RequestError};
 
-const LOCAL_ASSUMPTION: (&str, &str) = (
+pub(crate) const LOCAL_ASSUMPTION: (&str, &str) = (
     "the same app is served on the internet",
     "aplikasi yang sama juga dibuka di internet",
 );

@@ -1,0 +1,3 @@
+var g="AIzaFAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHt";
+var my_api_key="FAKE9cQ2xK7mW3vB8nZ5rT1yU6pL4oI0sHtx";
+var x="NEXT_PUBLIC_SECRET_KEY=FAKEvalue123456";
