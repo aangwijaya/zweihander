@@ -1489,6 +1489,30 @@ fn fixture_report_builds_paths_without_copying_its_secrets() {
     assert!(questions.iter().all(|q| q.count == 1));
 }
 
+#[test]
+fn bundle_findings_build_no_secret_in_repo_path() {
+    const BUNDLE_SOURCE: &str = include_str!("../../zwei-web/src/checks/bundle.rs");
+    assert!(
+        BUNDLE_SOURCE.contains("id: \"bundle.secrets\""),
+        "the bundle Rule is not implemented"
+    );
+    let report: Report =
+        serde_json::from_str(&fixture("report_bundle.json")).expect("parse report fixture");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.rule_id.starts_with("bundle."))
+    );
+    let paths = build(&report, &Context::default(), Lang::En);
+    assert!(paths.is_empty(), "{:?}", ids(&paths));
+    assert!(
+        !paths
+            .iter()
+            .any(|p| p.title.to_ascii_lowercase().contains("secret in repo"))
+    );
+}
+
 fn invented_path(id: &str, assumptions: &[&str]) -> AttackPath {
     AttackPath {
         id: id.into(),

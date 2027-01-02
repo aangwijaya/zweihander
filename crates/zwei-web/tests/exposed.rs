@@ -502,7 +502,7 @@ fn serve(map: HashMap<&'static str, Vec<u8>>) -> impl Fn(&Record) -> Reply + Sen
 }
 
 fn only(id: &str) -> Vec<Rule> {
-    let rules: Vec<Rule> = checks::all()
+    let rules: Vec<Rule> = checks::exposed::rules()
         .into_iter()
         .filter(|rule| rule.def.id == id)
         .collect();
@@ -598,6 +598,7 @@ fn all_vulnerable_paths_are_found_without_content() {
     let world = World::new("exposed-vulnerable", &[&lab.url()]);
     let ran = world.run(&["scan", "--format", "jsonl"], &Network::system());
     assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+    let ids = exposed_ids();
     let findings: Vec<Finding> = ran
         .stdout
         .lines()
@@ -606,6 +607,7 @@ fn all_vulnerable_paths_are_found_without_content() {
             ScanEvent::Finding { finding } => Some(finding),
             _ => None,
         })
+        .filter(|finding| ids.contains(finding.rule_id.as_str()))
         .collect();
     assert_eq!(findings.len(), CASES.len());
     assert!(findings.iter().all(|f| f.status == Status::Fail));
@@ -664,7 +666,7 @@ fn all_safe_paths_pass_with_one_pass_per_rule() {
         .map(|case| (case.path, case.safe.to_vec()))
         .collect();
     let lab = Lab::http(serve(map));
-    let findings = scan_findings(&checks::all(), &lab, "exposed-safe");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "exposed-safe");
     assert!(
         findings.iter().all(|f| f.status == Status::Pass),
         "safe paths: {:?}",
@@ -681,7 +683,7 @@ fn all_safe_paths_pass_with_one_pass_per_rule() {
 #[test]
 fn a_start_page_answered_for_every_path_is_not_a_finding() {
     let lab = Lab::http(|_| Reply::new(200, &[], SAFE_PAGE));
-    let findings = scan_findings(&checks::all(), &lab, "soft404-start");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "soft404-start");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
 }
@@ -689,7 +691,7 @@ fn a_start_page_answered_for_every_path_is_not_a_finding() {
 #[test]
 fn a_same_body_with_proof_like_text_is_still_not_a_finding() {
     let lab = Lab::http(|_| Reply::new(200, &[], HEAD_REF));
-    let findings = scan_findings(&checks::all(), &lab, "soft404-proof");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "soft404-proof");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
 }
@@ -702,7 +704,7 @@ fn a_different_body_each_time_is_not_a_finding() {
         let body = format!("<!DOCTYPE html><p>page {number}</p>");
         Reply::new(200, &[], body.as_bytes())
     });
-    let findings = scan_findings(&checks::all(), &lab, "soft404-different");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "soft404-different");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
 }
@@ -1543,7 +1545,7 @@ fn archive_proof_and_random_paths_are_compared_over_the_same_start_bytes() {
 #[test]
 fn a_clean_site_asks_only_the_paths_and_no_random_path() {
     let lab = Lab::http(|_| Reply::new(404, &[], b"not found"));
-    let findings = scan_findings(&checks::all(), &lab, "clean-requests");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "clean-requests");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
     let requests = lab.requests();
@@ -1620,7 +1622,7 @@ fn an_npmrc_that_names_a_variable_or_no_token_is_not_a_finding() {
 #[test]
 fn a_site_that_repeats_the_path_is_not_a_finding() {
     let lab = Lab::http(|r| Reply::ok(&format!("path={}\n", r.target)));
-    let findings = scan_findings(&checks::all(), &lab, "echo");
+    let findings = scan_findings(&checks::exposed::rules(), &lab, "echo");
     assert!(findings.iter().all(|f| f.status == Status::Pass));
     assert_eq!(findings.len(), exposed_ids().len());
 }
