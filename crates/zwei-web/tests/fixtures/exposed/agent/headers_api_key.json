@@ -1,0 +1,1 @@
+{"mcpServers":{"remote":{"type":"http","url":"https://mcp.example/sse","headers":{"X-API-Key":"FAKE-X-API-KEY","X-Goog-Api-Key":"FAKE-GOOGLE-API-KEY"}}}}
